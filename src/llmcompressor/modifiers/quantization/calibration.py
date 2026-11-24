@@ -17,7 +17,7 @@ from loguru import logger
 from torch.nn import Module
 
 from llmcompressor.observers import Observer
-from llmcompressor.observers.defaults import ObserverDefaultOverrides
+from llmcompressor.observers.defaults import ObserverKwargs
 
 __all__ = [
     "materialize_qparams",
@@ -64,7 +64,7 @@ def initialize_observer(
     module: Module,
     base_name: str,
     *,
-    observer_defaults: ObserverDefaultOverrides | None = None,
+    observer_kwargs: ObserverKwargs | None = None,
 ):
     """
     Initialize observer module and attach as submodule.
@@ -76,7 +76,7 @@ def initialize_observer(
 
     :param module: torch.nn.Module that the observer is being attached to
     :param base_name: str used to name the observer attribute
-    :param observer_defaults: modifier-provided observer defaults
+    :param observer_kwargs: resolved observer keyword arguments
 
     """
     if base_name == "weight":
@@ -117,7 +117,7 @@ def initialize_observer(
             observer,
             base_name=base_name,
             args=args,
-            observer_defaults=observer_defaults,
+            **(observer_kwargs or {}),
         )
         module.register_module(f"{base_name}_observer", observer)
         observer.attach(module)
