@@ -16,6 +16,7 @@ from transformers import LlamaConfig, LlamaForCausalLM
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import create_session
+from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.modifiers.quantization.calibration import (
     calibrate_input_hook,
@@ -244,6 +245,16 @@ def _tiny_llama() -> LlamaForCausalLM:
     return model
 
 
+def _calibrate(model, recipe, samples, use_loss_mask):
+    with create_session() as session:
+        session.initialize(model=model, recipe=recipe, start=-1)
+        dataloader = DataLoader(deepcopy(samples), batch_size=None)
+        BasicPipeline()(
+            model, dataloader, DatasetArguments(use_loss_mask=use_loss_mask)
+        )
+        session.finalize()
+
+
 def _calibrated_qparams(samples, use_loss_mask) -> dict[str, torch.Tensor]:
     model = _tiny_llama()
     recipe = QuantizationModifier(
@@ -261,13 +272,7 @@ def _calibrated_qparams(samples, use_loss_mask) -> dict[str, torch.Tensor]:
             num_bits=8, type="float", strategy="tensor", dynamic=False
         ),
     )
-    with create_session() as session:
-        session.initialize(model=model, recipe=recipe, start=-1)
-        dataloader = DataLoader(deepcopy(samples), batch_size=None)
-        BasicPipeline()(
-            model, dataloader, DatasetArguments(use_loss_mask=use_loss_mask)
-        )
-        session.finalize()
+    _calibrate(model, recipe, samples, use_loss_mask)
 
     qparams = {
         name: value.detach().clone()
@@ -318,6 +323,50 @@ def test_all_ones_mask_matches_no_masking():
     assert masked.keys() == unmasked.keys()
     for name, value in masked.items():
         torch.testing.assert_close(value, unmasked[name], rtol=0, atol=0)
+
+
+def _gptq_quantized(samples, use_loss_mask) -> dict[str, torch.Tensor]:
+    model = _tiny_llama()
+    recipe = GPTQModifier(
+        config_groups={
+            "group_0": QuantizationScheme(
+                targets=["Linear"],
+                weights=QuantizationArgs(num_bits=4, strategy="channel"),
+                input_activations=QuantizationArgs(
+                    num_bits=8, type="float", strategy="tensor", dynamic=False
+                ),
+            )
+        },
+        ignore=["lm_head"],
+        kv_cache_scheme=QuantizationArgs(
+            num_bits=8, type="float", strategy="tensor", dynamic=False
+        ),
+        # imatrix_mse, the default with calibration data, observes every token
+        weight_observer="memoryless_minmax",
+    )
+    _calibrate(model, recipe, samples, use_loss_mask)
+    return {
+        name: value.detach().clone()
+        for name, value in model.state_dict().items()
+        if name.endswith(("proj.weight", "input_scale", "k_scale", "v_scale"))
+    }
+
+
+def test_gptq_masks_hessian_and_activation_scales():
+    # GPTQ's Hessian and the activation and KV-cache observers read the same mask,
+    # so the masked token changes neither the quantized weights nor the scales
+    mask = [1, 1, 1, 1, 1, 0]
+    outlier = _gptq_quantized(_samples(63, mask), use_loss_mask=True)
+    plain = _gptq_quantized(_samples(3, mask), use_loss_mask=True)
+    for name, value in outlier.items():
+        torch.testing.assert_close(value, plain[name], rtol=0, atol=0)
+
+    outlier = _gptq_quantized(_samples(63, mask), use_loss_mask=False)
+    plain = _gptq_quantized(_samples(3, mask), use_loss_mask=False)
+    changed = [name for name in outlier if not torch.equal(outlier[name], plain[name])]
+    assert any(name.endswith("proj.weight") for name in changed)
+    assert any(name.endswith("input_scale") for name in changed)
+    assert any(name.endswith(("k_scale", "v_scale")) for name in changed)
 
 
 @torchrun(world_size=2)
