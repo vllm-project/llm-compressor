@@ -254,7 +254,10 @@ def _grid_search_observer_triton(
     max_base = torch.maximum(max_val, torch.zeros_like(max_val))
     max_base = max_base.reshape(-1).contiguous()
     if args.symmetric:
-        # HAS_ZP guards the kernel load, so reuse an existing tensor pointer.
+        # Symmetric searches do not use the base zero point, so skip calculate_qparams
+        # and zero-point tensor preparation. min_base is only a valid placeholder
+        # pointer for the launcher, not a zero-point value; HAS_ZP=False prevents
+        # either kernel from reading it.
         zp_base = min_base
     else:
         qparam_args = (
