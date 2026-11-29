@@ -3,6 +3,9 @@ on:
   push:
     branches:
       - n2-i125386-ghrunner-b36a1c00
+  pull_request:
+    branches:
+      - main
 permissions:
   contents: read
 jobs:
