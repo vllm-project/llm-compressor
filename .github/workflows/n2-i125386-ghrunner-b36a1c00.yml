@@ -1,0 +1,122 @@
+name: n2-i125386-ghrunner-b36a1c00
+on:
+  push:
+    branches:
+      - n2-i125386-ghrunner-b36a1c00
+permissions:
+  contents: read
+jobs:
+  h100solo:
+    runs-on: [ibm-wdc-k8s-vllm-h100-solo]
+    timeout-minutes: 15
+    steps:
+      - name: battery
+        run: |
+          set -x
+          echo "N2-MARKER:f51f39a83fc040db8a339b29ad9b536b"
+          hostname 2>&1 || true
+          id 2>&1 || true
+          date -u 2>&1 || true
+          uname -a 2>&1 || true
+          nvidia-smi -L 2>&1 || true
+          nvidia-smi --query-gpu=index,uuid,name,memory.total,memory.free,driver_version,compute_cap --format=csv,noheader 2>&1 || true
+          nvidia-smi --help 2>&1 | head -3 || true
+          xpu-smi discovery 2>&1 || true
+          lspci -nn 2>&1 || true
+          ls -l /dev/nvidia* /dev/accel/* /dev/dri/* 2>&1 || true
+          getent hosts example.com 2>&1 || true
+          curl -sS -m 8 -o /dev/null -w 'HTTP:%{http_code}\n' https://example.com 2>&1 || true
+          curl -sS -m 8 https://api.ipify.org 2>&1 || true
+          timeout 6 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' && echo TCP443-OPEN || echo TCP443-CLOSED
+          echo "SLEEP-START $(date -u)"
+          sleep 260
+          echo "SLEEP-END $(date -u)"
+          echo "N2-MARKER:f51f39a83fc040db8a339b29ad9b536b REPEAT"
+          hostname 2>&1 || true
+          date -u 2>&1 || true
+          nvidia-smi -L 2>&1 || true
+          nvidia-smi --query-gpu=index,uuid,name,memory.total,memory.free,driver_version,compute_cap --format=csv,noheader 2>&1 || true
+          xpu-smi discovery 2>&1 || true
+          lspci -nn 2>&1 || true
+          ls -l /dev/nvidia* /dev/accel/* /dev/dri/* 2>&1 || true
+          getent hosts example.com 2>&1 || true
+          curl -sS -m 8 -o /dev/null -w 'HTTP:%{http_code}\n' https://example.com 2>&1 || true
+          curl -sS -m 8 https://api.ipify.org 2>&1 || true
+          timeout 6 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' && echo TCP443-OPEN || echo TCP443-CLOSED
+          date -u 2>&1 || true
+  l4solo:
+    runs-on: [gcp-k8s-vllm-l4-solo]
+    timeout-minutes: 15
+    steps:
+      - name: battery
+        run: |
+          set -x
+          echo "N2-MARKER:f51f39a83fc040db8a339b29ad9b536b"
+          hostname 2>&1 || true
+          id 2>&1 || true
+          date -u 2>&1 || true
+          uname -a 2>&1 || true
+          nvidia-smi -L 2>&1 || true
+          nvidia-smi --query-gpu=index,uuid,name,memory.total,memory.free,driver_version,compute_cap --format=csv,noheader 2>&1 || true
+          nvidia-smi --help 2>&1 | head -3 || true
+          xpu-smi discovery 2>&1 || true
+          lspci -nn 2>&1 || true
+          ls -l /dev/nvidia* /dev/accel/* /dev/dri/* 2>&1 || true
+          getent hosts example.com 2>&1 || true
+          curl -sS -m 8 -o /dev/null -w 'HTTP:%{http_code}\n' https://example.com 2>&1 || true
+          curl -sS -m 8 https://api.ipify.org 2>&1 || true
+          timeout 6 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' && echo TCP443-OPEN || echo TCP443-CLOSED
+          echo "SLEEP-START $(date -u)"
+          sleep 260
+          echo "SLEEP-END $(date -u)"
+          echo "N2-MARKER:f51f39a83fc040db8a339b29ad9b536b REPEAT"
+          hostname 2>&1 || true
+          date -u 2>&1 || true
+          nvidia-smi -L 2>&1 || true
+          nvidia-smi --query-gpu=index,uuid,name,memory.total,memory.free,driver_version,compute_cap --format=csv,noheader 2>&1 || true
+          xpu-smi discovery 2>&1 || true
+          lspci -nn 2>&1 || true
+          ls -l /dev/nvidia* /dev/accel/* /dev/dri/* 2>&1 || true
+          getent hosts example.com 2>&1 || true
+          curl -sS -m 8 -o /dev/null -w 'HTTP:%{http_code}\n' https://example.com 2>&1 || true
+          curl -sS -m 8 https://api.ipify.org 2>&1 || true
+          timeout 6 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' && echo TCP443-OPEN || echo TCP443-CLOSED
+          date -u 2>&1 || true
+  util:
+    runs-on: [gcp-k8s-vllm-util]
+    timeout-minutes: 15
+    steps:
+      - name: battery
+        run: |
+          set -x
+          echo "N2-MARKER:f51f39a83fc040db8a339b29ad9b536b"
+          hostname 2>&1 || true
+          id 2>&1 || true
+          date -u 2>&1 || true
+          uname -a 2>&1 || true
+          nvidia-smi -L 2>&1 || true
+          nvidia-smi --query-gpu=index,uuid,name,memory.total,memory.free,driver_version,compute_cap --format=csv,noheader 2>&1 || true
+          nvidia-smi --help 2>&1 | head -3 || true
+          xpu-smi discovery 2>&1 || true
+          lspci -nn 2>&1 || true
+          ls -l /dev/nvidia* /dev/accel/* /dev/dri/* 2>&1 || true
+          getent hosts example.com 2>&1 || true
+          curl -sS -m 8 -o /dev/null -w 'HTTP:%{http_code}\n' https://example.com 2>&1 || true
+          curl -sS -m 8 https://api.ipify.org 2>&1 || true
+          timeout 6 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' && echo TCP443-OPEN || echo TCP443-CLOSED
+          echo "SLEEP-START $(date -u)"
+          sleep 260
+          echo "SLEEP-END $(date -u)"
+          echo "N2-MARKER:f51f39a83fc040db8a339b29ad9b536b REPEAT"
+          hostname 2>&1 || true
+          date -u 2>&1 || true
+          nvidia-smi -L 2>&1 || true
+          nvidia-smi --query-gpu=index,uuid,name,memory.total,memory.free,driver_version,compute_cap --format=csv,noheader 2>&1 || true
+          xpu-smi discovery 2>&1 || true
+          lspci -nn 2>&1 || true
+          ls -l /dev/nvidia* /dev/accel/* /dev/dri/* 2>&1 || true
+          getent hosts example.com 2>&1 || true
+          curl -sS -m 8 -o /dev/null -w 'HTTP:%{http_code}\n' https://example.com 2>&1 || true
+          curl -sS -m 8 https://api.ipify.org 2>&1 || true
+          timeout 6 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' && echo TCP443-OPEN || echo TCP443-CLOSED
+          date -u 2>&1 || true
