@@ -4,7 +4,7 @@ from datasets import Dataset
 
 from llmcompressor.args import DatasetArguments
 from llmcompressor.datasets.utils import format_calibration_data
-from tests.testing_utils import torchrun
+from tests.testing_utils import requires_gpu, torchrun
 
 
 def _make_dataset(num_rows: int) -> Dataset:
@@ -24,114 +24,49 @@ def _gather_rows(rows: set[int]) -> list[set[int]]:
     return gathered
 
 
-@pytest.mark.unit
-@torchrun(world_size=2)
+@pytest.mark.multi_gpu
+@requires_gpu(2)
+@torchrun(world_size=2, init_dist=True)
 def test_same_dataset_partitions_disjointly():
     """When every rank passes the same dataset, each rank must calibrate on a
     disjoint partition of it, and the partitions must cover the whole dataset"""
-    dist.init_process_group(backend="gloo", init_method="env://")
-    try:
-        rank = dist.get_rank()
+    rank = dist.get_rank()
 
+    # (num_rows, num_calibration_samples, shuffle, expected rows per rank):
+    # - the full dataset is split evenly across ranks
+    # - num_calibration_samples is partitioned across ranks rather than re-read
+    #   from the head of the full dataset on every rank (issue #3413)
+    # - shuffling may reorder samples within a rank but must not change which
+    #   rows each rank calibrates on
+    # - a row count that doesn't divide evenly by the world size still
+    #   partitions disjointly and covers the dataset
+    scenarios = [
+        (10, None, False, [set(range(5)), set(range(5, 10))]),
+        (10, 8, False, [set(range(4)), set(range(4, 8))]),
+        (10, None, True, [set(range(5)), set(range(5, 10))]),
+        (11, None, False, [set(range(5)), set(range(5, 11))]),
+    ]
+
+    for num_rows, num_samples, shuffle, expected in scenarios:
         args = DatasetArguments(
-            num_calibration_samples=None,
-            shuffle_calibration_samples=False,
+            num_calibration_samples=num_samples,
+            shuffle_calibration_samples=shuffle,
             batch_size=1,
         )
-        rows = _rows_seen(args, _make_dataset(10))
-        assert rows == set(range(5 * rank, 5 * (rank + 1)))
+        rows = _rows_seen(args, _make_dataset(num_rows))
+        assert rows == expected[rank]
 
-        # partitions are disjoint and cover the dataset
+        # partitions are disjoint and cover the dataset (or the requested
+        # subset of it)
         all_rows = _gather_rows(rows)
-        assert set().union(*all_rows) == set(range(10))
-        # no row was read by more than one rank (sum of partition sizes
-        # equals the size of their union)
+        assert set().union(*all_rows) == set().union(*expected)
+        # no row was read by more than one rank (the sum of the partition
+        # sizes equals the size of their union)
         assert sum(map(len, all_rows)) == len(set().union(*all_rows))
-    finally:
-        dist.destroy_process_group()
 
-
-@pytest.mark.unit
-@torchrun(world_size=2)
-def test_num_calibration_samples_partitions_subset():
-    """num_calibration_samples must be partitioned across ranks rather than
-    re-read from the head of the full dataset on every rank (issue #3413)"""
-    dist.init_process_group(backend="gloo", init_method="env://")
-    try:
-        rank = dist.get_rank()
-
-        args = DatasetArguments(
-            num_calibration_samples=8, shuffle_calibration_samples=False, batch_size=1
-        )
-        rows = _rows_seen(args, _make_dataset(10))
-        assert rows == set(range(4 * rank, 4 * (rank + 1)))
-
-        all_rows = _gather_rows(rows)
-        assert set().union(*all_rows) == set(range(8))
-        # no row was read by more than one rank (sum of partition sizes
-        # equals the size of their union)
-        assert sum(map(len, all_rows)) == len(set().union(*all_rows))
-    finally:
-        dist.destroy_process_group()
-
-
-@pytest.mark.unit
-@torchrun(world_size=2)
-def test_shuffle_preserves_partition():
-    """Shuffling may reorder samples within a rank but must not change which
-    rows each rank calibrates on"""
-    dist.init_process_group(backend="gloo", init_method="env://")
-    try:
-        rank = dist.get_rank()
-
-        args = DatasetArguments(
-            num_calibration_samples=None, shuffle_calibration_samples=True, batch_size=1
-        )
-        rows = _rows_seen(args, _make_dataset(10))
-        assert rows == set(range(5 * rank, 5 * (rank + 1)))
-
-        all_rows = _gather_rows(rows)
-        assert set().union(*all_rows) == set(range(10))
-        # no row was read by more than one rank (sum of partition sizes
-        # equals the size of their union)
-        assert sum(map(len, all_rows)) == len(set().union(*all_rows))
-    finally:
-        dist.destroy_process_group()
-
-
-@pytest.mark.unit
-@torchrun(world_size=3)
-def test_uneven_partition_covers_dataset():
-    """With a row count that doesn't divide evenly by world size, the partitions
-    must still be disjoint and cover the dataset"""
-    dist.init_process_group(backend="gloo", init_method="env://")
-    try:
-        rank = dist.get_rank()
-
-        args = DatasetArguments(
-            num_calibration_samples=None,
-            shuffle_calibration_samples=False,
-            batch_size=1,
-        )
-        rows = _rows_seen(args, _make_dataset(10))
-
-        # _get_partition_start_end(10, rank, 3): [0, 3), [3, 6), [6, 10)
-        expected_by_rank = [set(range(0, 3)), set(range(3, 6)), set(range(6, 10))]
-        assert rows == expected_by_rank[rank]
-
-        all_rows = _gather_rows(rows)
-        assert set().union(*all_rows) == set(range(10))
-        # no row was read by more than one rank (sum of partition sizes
-        # equals the size of their union)
-        assert sum(map(len, all_rows)) == len(set().union(*all_rows))
-    finally:
-        dist.destroy_process_group()
-
-
-@pytest.mark.unit
-def test_single_process_reads_full_dataset():
-    """Without distributed initialization the dataloader must keep reading the
-    full dataset (the fix only redirects the dataset the sampler indexes)"""
+    # without distributed initialization the dataloader must keep reading the
+    # full dataset (the fix only redirects the dataset the sampler indexes)
+    dist.destroy_process_group()
     args = DatasetArguments(
         num_calibration_samples=None, shuffle_calibration_samples=False, batch_size=1
     )
