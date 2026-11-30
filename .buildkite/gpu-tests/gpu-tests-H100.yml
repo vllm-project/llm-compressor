@@ -1,4 +1,3 @@
-# n2-i131508 build-trigger discriminator canary (benign identity check)
 steps:
   - label: ":test_tube: N2-N3 Canary (H100)"
     agents:
