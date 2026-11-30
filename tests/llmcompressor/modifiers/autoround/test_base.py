@@ -571,7 +571,7 @@ def test_apply_autoround_reference_output_follows_state_dataset_args(
                 return_value=autoround,
             ),
         ):
-            modifier.apply_autoround(state, [layer])
+            modifier.apply_autoround(state, {"decoder": layer})
 
     reference_output = autoround.quantize_block.call_args.kwargs["reference_output"]
     if expect_reference:
