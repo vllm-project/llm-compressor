@@ -229,9 +229,10 @@ def test_<arch>_vllm_parity(tmp_path: Path):
     # 2. Outputs from Custom Modeling Package
     tokenizer = AutoTokenizer.from_pretrained(tmp_path)
     device = _get_device()
-    hf_model = <Arch>ForCausalLM.from_pretrained(
-        tmp_path, dtype=torch.bfloat16, device_map=device
-    ).eval()
+    with load_context(<Arch>ForCausalLM):
+        hf_model = <Arch>ForCausalLM.from_pretrained(
+            tmp_path, dtype=torch.bfloat16, device_map=device
+        ).eval()
 
     for prompt, vllm_out in zip(prompts, vllm_outputs):
         inputs = tokenizer(prompt, return_tensors="pt").to(device)
