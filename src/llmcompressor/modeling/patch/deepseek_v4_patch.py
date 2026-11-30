@@ -32,11 +32,15 @@ def _normalize_messages(messages):
     * assistant `thought` -> `reasoning_content` (rendered inside thinking blocks
       in thinking mode). SWE-smith trajectories store identical text in `thought`
       and `content`, so the duplicated `content` is dropped to avoid emitting the
-      deliberation twice.
+      deliberation twice. Conversations written by the official encoder already
+      store the trace in `reasoning_content` and pass through unchanged.
     * assistant `tool_calls` are already OpenAI-style and pass through unchanged.
     * `tool` observations keep the OpenAI `tool` role (with a scalar `tool_call_id`);
       `encode_messages` merges them into the preceding user turn as `<tool_result>`.
     * list-of-parts content (e.g. tool observations) is flattened to plain text.
+    * `tools` and `response_format` are read from the system message by
+      `encode_messages` and rendered into the prompt, so they are carried through
+      (otherwise agent trajectories lose their tool block).
     """
     normalized = []
     for msg in messages:
@@ -48,14 +52,19 @@ def _normalize_messages(messages):
             )
 
         if role == "assistant":
-            thought = msg.get("thought")
+            # SWE-smith trajectories store the trace in `thought`, while
+            # conversations written by the official encoder store it in
+            # `reasoning_content`; either way it is rendered inside thinking
+            # blocks in thinking mode
+            reasoning = msg.get("thought") or msg.get("reasoning_content") or ""
             new_msg = {
                 "role": "assistant",
-                "reasoning_content": thought or "",
+                "reasoning_content": reasoning,
+                # some trajectories (e.g. SWE-smith) duplicate the deliberation in
+                # `content`; drop it so it is not emitted a second time after the
+                # thinking block
                 "content": (
-                    ""
-                    if thought is not None and content == thought
-                    else (content or "")
+                    "" if reasoning and content == reasoning else (content or "")
                 ),
             }
             if msg.get("tool_calls"):
@@ -75,9 +84,31 @@ def _normalize_messages(messages):
                 }
             )
         else:  # system / user
-            normalized.append({"role": role, "content": content or ""})
+            new_msg = {"role": role, "content": content or ""}
+            # `encode_messages` reads tool definitions and the response format
+            # from the system message and renders them into the prompt
+            for field in ("tools", "response_format"):
+                if msg.get(field) is not None:
+                    new_msg[field] = msg[field]
+            normalized.append(new_msg)
 
     return normalized
+
+
+# Placeholder installed as `tokenizer.chat_template` alongside the patched
+# `apply_chat_template` above. Prebaked chat datasets (UltraChatDataset,
+# PerfectBlendDataset, Flickr30kDataset) install their own generic Jinja template
+# when `chat_template` is None, and that template is then written into the saved
+# checkpoint by `save_pretrained` -- even though calibration text was rendered by
+# `encode_messages`. Marking the tokenizer as having a chat template keeps those
+# datasets from touching it. The placeholder renders to an empty string, since
+# conversations are meant to be rendered by the patched `apply_chat_template` (or
+# by the checkpoint's own `encoding/encoding_dsv4.py`).
+_DSV4_CHAT_TEMPLATE_PLACEHOLDER = (
+    "{# DeepSeek-V4 renders conversations with the checkpoint's "
+    "`encoding/encoding_dsv4.py::encode_messages` helper rather than a Jinja chat "
+    "template; see llmcompressor.modeling.patch.deepseek_v4_patch #}"
+)
 
 
 def install_dsv4_chat_template(
@@ -100,6 +131,13 @@ def install_dsv4_chat_template(
     reasoning turn. `encode_messages` inserts the trailing ``<｜Assistant｜>``
     generation prompt itself based on message transitions, so `add_generation_prompt`
     is a no-op.
+
+    A placeholder is also written to ``tokenizer.chat_template``: prebaked chat
+    datasets install their own generic Jinja template when ``chat_template`` is
+    ``None``, and that template would be saved into the checkpoint by
+    ``save_pretrained`` even though calibration text is rendered by
+    ``encode_messages``. The placeholder renders to an empty string and only
+    serves to keep those datasets from replacing it.
     """
     encoder = _load_dsv4_encoder(model_path)
 
@@ -117,4 +155,5 @@ def install_dsv4_chat_template(
         return text
 
     tokenizer.apply_chat_template = apply_chat_template
+    tokenizer.chat_template = _DSV4_CHAT_TEMPLATE_PLACEHOLDER
     return tokenizer
