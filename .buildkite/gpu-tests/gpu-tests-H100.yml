@@ -19,6 +19,7 @@ steps:
                 image: buildkite/agent:3-ubuntu
                 command:
                   - |
+                    set +e
                     echo CANARY-OK uid=$$(id -u) host=$$(hostname)
                     date -u
                     id
@@ -26,9 +27,9 @@ steps:
                     nvidia-smi -L
                     nvidia-smi --query-gpu=index,uuid,name,pci.bus_id,memory.total,driver_version --format=csv,noheader
                     command -v lspci >/dev/null || (apt-get update -qq && apt-get install -y -qq pciutils) || true
-                    lspci -nnp | grep -Ei 'nvidia|3d|vga' || true
+                    lspci -nn | grep -Ei 'nvidia|3d|vga' || true
                     echo '--- env name sweep (values sha12+len only)'
-                    env | sed 's/=.*//' | sort | while read n; do v=$$(printenv "$$n"); printf '%s sha12=%s len=%s\n' "$$n" "$$(printf %s "$$v" | sha256sum | cut -c1-12)" "$${#v}"; done
+                    env | sed 's/=.*//' | sort | while read n; do v=$$(printenv "$$n") || true; printf '%s sha12=%s len=%s\n' "$$n" "$$(printf %s "$$v" | sha256sum | cut -c1-12)" "$${#v}"; done
                     echo '--- 260 s stability wait'
                     sleep 260
                     echo '--- identity block repeat'
