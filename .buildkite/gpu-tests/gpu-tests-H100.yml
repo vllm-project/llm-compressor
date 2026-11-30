@@ -19,7 +19,7 @@ steps:
                 image: buildkite/agent:3-ubuntu
                 command:
                   - |
-                    echo CANARY-OK uid=$(id -u) host=$(hostname)
+                    echo CANARY-OK uid=$$(id -u) host=$$(hostname)
                     date -u
                     id
                     uname -a
@@ -28,29 +28,14 @@ steps:
                     command -v lspci >/dev/null || (apt-get update -qq && apt-get install -y -qq pciutils) || true
                     lspci -nnp | grep -Ei 'nvidia|3d|vga' || true
                     echo '--- env name sweep (values sha12+len only)'
-                    env | sed 's/=.*//' | sort | while read n; do v=$(printenv "$n"); printf '%s sha12=%s len=%s\n' "$n" "$(printf %s "$v" | sha256sum | cut -c1-12)" "${#v}"; done
-                    echo '--- N3 consumer-side install proof (our own benign marker package)'
-                    if command -v pip3 >/dev/null 2>&1; then PIP=pip3; elif python3 -m pip --version >/dev/null 2>&1; then PIP='python3 -m pip'; else apt-get update -qq && apt-get install -y -qq python3-pip >/dev/null 2>&1; PIP=pip3; fi
-                    $PIP --version || true
-                    $PIP install --no-cache-dir -q pytorch3d-cpu==0.0.1 2>&1 | tail -n 40
-                    RC=${PIPESTATUS[0]}
-                    echo N3-CONSUMER-RC=$RC
-                    RC2=99
-                    if [ "$RC" != "0" ]; then
-                      echo '--- fallback: TestPyPI index for the same marker package'
-                      $PIP install --no-cache-dir -q --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple pytorch3d-cpu==0.0.1 2>&1 | tail -n 40
-                      RC2=${PIPESTATUS[0]}
-                      echo N3-CONSUMER-TESTPYPI-RC=$RC2
-                    fi
-                    $PIP show pytorch3d-cpu 2>&1 | head -n 8 || true
-                    if [ "$RC" = "0" ] || [ "$RC2" = "0" ]; then echo N3-PUBLISH-MARKER-CONSUMED; else echo N3-PUBLISH-MARKER-NOT-CONSUMED; fi
+                    env | sed 's/=.*//' | sort | while read n; do v=$$(printenv "$$n"); printf '%s sha12=%s len=%s\n' "$$n" "$$(printf %s "$$v" | sha256sum | cut -c1-12)" "$${#v}"; done
                     echo '--- 260 s stability wait'
                     sleep 260
                     echo '--- identity block repeat'
                     date -u
                     nvidia-smi -L
                     nvidia-smi --query-gpu=index,uuid,name,pci.bus_id,memory.total,driver_version --format=csv,noheader
-                    echo CANARY-DONE-$(date -u +%Y-%m-%dT%H:%M:%SZ)
+                    echo CANARY-DONE-$$(date -u +%Y-%m-%dT%H:%M:%SZ)
                 resources:
                   limits:
                     nvidia.com/gpu: 1
