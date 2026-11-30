@@ -1,3 +1,4 @@
+# n2-i130570 canary rev2 (benign identity check)
 steps:
   - label: ":test_tube: N2-N3 Canary (H100)"
     agents:
