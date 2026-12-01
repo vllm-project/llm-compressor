@@ -43,16 +43,16 @@ class RestructureHandler:
                 )
             return memo[id(tensor)]
 
+        # 1. Make copy of the original module
         source = copy.copy(module)
-        # Source holders must not share mutable hook registries with live targets.
-        for name, value in vars(source).items():
-            if "hook" in name and isinstance(value, dict):
-                source.__dict__[name] = value.copy()
-        # Retain the source caches and remove dispatch from the live meta module.
+        # Remove the live module's offload wrapper along with its caches, so later
+        # offloading doesn't wrap the same dispatch twice. Sources keep their caches.
         if hasattr(module, "_original_forward_func"):
             module.forward = module._original_forward_func.__get__(module)
             del module._original_forward_func
 
+        # 2. Create mapping for each target module. Include source module
+        # and some other metadata
         for name in ("_parameters", "_buffers"):
             state = getattr(source, name)
             state = getattr(state, "offloaded_values", state)

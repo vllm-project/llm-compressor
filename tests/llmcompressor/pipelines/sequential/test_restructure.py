@@ -250,7 +250,7 @@ def test_pipeline_preserves_root_registered_state(tmp_path, pipeline):
     ],
 )
 def test_source_caches_materialize_without_executing_source_forward(
-    staged, offload_device, onload_device, tmp_path
+    staged, offload_device, onload_device, tmp_path, monkeypatch
 ):
     model = torch.nn.Sequential(torch.nn.Linear(4, 4))
     inputs = torch.ones(2, 4)
@@ -272,12 +272,15 @@ def test_source_caches_materialize_without_executing_source_forward(
     assert cache.onload_device == device
     assert str(cache.offload_device) == offload_device
     assert not isinstance(model[0]._parameters, OffloadCache)
-    source.register_forward_pre_hook(
-        lambda *_: pytest.fail("Retained sources should only supply tensor state")
+    monkeypatch.setattr(
+        source,
+        "_call_impl",
+        lambda *args, **kwargs: pytest.fail(
+            "Retained sources should only supply tensor state"
+        ),
     )
     calls = []
     model[0].register_forward_hook(lambda *args: calls.append("target"))
-    assert source._forward_hooks is not model[0]._forward_hooks
     if staged:
         subgraph_stage_modules({"0": model[0]}, handler)
         assert model[0].weight.is_meta

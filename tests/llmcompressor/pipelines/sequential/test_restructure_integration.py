@@ -33,8 +33,8 @@ from llmcompressor.modeling.decompression import DecompressionRestructure
 from llmcompressor.modeling.moe.linear_experts import LinearExperts2D
 from llmcompressor.modeling.moe.linearize import linearize_moe
 from llmcompressor.modeling.offset_norm import (
+    CalibrationOffsetNorm,
     NormCalibrationModule,
-    norm_calibration_context,
 )
 from llmcompressor.modifiers import Modifier
 from llmcompressor.modifiers.quantization import QuantizationModifier
@@ -260,8 +260,16 @@ def _eager_reference(model):
     reference.apply(DecompressionRestructure._decompress)
     reference.to(get_main_device())
     linearize_moe(reference)
-    with norm_calibration_context(reference):
-        _calibrate(reference, RestructureHandler(reference), _recipe(), basic=True)
+    norms = {
+        name: (module, CalibrationOffsetNorm(module))
+        for name, module in reference.named_modules()
+        if isinstance(module, Gemma2RMSNorm)
+    }
+    for name, (_, converted) in norms.items():
+        reference.set_submodule(name, converted)
+    _calibrate(reference, RestructureHandler(reference), _recipe(), basic=True)
+    for name, (original, converted) in norms.items():
+        reference.set_submodule(name, converted.restore(original))
     return reference
 
 

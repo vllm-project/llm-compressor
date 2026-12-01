@@ -1,5 +1,5 @@
 """
-Calibration context for offset-norm layers.
+Calibration restructuring for offset-norm layers.
 
 Some architectures (Gemma, Qwen3Next) use an offset normalization pattern where
 the forward pass computes ``output * (1 + weight)`` instead of the standard
@@ -13,16 +13,13 @@ original convention after modifiers have run.
 
 Key components:
 - NormCalibrationModule: Abstract base class for norm calibration modules
-- norm_calibration_context: Context manager that applies norm conversion
+- OffsetNormRestructure: Temporary norm conversion and restoration
 """
 
-import contextlib
 from abc import ABC, abstractmethod
 
 import torch
 from compressed_tensors.registry import RegistryMixin, standardize_lookup_name
-from loguru import logger
-from transformers import PreTrainedModel
 
 from llmcompressor.modeling.module_restructure import (
     ModuleRestructure,
@@ -33,7 +30,6 @@ from llmcompressor.modeling.module_restructure import (
 __all__ = [
     "NormCalibrationModule",
     "get_norm_calibration_targets",
-    "norm_calibration_context",
     "OffsetNormRestructure",
 ]
 
@@ -82,7 +78,7 @@ class CalibrationOffsetNorm(NormCalibrationModule):
     Replaces offset-norm modules (``output * (1 + weight)``) with standard-norm
     equivalents (``output * weight``) during calibration.
 
-    On enter: ``self.weight = 1 + original.weight``
+    On conversion: ``self.weight = 1 + original.weight``
     On restore: ``original.weight = self.weight - 1``
     """
 
@@ -149,61 +145,10 @@ class OffsetNormRestructure(ModuleRestructure):
         return model
 
 
-@contextlib.contextmanager
-def norm_calibration_context(model: PreTrainedModel):
-    """
-    Context manager that converts offset-norm modules to standard-norm.
-
-    This scans all modules in the model and replaces any offset-norm modules
-    (``output * (1 + weight)``) with standard-norm equivalents
-    (``output * weight``).  After the context exits, modules are restored
-    to their original convention with updated weights.
-
-    The model is modified in-place, so the same model object should be used
-    within the context.
-
-    Args:
-        model: The model to apply norm conversion to (modified in-place)
-
-    Example:
-        with norm_calibration_context(model):
-            # Modifiers see standard norm weights
-            run_calibration(model)
-        # Norms restored to offset convention with smoothed weights
-    """
-
-    replaced = {}
-
-    # Step 1: Collect all offset-norm modules that need replacement
-    logger.debug("Entering norm calibration context")
-    modules_to_replace = get_norm_calibration_targets(model)
-
-    # Step 2: Replace modules
-    if modules_to_replace:
-        logger.info(f"Found {len(modules_to_replace)} offset-norm modules to convert")
-        for name, module, class_name in modules_to_replace:
-            replacement = NormCalibrationModule.load_from_registry(
-                class_name,
-                original=module,
-            )
-            model.set_submodule(name, replacement)
-            replaced[name] = (module, replacement)
-
-    try:
-        yield
-    finally:
-        # Step 3: Restore original modules with updated weights
-        if replaced:
-            logger.info(f"Restoring {len(replaced)} norm modules to offset convention")
-        for name, (original, replacement) in replaced.items():
-            restored = replacement.restore(original)
-            model.set_submodule(name, restored)
-
-
 def get_norm_calibration_targets(
     model: torch.nn.Module,
 ) -> list[tuple[str, torch.nn.Module, str]]:
-    """Return modules converted by :func:`norm_calibration_context`."""
+    """Return registered norms that require calibration restructuring."""
     return [
         (name, module, module.__class__.__name__)
         for name, module in model.named_modules()
