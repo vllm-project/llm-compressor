@@ -27,7 +27,7 @@ from llmcompressor.pipelines.sequential.helpers import (
 )
 from llmcompressor.pipelines.sequential.offload import (
     _submit_subgraph_staging,
-    materialize_modules,
+    onload_and_restructure_modules,
     subgraph_offload_modules,
     subgraph_stage_modules,
 )
@@ -131,7 +131,7 @@ class SequentialPipeline(CalibrationPipeline):
         # Layerwise meta tracing leaves at least the root outside subgraphs; keep
         # its direct state and other persistent modules onloaded across calibration.
         # A whole-model subgraph already owns the root; empty mappings are a no-op.
-        persistent_offload_kwargs = materialize_modules(
+        persistent_offload_kwargs = onload_and_restructure_modules(
             persistent_modules, restructure_handler, onload_device
         )
 
@@ -262,7 +262,7 @@ class SequentialPipeline(CalibrationPipeline):
                 #######################
                 ### START OF ONLOAD ###
                 #######################
-                offload_kwargs = materialize_modules(
+                offload_kwargs = onload_and_restructure_modules(
                     subgraph_modules, restructure_handler, onload_device
                 )
 
@@ -333,7 +333,7 @@ class SequentialPipeline(CalibrationPipeline):
                 if dataset_args.layerwise_compression:
                     compress_subgraph_modules(subgraph_modules)
 
-                restructure_handler.restore_restructured_modules(subgraph_modules)
+                restructure_handler.onload_and_restore_modules(subgraph_modules)
                 subgraph_offload_modules(subgraph_modules, offload_kwargs)
                 #######################
                 #### END OF ONLOAD ####
@@ -341,7 +341,7 @@ class SequentialPipeline(CalibrationPipeline):
 
             # Restore temporary conversions that weren't part of a traced subgraph,
             # such as persistent modules.
-            restructure_handler.restore_restructured_modules(persistent_modules)
+            restructure_handler.onload_and_restore_modules(persistent_modules)
             subgraph_offload_modules(persistent_modules, persistent_offload_kwargs)
 
             # redundant, finish any remaining compression

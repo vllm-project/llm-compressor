@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
-"""Stage, materialize, and offload the modules owned by a calibration subgraph."""
+"""Stage, onload, restructure, and offload modules owned by a calibration subgraph."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "subgraph_stage_modules",
-    "materialize_modules",
+    "onload_and_restructure_modules",
     "subgraph_offload_modules",
 ]
 
@@ -86,7 +86,7 @@ def _submit_subgraph_staging(
     return modules, future
 
 
-def materialize_modules(
+def onload_and_restructure_modules(
     modules: dict[str, Module],
     restructure_handler: RestructureHandler,
     device: torch.device,

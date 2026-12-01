@@ -15,15 +15,21 @@ from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import create_session
 from llmcompressor.entrypoints.oneshot import Oneshot, oneshot
 from llmcompressor.modeling.moe.linearize import linearize_moe
+from llmcompressor.modifiers import Modifier
 from llmcompressor.observers.base import Observer
 from llmcompressor.pipelines.data_free import DataFreePipeline
 from llmcompressor.pipelines.sequential.offload import (
-    materialize_modules,
+    onload_and_restructure_modules,
     subgraph_offload_modules,
     subgraph_stage_modules,
 )
 from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 from llmcompressor.utils.dev import get_main_device
+
+
+class _NoOpModifier(Modifier):
+    def on_initialize(self, state, **kwargs):
+        return True
 
 
 @pytest.mark.parametrize(
@@ -128,15 +134,15 @@ def test_delay_preserves_shared_registered_state_and_live_attributes(onload_devi
     assert not model.constant.is_meta
     weight = model.block[0].weight
     position = model.position
-    materialize_modules({"block.0": model.block[0]}, handler, device)
+    onload_and_restructure_modules({"block.0": model.block[0]}, handler, device)
     assert model.block[0].weight is model.other.weight is weight
     torch.testing.assert_close(model.block[0].weight.cpu(), initial)
     with torch.no_grad():
         model.block[0].weight.add_(1)
-    materialize_modules({"other": model.other}, handler, device)
+    onload_and_restructure_modules({"other": model.other}, handler, device)
     torch.testing.assert_close(model.other.weight.cpu(), initial + 1)
     assert model.block[0].weight is model.other.weight
-    materialize_modules({"": model, "block": model.block}, handler, device)
+    onload_and_restructure_modules({"": model, "block": model.block}, handler, device)
     assert model.position_alias is model.position is position
     assert model.constant is constant
     torch.testing.assert_close(model.position_alias.cpu(), torch.arange(4.0))
@@ -175,7 +181,7 @@ def test_plain_tensor_attributes_remain_real_through_tracing(tmp_path):
     oneshot(
         model=model,
         processor=object(),
-        recipe=[],
+        recipe=[_NoOpModifier()],
         pipeline="sequential",
         sequential_targets=["LlamaDecoderLayer"],
         dataset=DataLoader([inputs], batch_size=None),
@@ -210,7 +216,7 @@ def test_pipeline_preserves_root_registered_state(tmp_path, pipeline):
     oneshot(
         model=model,
         processor=object(),
-        recipe=[],
+        recipe=[_NoOpModifier()],
         pipeline=pipeline,
         sequential_targets=["LlamaDecoderLayer"],
         dataset=None
@@ -272,7 +278,7 @@ def test_source_caches_materialize_without_executing_source_forward(
         subgraph_stage_modules({"0": model[0]}, handler)
         assert model[0].weight.is_meta
         assert cache.is_staged
-    materialize_modules({"0": model[0]}, handler, device)
+    onload_and_restructure_modules({"0": model[0]}, handler, device)
     torch.testing.assert_close(model[0](inputs.to(device)).cpu(), expected)
     assert calls == ["target"]
     assert not isinstance(model[0]._parameters, OffloadCache)
@@ -306,7 +312,7 @@ def test_staging_shared_sources_keeps_targets_on_meta(tmp_path, offload_device):
         assert source._parameters.is_staged and source._buffers.is_staged
         assert source._parameters.offloaded_values["weight"].device.type == "cpu"
 
-    materialize_modules({"0": target}, handler, torch.device("cpu"))
+    onload_and_restructure_modules({"0": target}, handler, torch.device("cpu"))
     assert target not in handler.mapping
     torch.testing.assert_close(target.weight, expected, rtol=0, atol=0)
     torch.testing.assert_close(target.position, torch.arange(4.0))
@@ -335,12 +341,12 @@ def test_persistent_container_leaves_future_subgraph_sources_offloaded(
     # Tracing can inline a container, leaving it outside its children's graphs.
     subgraph_stage_modules({"": model}, handler)
     assert not cache.is_staged
-    materialize_modules({"": model}, handler, device)
+    onload_and_restructure_modules({"": model}, handler, device)
     assert source._parameters is cache
     assert model[0].weight.is_meta
 
     modules = {"0": model[0], "1": model[1]}
-    kwargs = materialize_modules(modules, handler, device)
+    kwargs = onload_and_restructure_modules(modules, handler, device)
     assert str(kwargs["0"]["offload_device"]) == offload_device
     assert kwargs["1"]["onload_device"] == device
     subgraph_offload_modules(modules, kwargs)
@@ -363,7 +369,7 @@ def test_imatrix_statistics_stay_real_during_materialization_and_offload():
     observer.attach(model)
     importance_sum, count = observer._imatrix_sum, observer._imatrix_count
     assert importance_sum.device == count.device == device
-    kwargs = materialize_modules({"": model}, handler, device)
+    kwargs = onload_and_restructure_modules({"": model}, handler, device)
     assert model.weight_observer is observer
     assert observer._imatrix_sum is importance_sum
     assert observer._imatrix_count is count
@@ -411,10 +417,10 @@ def test_norm_restore_updates_same_mapping_before_offload(
     assert model.alias is target
     source = handler.mapping[target]["source"]
     modules = {"norm": target}
-    offload_kwargs = materialize_modules(modules, handler, device)
+    offload_kwargs = onload_and_restructure_modules(modules, handler, device)
     with torch.no_grad():
         target.weight.add_(2)
-    handler.restore_restructured_modules(modules)
+    handler.onload_and_restore_modules(modules)
     assert model.norm is source
     assert model.alias is source
     assert modules["norm"] is source
@@ -448,10 +454,10 @@ def test_restored_norm_offloads_using_target_settings(tmp_path, offload_device):
     handler.apply_restructuring()
     target = model.norm
     modules = dict(model.named_modules())
-    kwargs = materialize_modules(modules, handler, torch.device("cpu"))
+    kwargs = onload_and_restructure_modules(modules, handler, torch.device("cpu"))
     with torch.no_grad():
         target.weight.add_(2)
-    handler.restore_restructured_modules(modules)
+    handler.onload_and_restore_modules(modules)
     subgraph_offload_modules(modules, kwargs)
 
     assert model.norm is not target

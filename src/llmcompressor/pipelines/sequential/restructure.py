@@ -85,9 +85,10 @@ class RestructureHandler:
         for restructure in self.restructures:
             self.model = restructure.apply(self.model, self.mapping)
 
-    def restore_restructured_modules(
+    def onload_and_restore_modules(
         self, modules: dict[str, Module] | None = None
     ) -> None:
+        """Undo temporary restructures, onloading tensors as needed for restoration."""
         targets = (
             self.mapping
             if modules is None

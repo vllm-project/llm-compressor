@@ -91,9 +91,9 @@ def test_sequential_pipeline_restructures_and_recompresses_current_subgraph(
     )
     monkeypatch.setattr(
         pipeline_module,
-        "materialize_modules",
+        "onload_and_restructure_modules",
         lambda modules, handler, device: events.append("onload")
-        or offload_module.materialize_modules(modules, handler, device),
+        or offload_module.onload_and_restructure_modules(modules, handler, device),
     )
     monkeypatch.setattr(
         pipeline_module,

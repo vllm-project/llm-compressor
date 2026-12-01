@@ -23,7 +23,18 @@ from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 from llmcompressor.utils.dev import get_main_device
 
 _MODULE_NAME = "model.layers.0.self_attn.q_proj"
-_TRANSFORMS = ("AWQ", "SmoothQuant", "QuIP", "SpinQuant")
+_TRANSFORMS = (
+    pytest.param(
+        "AWQ",
+        marks=pytest.mark.skipif(
+            not torch.accelerator.is_available(),
+            reason="AWQ calibration uses pinned memory and requires an accelerator",
+        ),
+    ),
+    "SmoothQuant",
+    "QuIP",
+    "SpinQuant",
+)
 _QUANTIZERS = ("GPTQ", "imatrix", "static")
 
 
@@ -183,6 +194,9 @@ def _run_pipeline(transform_name, quantizer_name):
         ),
         create_session() as session,
     ):
+        handler = RestructureHandler(model)
+        handler.convert_model_to_meta()
+        handler.apply_restructuring()
         session.initialize(
             model=model,
             recipe=modifiers,
@@ -201,7 +215,7 @@ def _run_pipeline(transform_name, quantizer_name):
                 pipeline=None,
                 sequential_targets=["LlamaDecoderLayer"],
             ),
-            RestructureHandler(model),
+            handler,
         )
         session.finalize()
 

@@ -47,8 +47,14 @@ from llmcompressor.pipelines import (
         ),
         ([QuIPModifier()], DataFreePipeline),
         ([SpinQuantModifier()], DataFreePipeline),
-        ([QuIPModifier(), QuantizationModifier(scheme="FP8")], SequentialPipeline),
-        ([QuIPModifier(), QuantizationModifier(scheme="W4A16")], DataFreePipeline),
+        ([QuIPModifier(), QuantizationModifier(scheme="FP8")], IndependentPipeline),
+        ([QuIPModifier(), QuantizationModifier(scheme="W4A16")], IndependentPipeline),
+        ([QuIPModifier(), GPTQModifier(scheme="W4A16")], IndependentPipeline),
+        (
+            [SpinQuantModifier(), QuantizationModifier(scheme="FP8")],
+            IndependentPipeline,
+        ),
+        ([SpinQuantModifier(), GPTQModifier(scheme="W4A16")], IndependentPipeline),
         ([AutoRoundModifier()], SequentialPipeline),
     ],
 )
@@ -62,6 +68,8 @@ def test_infer_pipeline(modifiers, exp_pipeline):
     [
         [AWQModifier(), GPTQModifier(scheme="W4A16")],
         [SmoothQuantModifier(), GPTQModifier(scheme="W4A16")],
+        [QuIPModifier(), GPTQModifier(scheme="W4A16")],
+        [SpinQuantModifier(), GPTQModifier(scheme="W4A16")],
     ],
 )
 def test_deferred_transform_quantization_defaults_to_independent_but_allows_override(
