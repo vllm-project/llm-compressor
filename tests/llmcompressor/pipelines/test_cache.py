@@ -274,7 +274,8 @@ def test_shared_offload_respects_each_cache_device():
 
 
 @pytest.mark.unit
-def test_unindexed_offload_tracks_current_accelerator_device(monkeypatch):
+@pytest.mark.parametrize("device_type", ["cuda", "xpu"])
+def test_unindexed_offload_tracks_current_accelerator_device(monkeypatch, device_type):
     current_index = 0
     transfers = []
 
@@ -285,24 +286,70 @@ def test_unindexed_offload_tracks_current_accelerator_device(monkeypatch):
 
     source = torch.ones(2, 3).as_subclass(SourceTensor)
     monkeypatch.setattr(
-        torch.accelerator, "current_accelerator", lambda: torch.device("cuda")
+        torch.accelerator, "current_accelerator", lambda: torch.device(device_type)
     )
     monkeypatch.setattr(
         torch.accelerator, "current_device_index", lambda: current_index
     )
 
-    cache = IntermediatesCache.empty(1, "cuda")
+    cache = IntermediatesCache.empty(1, device_type)
     cache.update(0, {"source": source})
     first = cache.batch_intermediates[0]["source"].value
     current_index = 1
     cache.update(0, {"source": source})
     second = cache.batch_intermediates[0]["source"].value
-    again = IntermediatesCache._offload_value(source, torch.device("cuda:0")).value
+    first_device = torch.device(device_type, 0)
+    again = IntermediatesCache._offload_value(source, first_device).value
 
-    assert cache.offload_device == torch.device("cuda")
+    assert cache.offload_device == torch.device(device_type)
     assert first is not second
     assert first is again
-    assert transfers == [torch.device("cuda:0"), torch.device("cuda:1")]
+    assert transfers == [first_device, torch.device(device_type, 1)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("device_type", ["cuda", "xpu"])
+def test_unindexed_offload_matches_explicit_device_on_accelerator(device_type):
+    backend = getattr(torch, device_type)
+    if not backend.is_available():
+        pytest.skip(f"{device_type} is unavailable")
+    if torch.accelerator.current_accelerator() != torch.device(device_type):
+        pytest.skip(f"{device_type} is not the active accelerator")
+
+    source = torch.ones(2, 3)
+    current = torch.device(device_type, backend.current_device())
+    implicit = IntermediatesCache._offload_value(source, torch.device(device_type))
+    explicit = IntermediatesCache._offload_value(source, current)
+
+    assert implicit.value.device == current
+    assert explicit.value is implicit.value
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("device_type", ["cuda", "xpu"])
+def test_unindexed_offload_follows_real_device_switch(device_type):
+    backend = getattr(torch, device_type)
+    if not backend.is_available() or backend.device_count() < 2:
+        pytest.skip(f"two {device_type} devices are required")
+    if torch.accelerator.current_accelerator() != torch.device(device_type):
+        pytest.skip(f"{device_type} is not the active accelerator")
+
+    source = torch.ones(2, 3)
+    target = torch.device(device_type)
+    original_index = backend.current_device()
+    try:
+        backend.set_device(0)
+        first = IntermediatesCache._offload_value(source, target)
+        backend.set_device(1)
+        second = IntermediatesCache._offload_value(source, target)
+        backend.set_device(0)
+        again = IntermediatesCache._offload_value(source, target)
+    finally:
+        backend.set_device(original_index)
+
+    assert first.value.device == torch.device(device_type, 0)
+    assert second.value.device == torch.device(device_type, 1)
+    assert again.value is first.value
 
 
 @pytest.mark.unit
