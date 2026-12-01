@@ -199,7 +199,7 @@ class MoELinearizationRestructure(ModuleRestructure):
             source = entry["source"]
             converted = self._linearize(source, self.config)
             for name, module in converted.named_modules():
-                transfer_module_state(target.get_submodule(name), module, device)
+                transfer_module_state(target.get_submodule(name), module)
             entry["materialized"] = True
             for child in source.modules():
                 child._parameters.clear()

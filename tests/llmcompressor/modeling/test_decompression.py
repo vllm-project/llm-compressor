@@ -315,9 +315,11 @@ def test_linearization_clears_decompressed_source_state(
         subgraph_stage_modules({"experts": target}, handler)
         assert projection.weight.is_meta
         assert source._parameters.is_staged
-    onload_and_restructure_modules({"experts": target}, handler, torch.device("cpu"))
+    modules = dict(target.named_modules(prefix="experts"))
+    onload_and_restructure_modules(modules, handler, torch.device("cpu"))
     assert target[0].gate_proj is projection
     assert projection.weight_observer is observer
+    assert all(not tensor.is_meta for tensor in target.parameters())
     for name, weight in expected.named_parameters():
         torch.testing.assert_close(target.get_parameter(name), weight, rtol=0, atol=0)
     inputs = torch.randn(4, 16)

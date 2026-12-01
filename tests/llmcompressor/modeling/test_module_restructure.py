@@ -6,6 +6,7 @@ from compressed_tensors.quantization import (
 )
 
 from llmcompressor.modeling.module_restructure import transfer_module_state
+from llmcompressor.utils.helpers import DisableQuantization
 
 
 def test_transfer_moves_direct_storage_and_preserves_initialized_module():
@@ -44,7 +45,7 @@ def test_transfer_moves_direct_storage_and_preserves_initialized_module():
     calls = []
     target.register_forward_pre_hook(lambda *_: calls.append("target"))
 
-    transfer_module_state(target, source, torch.device("cpu"))
+    transfer_module_state(target, source)
 
     assert target.weight is weight
     assert target.bias is bias
@@ -63,13 +64,11 @@ def test_transfer_moves_direct_storage_and_preserves_initialized_module():
         tensor = target.get_parameter(name)
         assert tensor is placeholder
         assert isinstance(tensor, torch.nn.Parameter)
-        assert tensor.device.type == "cpu"
-        torch.testing.assert_close(
-            tensor, torch.full_like(tensor, 1 if name.endswith("_scale") else 0)
-        )
+        assert tensor.is_meta
     assert not source._parameters and not source._buffers
     torch.testing.assert_close(target.weight, expected, rtol=0, atol=0)
-    target(torch.ones(1, 4))
+    with DisableQuantization(target):
+        target(torch.ones(1, 4))
     assert calls == ["target"]
 
 
@@ -78,11 +77,11 @@ def test_transfer_leaves_child_modules_to_the_caller():
     target = torch.nn.Sequential(torch.nn.Linear(4, 4, device="meta"))
     expected = source[0].weight.detach().clone()
 
-    transfer_module_state(target, source, torch.device("cpu"))
+    transfer_module_state(target, source)
     assert target[0].weight.is_meta
     assert source[0].weight is not None
 
-    transfer_module_state(target[0], source[0], torch.device("cpu"))
+    transfer_module_state(target[0], source[0])
     torch.testing.assert_close(target[0].weight, expected)
     assert not source[0]._parameters
 
@@ -94,7 +93,7 @@ def test_transfer_preserves_materialized_state_alongside_meta_state():
     weight_pointer = target.weight.data_ptr()
     source_bias = source.bias
 
-    transfer_module_state(target, source, torch.device("cpu"))
+    transfer_module_state(target, source)
 
     assert target.weight.data_ptr() == weight_pointer
     torch.testing.assert_close(target.weight, torch.full((4, 4), 7.0))

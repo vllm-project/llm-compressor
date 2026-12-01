@@ -127,9 +127,9 @@ def test_sequential_pipeline_restructures_and_recompresses_current_subgraph(
     )
     transfer_state = offload_module.transfer_module_state
 
-    def materialize(target, source, device, **kwargs):
+    def materialize(target, source):
         events.append(("restructure", [target]))
-        transfer_state(target, source, device, **kwargs)
+        transfer_state(target, source)
 
     monkeypatch.setattr(offload_module, "transfer_module_state", materialize)
     monkeypatch.setattr(

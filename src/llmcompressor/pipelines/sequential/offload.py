@@ -19,6 +19,7 @@ from compressed_tensors.offload.module import (
 from torch.nn import Module
 
 from llmcompressor.modeling.module_restructure import transfer_module_state
+from llmcompressor.modifiers.quantization.calibration import materialize_qparams
 
 if TYPE_CHECKING:
     from llmcompressor.pipelines.sequential.restructure import RestructureHandler
@@ -128,12 +129,17 @@ def onload_and_restructure_modules(
     for target, entry in pending.items():
         # Replacements were transferred by the restructure that owns them.
         if not entry["materialized"]:
-            transfer_module_state(target, entry["source"], device)
+            transfer_module_state(target, entry["source"])
             entry["materialized"] = True
         if not any(
             restructure.requires_restore for restructure in entry["restructures"]
         ):
             del restructure_handler.mapping[target]
+
+    # Checkpoint qparams have been transferred. Allocate only those introduced
+    # during initialization, including on linearized children outside the mapping.
+    for module in modules.values():
+        materialize_qparams(module, device)
     return offload_kwargs
 
 

@@ -120,7 +120,7 @@ class TestActivationCollection:
         module.register_module("weight_observer", observer)
         importance_sum, count = observer._imatrix_sum, observer._imatrix_count
 
-        transfer_module_state(module, original, torch.device("cpu"))
+        transfer_module_state(module, original)
 
         assert module.weight_observer is observer
         assert observer._imatrix_sum is importance_sum

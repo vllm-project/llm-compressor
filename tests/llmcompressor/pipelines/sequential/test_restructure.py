@@ -6,7 +6,11 @@ import pytest
 import torch
 from compressed_tensors.offload import offload_module, set_onload_device
 from compressed_tensors.offload.cache import OffloadCache
-from compressed_tensors.quantization import QuantizationArgs
+from compressed_tensors.quantization import (
+    QuantizationArgs,
+    QuantizationScheme,
+    initialize_module_for_quantization,
+)
 from torch.utils.data import DataLoader
 from transformers import AutoModelForCausalLM, LlamaConfig, Qwen3MoeConfig
 from transformers.models.gemma2.modeling_gemma2 import Gemma2RMSNorm
@@ -316,6 +320,64 @@ def test_staging_shared_sources_keeps_targets_on_meta(tmp_path, offload_device):
     assert target not in handler.mapping
     torch.testing.assert_close(target.weight, expected, rtol=0, atol=0)
     torch.testing.assert_close(target.position, torch.arange(4.0))
+
+
+@pytest.mark.parametrize("offload_device", ["cpu", "disk"])
+def test_onload_preserves_checkpoint_qparams_and_materializes_new_qparams(
+    tmp_path, offload_device
+):
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4))
+    scheme = QuantizationScheme(
+        targets=["Linear"],
+        weights=QuantizationArgs(num_bits=4, strategy="channel"),
+        input_activations=QuantizationArgs(num_bits=8, strategy="tensor"),
+    )
+    initialize_module_for_quantization(model[0], scheme)
+    with torch.no_grad():
+        model[0].weight_scale.fill_(0.125)
+        model[0].weight_zero_point.fill_(3)
+    # Activation qparams are new recipe state, absent from the checkpoint.
+    del model[0].input_scale
+    del model[0].input_zero_point
+    for module in model:
+        offload_module(
+            module,
+            onload_device="cpu",
+            offload_device=offload_device,
+            **({"offload_dir": tmp_path} if offload_device == "disk" else {}),
+        )
+    handler = RestructureHandler(model)
+    handler.convert_model_to_meta()
+    handler.apply_restructuring()
+    for module in model:
+        initialize_module_for_quantization(module, scheme)
+    qparams = {
+        name: model[0].get_parameter(name)
+        for name in (
+            "weight_scale",
+            "weight_zero_point",
+            "input_scale",
+            "input_zero_point",
+        )
+    }
+
+    # A persistent container must not materialize its future subgraphs' qparams.
+    onload_and_restructure_modules({"": model}, handler, torch.device("cpu"))
+    assert all(param.is_meta for param in model.parameters())
+    onload_and_restructure_modules({"0": model[0]}, handler, torch.device("cpu"))
+
+    for name, tensor in qparams.items():
+        assert model[0].get_parameter(name) is tensor
+        assert tensor.device.type == "cpu"
+    torch.testing.assert_close(model[0].weight_scale, torch.full((4, 1), 0.125))
+    torch.testing.assert_close(
+        model[0].weight_zero_point, torch.full_like(model[0].weight_zero_point, 3)
+    )
+    torch.testing.assert_close(model[0].input_scale, torch.ones(1))
+    torch.testing.assert_close(
+        model[0].input_zero_point, torch.zeros_like(model[0].input_zero_point)
+    )
+    assert all(param.is_meta for param in model[1].parameters())
 
 
 @pytest.mark.parametrize("offload_device", ["cpu", "disk"])

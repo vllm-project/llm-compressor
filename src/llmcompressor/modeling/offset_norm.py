@@ -134,7 +134,7 @@ class OffsetNormRestructure(ModuleRestructure):
     def restructure_sources(self, targets, device, offload_kwargs):
         for target, entry in targets.items():
             converted = type(target)(original=entry["source"])
-            transfer_module_state(target, converted, device)
+            transfer_module_state(target, converted)
             entry["materialized"] = True
 
     def restore(self, model, targets, modules=None):
