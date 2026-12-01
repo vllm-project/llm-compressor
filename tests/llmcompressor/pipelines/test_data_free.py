@@ -90,10 +90,11 @@ def test_datafree_restores_norm_after_calibration_before_offload(
         model[0].weight = torch.nn.Parameter(model[0].weight + 2)
         calls.append("calibration_end")
 
-    def restore_onloaded_norm(self, model, targets, modules=None):
+    def restore_cached_norm(self, model, targets, modules=None):
         assert calls == ["calibration_end"]
         for target, entry in targets.items():
-            assert not isinstance(target._parameters, OffloadCache)
+            # Restoration reads through the cache without an explicit onload pass.
+            assert isinstance(target._parameters, OffloadCache)
             assert not isinstance(entry["source"]._parameters, OffloadCache)
             assert target.weight.device == device
             torch.testing.assert_close(target.weight.cpu(), torch.arange(4.0) + 3)
@@ -101,7 +102,7 @@ def test_datafree_restores_norm_after_calibration_before_offload(
         return restore(self, model, targets, modules)
 
     monkeypatch.setattr(LifecycleCallbacks, "calibration_end", update_calibrated_norm)
-    monkeypatch.setattr(OffsetNormRestructure, "restore", restore_onloaded_norm)
+    monkeypatch.setattr(OffsetNormRestructure, "restore", restore_cached_norm)
     with create_session() as session:
         session.initialize(model=model, start=-1)
         DataFreePipeline()(model, None, DatasetArguments(), handler)

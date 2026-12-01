@@ -337,7 +337,7 @@ class SequentialPipeline(CalibrationPipeline):
                 if dataset_args.layerwise_compression:
                     compress_subgraph_modules(subgraph_modules)
 
-                restructure_handler.onload_and_restore_modules(subgraph_modules)
+                restructure_handler.restore_modules(subgraph_modules)
                 subgraph_offload_modules(subgraph_modules, offload_kwargs)
                 #######################
                 #### END OF ONLOAD ####
@@ -345,7 +345,7 @@ class SequentialPipeline(CalibrationPipeline):
 
             # Restore temporary conversions that weren't part of a traced subgraph,
             # such as persistent modules.
-            restructure_handler.onload_and_restore_modules(persistent_modules)
+            restructure_handler.restore_modules(persistent_modules)
             subgraph_offload_modules(persistent_modules, persistent_offload_kwargs)
 
             # redundant, finish any remaining compression

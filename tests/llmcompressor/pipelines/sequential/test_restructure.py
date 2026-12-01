@@ -482,7 +482,7 @@ def test_norm_restore_updates_same_mapping_before_offload(
     offload_kwargs = onload_and_restructure_modules(modules, handler, device)
     with torch.no_grad():
         target.weight.add_(2)
-    handler.onload_and_restore_modules(modules)
+    handler.restore_modules(modules)
     assert model.norm is source
     assert model.alias is source
     assert modules["norm"] is source
@@ -519,7 +519,7 @@ def test_restored_norm_offloads_using_target_settings(tmp_path, offload_device):
     kwargs = onload_and_restructure_modules(modules, handler, torch.device("cpu"))
     with torch.no_grad():
         target.weight.add_(2)
-    handler.onload_and_restore_modules(modules)
+    handler.restore_modules(modules)
     subgraph_offload_modules(modules, kwargs)
 
     assert model.norm is not target

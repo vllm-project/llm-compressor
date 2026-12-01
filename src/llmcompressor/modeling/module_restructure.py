@@ -39,11 +39,7 @@ class ModuleRestructure(ABC):
         targets: dict[Module, dict],
         modules: dict[str, Module] | None = None,
     ) -> Module:
-        """Restore temporary conversions using already onloaded targets and sources.
-
-        The caller handles onloading and offloading. Permanent restructures are
-        left unchanged.
-        """
+        """Restore temporary conversions, leaving permanent restructures unchanged."""
         return model
 
 
