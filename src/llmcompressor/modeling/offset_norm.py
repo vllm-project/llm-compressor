@@ -115,7 +115,7 @@ class OffsetNormRestructure(ModuleRestructure):
 
     requires_restore = True
 
-    def apply(
+    def restructure_targets(
         self,
         model: torch.nn.Module,
         mapping: dict[torch.nn.Module, dict],

@@ -13,7 +13,7 @@ class ModuleRestructure(ABC):
     requires_restore: bool = False
 
     @abstractmethod
-    def apply(
+    def restructure_targets(
         self,
         model: Module,
         mapping: dict[Module, dict],
@@ -27,7 +27,11 @@ class ModuleRestructure(ABC):
         device: torch.device,
         offload_kwargs: dict[str, dict],
     ) -> None:
-        """Restructure onloaded sources, transferring replacement state to targets."""
+        """Restructure onloaded sources to match the initialized target structure.
+
+        Replacements also transfer their state; in-place operations leave transfer
+        to the caller after all restructures finish.
+        """
 
     def restore(
         self,

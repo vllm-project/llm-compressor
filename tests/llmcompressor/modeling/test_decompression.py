@@ -140,7 +140,9 @@ def test_decompression_preserves_new_recipe_state(
     modifier.on_initialize(state)
     modifier.on_calibration_start(state, None)
     scheme = layer.quantization_scheme
-    assert DecompressionRestructure().apply(model, handler.mapping) is model
+    assert (
+        DecompressionRestructure().restructure_targets(model, handler.mapping) is model
+    )
     assert layer.quantization_scheme is scheme
     observer = layer.weight_observer
     weight = layer.weight

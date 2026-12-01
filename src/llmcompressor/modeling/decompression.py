@@ -13,7 +13,7 @@ from llmcompressor.modeling.module_restructure import (
 class DecompressionRestructure(ModuleRestructure):
     """Decompress input weights on meta, then repeat on their retained real sources."""
 
-    def apply(
+    def restructure_targets(
         self,
         model: Module,
         mapping: dict[Module, dict],
@@ -29,6 +29,7 @@ class DecompressionRestructure(ModuleRestructure):
         return model
 
     def restructure_sources(self, targets, device, offload_kwargs):
+        """Decompress sources, deferring transfer until all restructures finish."""
         for entry in targets.values():
             self._decompress(entry["source"])
 

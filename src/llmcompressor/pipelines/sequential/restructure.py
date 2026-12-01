@@ -83,7 +83,7 @@ class RestructureHandler:
     def apply_restructuring(self) -> None:
         """Restructure the meta model and associate replacements with real sources."""
         for restructure in self.restructures:
-            self.model = restructure.apply(self.model, self.mapping)
+            self.model = restructure.restructure_targets(self.model, self.mapping)
 
     def onload_and_restore_modules(
         self, modules: dict[str, Module] | None = None

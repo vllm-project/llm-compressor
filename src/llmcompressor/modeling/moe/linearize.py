@@ -177,7 +177,7 @@ class MoELinearizationRestructure(ModuleRestructure):
     tree on both the meta model and the onloaded real source.
     """
 
-    def apply(
+    def restructure_targets(
         self,
         model: torch.nn.Module,
         mapping: dict[torch.nn.Module, dict],
