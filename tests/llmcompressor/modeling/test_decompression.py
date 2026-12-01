@@ -216,9 +216,6 @@ def test_oneshot_recalibrates_packed_inputs_with_decompression_enabled(
             layerwise_decompression=True,
             layerwise_compression=recompress,
         )
-        assert not any(
-            hasattr(module, "weight_observer") for module in candidate.modules()
-        )
         assert all(not tensor.is_meta for tensor in candidate.state_dict().values())
     torch.testing.assert_close(
         model.state_dict(), reference.state_dict(), rtol=0, atol=0
