@@ -1,7 +1,7 @@
 steps:
-  - group: ":test_tube: Nightly Unit+Integration Tests"
+  - group: ":test_tube: Nightly Unit+Integration Tests (A100)"
     steps:
-      - label: ":python: Unit+Integration py3.14 / A100 1GPU / lower-bound"
+      - label: ":python: Unit+Integration py{{matrix.python}} / A100 {{matrix.gpus}}GPU / {{matrix.dep_bound}}"
         agents:
           queue: RedHat-A100-WDC
 
@@ -34,7 +34,7 @@ steps:
 
                     resources:
                       limits:
-                        nvidia.com/gpu: 1
+                        nvidia.com/gpu: "{{matrix.gpus}}"
 
                     volumeMounts:
                       - name: ci-cache
@@ -45,13 +45,13 @@ steps:
 
                     env:
                       - name: PYTHON_VERSION
-                        value: "3.14"
+                        value: "{{matrix.python}}"
                       - name: CADENCE
                         value: "nightly"
+                      - name: CT_GITREF
+                        value: "main"
                       - name: DEP_BOUND
-                        value: "lower"
-                      - name: CT_GITREF
-                        value: "main"
+                        value: "{{matrix.dep_bound}}"
                       - name: HF_TOKEN
                         valueFrom:
                           secretKeyRef:
@@ -67,71 +67,28 @@ steps:
                     emptyDir:
                       medium: Memory
 
-      - label: ":python: Unit+Integration py3.11 / A100 1GPU"
-        agents:
-          queue: RedHat-A100-WDC
+        matrix:
+          setup:
+            python: ["3.14"]
+            gpus: ["1"]
+            dep_bound: ["lower"]
+          adjustments:
+            - with:
+                python: "3.11"
+                gpus: "1"
+                dep_bound: "skip"
+            - with:
+                python: "3.12"
+                gpus: "4"
+                dep_bound: "skip"
+            - with:
+                python: "3.12"
+                gpus: "2"
+                dep_bound: "upper"
 
-        retry:
-          automatic:
-            - exit_status: -1
-              limit: 3
-            - exit_status: 255
-              limit: 3
-            - signal_reason: agent_stop
-              limit: 3
-
-        plugins:
-          - kubernetes:
-              podSpec:
-                serviceAccountName: buildkite-anyuid
-                securityContext:
-                  fsGroup: 0
-                  runAsUser: 0
-                  runAsGroup: 0
-                nodeSelector:
-                  vllm.ci/gpu-pool: upstream-ci-a100
-
-                containers:
-                  - name: tests
-                    image: buildkite/agent:3-ubuntu
-                    command:
-                      - chmod +x .buildkite/scripts/run-tests.sh
-                      - .buildkite/scripts/run-tests.sh unit-integration
-
-                    resources:
-                      limits:
-                        nvidia.com/gpu: 1
-
-                    volumeMounts:
-                      - name: ci-cache
-                        mountPath: /model-cache
-                        readOnly: false
-                      - name: devshm
-                        mountPath: /dev/shm
-
-                    env:
-                      - name: PYTHON_VERSION
-                        value: "3.11"
-                      - name: CADENCE
-                        value: "nightly"
-                      - name: CT_GITREF
-                        value: "main"
-                      - name: HF_TOKEN
-                        valueFrom:
-                          secretKeyRef:
-                            name: hf-token-secret
-                            key: token
-
-                volumes:
-                  - name: ci-cache
-                    hostPath:
-                      path: /var/mnt/ci-cache
-                      type: DirectoryOrCreate
-                  - name: devshm
-                    emptyDir:
-                      medium: Memory
-
-      - label: ":python: Unit+Integration py3.13 / H100 1GPU"
+  - group: ":test_tube: Nightly Unit+Integration Tests (H100)"
+    steps:
+      - label: ":python: Unit+Integration py{{matrix.python}} / H100 {{matrix.gpus}}GPU / transformers {{matrix.transformers}}"
         agents:
           queue: RedHat-H100-WDC
 
@@ -164,7 +121,7 @@ steps:
 
                     resources:
                       limits:
-                        nvidia.com/gpu: 1
+                        nvidia.com/gpu: "{{matrix.gpus}}"
 
                     volumeMounts:
                       - name: ci-cache
@@ -175,141 +132,13 @@ steps:
 
                     env:
                       - name: PYTHON_VERSION
-                        value: "3.13"
+                        value: "{{matrix.python}}"
                       - name: CADENCE
                         value: "nightly"
                       - name: CT_GITREF
                         value: "main"
-                      - name: HF_TOKEN
-                        valueFrom:
-                          secretKeyRef:
-                            name: hf-token-secret
-                            key: token
-
-                volumes:
-                  - name: ci-cache
-                    hostPath:
-                      path: /var/mnt/ci-cache
-                      type: DirectoryOrCreate
-                  - name: devshm
-                    emptyDir:
-                      medium: Memory
-
-      - label: ":python: Unit+Integration py3.12 / A100 4GPU"
-        agents:
-          queue: RedHat-A100-WDC
-
-        retry:
-          automatic:
-            - exit_status: -1
-              limit: 3
-            - exit_status: 255
-              limit: 3
-            - signal_reason: agent_stop
-              limit: 3
-
-        plugins:
-          - kubernetes:
-              podSpec:
-                serviceAccountName: buildkite-anyuid
-                securityContext:
-                  fsGroup: 0
-                  runAsUser: 0
-                  runAsGroup: 0
-                nodeSelector:
-                  vllm.ci/gpu-pool: upstream-ci-a100
-
-                containers:
-                  - name: tests
-                    image: buildkite/agent:3-ubuntu
-                    command:
-                      - chmod +x .buildkite/scripts/run-tests.sh
-                      - .buildkite/scripts/run-tests.sh unit-integration
-
-                    resources:
-                      limits:
-                        nvidia.com/gpu: 4
-
-                    volumeMounts:
-                      - name: ci-cache
-                        mountPath: /model-cache
-                        readOnly: false
-                      - name: devshm
-                        mountPath: /dev/shm
-
-                    env:
-                      - name: PYTHON_VERSION
-                        value: "3.12"
-                      - name: CADENCE
-                        value: "nightly"
-                      - name: CT_GITREF
-                        value: "main"
-                      - name: HF_TOKEN
-                        valueFrom:
-                          secretKeyRef:
-                            name: hf-token-secret
-                            key: token
-
-                volumes:
-                  - name: ci-cache
-                    hostPath:
-                      path: /var/mnt/ci-cache
-                      type: DirectoryOrCreate
-                  - name: devshm
-                    emptyDir:
-                      medium: Memory
-
-      - label: ":python: Unit+Integration py3.12 / H100 2GPU / transformers latest"
-        agents:
-          queue: RedHat-H100-WDC
-
-        retry:
-          automatic:
-            - exit_status: -1
-              limit: 3
-            - exit_status: 255
-              limit: 3
-            - signal_reason: agent_stop
-              limit: 3
-
-        plugins:
-          - kubernetes:
-              podSpec:
-                serviceAccountName: buildkite-anyuid
-                securityContext:
-                  fsGroup: 0
-                  runAsUser: 0
-                  runAsGroup: 0
-                nodeSelector:
-                  vllm.ci/gpu-pool: upstream-ci-h100
-
-                containers:
-                  - name: tests
-                    image: buildkite/agent:3-ubuntu
-                    command:
-                      - chmod +x .buildkite/scripts/run-tests.sh
-                      - .buildkite/scripts/run-tests.sh unit-integration
-
-                    resources:
-                      limits:
-                        nvidia.com/gpu: 2
-
-                    volumeMounts:
-                      - name: ci-cache
-                        mountPath: /model-cache
-                        readOnly: false
-                      - name: devshm
-                        mountPath: /dev/shm
-
-                    env:
-                      - name: PYTHON_VERSION
-                        value: "3.12"
-                      - name: CADENCE
-                        value: "nightly"
                       - name: TRANSFORMERS_VERSION
-                        value: "latest"
-                      - name: CT_GITREF
-                        value: "main"
+                        value: "{{matrix.transformers}}"
                       - name: HF_TOKEN
                         valueFrom:
                           secretKeyRef:
@@ -325,71 +154,16 @@ steps:
                     emptyDir:
                       medium: Memory
 
-      - label: ":python: Unit+Integration py3.12 / A100 2GPU / upper-bound"
-        agents:
-          queue: RedHat-A100-WDC
-
-        retry:
-          automatic:
-            - exit_status: -1
-              limit: 3
-            - exit_status: 255
-              limit: 3
-            - signal_reason: agent_stop
-              limit: 3
-
-        plugins:
-          - kubernetes:
-              podSpec:
-                serviceAccountName: buildkite-anyuid
-                securityContext:
-                  fsGroup: 0
-                  runAsUser: 0
-                  runAsGroup: 0
-                nodeSelector:
-                  vllm.ci/gpu-pool: upstream-ci-a100
-
-                containers:
-                  - name: tests
-                    image: buildkite/agent:3-ubuntu
-                    command:
-                      - chmod +x .buildkite/scripts/run-tests.sh
-                      - .buildkite/scripts/run-tests.sh unit-integration
-
-                    resources:
-                      limits:
-                        nvidia.com/gpu: 2
-
-                    volumeMounts:
-                      - name: ci-cache
-                        mountPath: /model-cache
-                        readOnly: false
-                      - name: devshm
-                        mountPath: /dev/shm
-
-                    env:
-                      - name: PYTHON_VERSION
-                        value: "3.12"
-                      - name: CADENCE
-                        value: "nightly"
-                      - name: DEP_BOUND
-                        value: "upper"
-                      - name: CT_GITREF
-                        value: "main"
-                      - name: HF_TOKEN
-                        valueFrom:
-                          secretKeyRef:
-                            name: hf-token-secret
-                            key: token
-
-                volumes:
-                  - name: ci-cache
-                    hostPath:
-                      path: /var/mnt/ci-cache
-                      type: DirectoryOrCreate
-                  - name: devshm
-                    emptyDir:
-                      medium: Memory
+        matrix:
+          setup:
+            python: ["3.13"]
+            gpus: ["1"]
+            transformers: ["skip"]
+          adjustments:
+            - with:
+                python: "3.12"
+                gpus: "2"
+                transformers: "latest"
 
   - group: ":rocket: Nightly E2E Tests (H100)"
     steps:
