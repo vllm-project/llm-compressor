@@ -136,8 +136,8 @@ def onload_and_restructure_modules(
         ):
             del restructure_handler.mapping[target]
 
-    # Checkpoint qparams have been transferred. Allocate only those introduced
-    # during initialization, including on linearized children outside the mapping.
+    # 4. qparams are initialized as meta and don't exist on source modules,
+    # make these real
     for module in modules.values():
         materialize_qparams(module, device)
     return offload_kwargs
