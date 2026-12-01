@@ -14,7 +14,7 @@ from transformers.integrations.moe import _default_apply_gate
 
 from llmcompressor.utils.dev import skip_weights_initialize
 
-from .context import get_calibrate_all_experts_flag
+from .context import _expert_forward_context, get_calibrate_all_experts_flag
 from .helpers import (
     NUM_EXPERTS_CONFIG_KEYS,
     FusedExpertsProtocol,
@@ -556,6 +556,12 @@ class LinearExperts2D(torch.nn.ModuleList):
         top_k_index: torch.Tensor,
         top_k_weights: torch.Tensor,
     ) -> torch.Tensor:
+        if get_calibrate_all_experts_flag():
+            with _expert_forward_context(hidden_states):
+                return self._forward(hidden_states, top_k_index, top_k_weights, True)
+        return self._forward(hidden_states, top_k_index, top_k_weights, False)
+
+    def _forward(self, hidden_states, top_k_index, top_k_weights, calibrate_all):
         final_hidden_states = torch.zeros_like(hidden_states)
 
         # Novice ids sit above the real experts. Group the whole id space so
@@ -569,7 +575,6 @@ class LinearExperts2D(torch.nn.ModuleList):
                 top_k_index, total_experts
             )
 
-        calibrate_all = get_calibrate_all_experts_flag()
         offset = 0
         for expert_index, count in enumerate(counts[: self.num_experts]):
             expert_tokens = token_indices[offset : offset + count]

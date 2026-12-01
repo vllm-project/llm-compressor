@@ -15,6 +15,7 @@ from compressed_tensors.utils import (
     update_offload_parameter,
 )
 
+from llmcompressor.modeling.moe.context import _expert_forward
 from llmcompressor.modifiers.utils.pytorch_helpers import apply_loss_mask
 
 GPTQ_PRECISION = torch.float32
@@ -39,6 +40,11 @@ def make_empty_hessian(
     return torch.zeros((num_columns, num_columns), device=device, dtype=GPTQ_PRECISION)
 
 
+def _gram(inp: torch.Tensor) -> torch.Tensor:
+    inp = math.sqrt(2) * inp.to(dtype=GPTQ_PRECISION)
+    return inp.matmul(inp.t())
+
+
 def accumulate_hessian(
     inp: torch.Tensor,
     module: torch.nn.Module,
@@ -54,6 +60,32 @@ def accumulate_hessian(
     """
     if mask is not None and isinstance(module, torch.nn.Conv2d):
         raise ValueError("Token masking is not supported for Conv2d modules")
+
+    scope = _expert_forward.get()
+    if (
+        scope is not None
+        and inp is scope.input
+        and mask is None
+        and type(module) is torch.nn.Linear
+        and inp.device == hessian.device
+        and hessian.dtype == GPTQ_PRECISION
+        and inp._version == scope.version
+        and not torch.is_autocast_enabled("cuda")
+        and not (inp.requires_grad and torch.is_grad_enabled())
+    ):
+        stream = torch.cuda.current_stream(inp.device).cuda_stream
+        precision = torch.get_float32_matmul_precision()
+        if scope.gram is None or (
+            stream == scope.stream and precision == scope.precision
+        ):
+            # A 2D Linear input is one sample, with tokens along axis zero.
+            num_samples += 1
+            if scope.gram is None:
+                scope.gram = _gram(inp.t())
+                scope.stream = stream
+                scope.precision = precision
+            hessian += scope.gram
+            return hessian, num_samples
 
     inp = inp.to(device=hessian.device)
     if len(inp.shape) == 2:
@@ -76,8 +108,7 @@ def accumulate_hessian(
             inp = unfold(inp).permute([1, 0, 2]).flatten(1)
 
     num_samples += num_added
-    inp = math.sqrt(2) * inp.to(dtype=GPTQ_PRECISION)
-    hessian += inp.matmul(inp.t())
+    hessian += _gram(inp)
     return hessian, num_samples
 
 
