@@ -20,6 +20,7 @@ from llmcompressor.observers.fused_mappings import get_fused_layers
 __all__ = [
     "flatten_for_calibration",
     "fuse_weight_observers",
+    "validate_fused_observers",
     "ACTIVATION_OBS",
 ]
 
@@ -156,6 +157,15 @@ def _flatten_attention(value: torch.Tensor, args: QuantizationArgs):
         return value.transpose(1, 2).flatten(0, 1).unsqueeze(-2).unsqueeze(-2)
 
     raise ValueError(f"Unknown strategy {args.strategy}")
+
+
+def validate_fused_observers(modules: dict[str, Module]) -> None:
+    """Require each fused weight observer group to belong to this subgraph."""
+    module_set = set(modules.values())
+    for name, module in modules.items():
+        observer = getattr(module, "weight_observer", None)
+        if observer is not None:
+            observer.fusion_handler.validate_subgraph(module_set, name)
 
 
 def fuse_weight_observers(model: Module, modules: list[Module] | None = None):

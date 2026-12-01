@@ -12,6 +12,7 @@ from tqdm import tqdm
 
 from llmcompressor.core import LifecycleCallbacks, active_session
 from llmcompressor.modifiers.utils.hooks import HooksMixin
+from llmcompressor.observers.helpers import validate_fused_observers
 from llmcompressor.pipelines.cache import IntermediatesCache
 from llmcompressor.pipelines.registry import CalibrationPipeline
 from llmcompressor.pipelines.sequential.error_logging import (
@@ -148,6 +149,9 @@ class SequentialPipeline(CalibrationPipeline):
             modifiers,
             dataset_args,
         )
+        # Validate every boundary before calibrating any subgraph.
+        for subgraph in subgraphs:
+            validate_fused_observers(subgraph.submodule_dict(model))
         num_subgraphs = len(subgraphs)
 
         with contextlib.ExitStack() as stack:
