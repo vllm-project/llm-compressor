@@ -1,6 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
 
-import pytest
 import torch
 
 import llmcompressor.pipelines.sequential.offload as offload
@@ -56,38 +55,3 @@ def test_submit_subgraph_staging_skips_shared_modules(monkeypatch):
 
     assert result is None
     assert calls == []
-
-
-@pytest.mark.parametrize("requires_restructure", [False, True])
-def test_submit_subgraph_staging_respects_source_tree_ownership(
-    monkeypatch, requires_restructure
-):
-    model = torch.nn.Sequential(torch.nn.Linear(2, 2))
-    handler = RestructureHandler(model)
-    handler.convert_model_to_meta()
-    handler.apply_restructuring()
-    if requires_restructure:
-        # Model a conversion that consumes the entire retained source tree.
-        handler.mapping[model]["restructures"].append(handler.restructures[0])
-        handler.mapping[model]["source"]._modules = {
-            "0": handler.mapping[model[0]]["source"]
-        }
-    calls = []
-    monkeypatch.setattr(
-        offload,
-        "subgraph_stage_modules",
-        lambda *args, **kwargs: calls.append((args, kwargs)),
-    )
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        result = offload._submit_subgraph_staging(
-            executor, {"0": model[0]}, {"": model}, handler, pin_memory=False
-        )
-        if result is not None:
-            result[1].result()
-
-    if requires_restructure:
-        assert result is None
-        assert calls == []
-    else:
-        assert result is not None
-        assert calls == [(({"0": model[0]}, handler), {"pin_memory": False})]

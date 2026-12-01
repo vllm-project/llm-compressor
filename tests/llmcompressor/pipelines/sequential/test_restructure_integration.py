@@ -37,8 +37,8 @@ from llmcompressor.modeling.offset_norm import (
     NormCalibrationModule,
 )
 from llmcompressor.modifiers import Modifier
+from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.quantization import QuantizationModifier
-from llmcompressor.pipelines.basic import BasicPipeline
 from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 from llmcompressor.utils.dev import get_main_device
 from tests.testing_utils import requires_gpu, torchrun
@@ -117,18 +117,19 @@ def _prepare(model, offload_device, offload_dir, *, decompress=False):
     return handler
 
 
-def _calibrate(model, handler, recipe, *, basic=False):
+def _calibrate(model, handler, recipe, *, recompress=False):
     args = DatasetArguments(
         sequential_targets=[type(model.model.layers[0]).__name__],
         sequential_targets_per_subgraph=1,
         propagate_error=True,
-        layerwise_compression=False,
+        layerwise_compression=recompress,
         stage_weights_in_pinned_memory=torch.accelerator.is_available(),
     )
     with create_session() as session:
         session.initialize(model=model, recipe=recipe, start=-1)
-        pipeline = BasicPipeline() if basic else sequential.SequentialPipeline()
-        pipeline(model, DataLoader(_samples(), batch_size=None), args, handler)
+        sequential.SequentialPipeline()(
+            model, DataLoader(_samples(), batch_size=None), args, handler
+        )
         session.finalize()
     assert not handler.mapping
 
@@ -220,6 +221,10 @@ def test_shared_state_survives_sequential_offload(
 
 def _compressed_moe():
     model = _tiny_model(moe=True)
+    # This registered norm stays outside the traced calibration subgraphs.
+    model.persistent_norm = Gemma2RMSNorm(16, eps=1e-6)
+    with torch.no_grad():
+        model.persistent_norm.weight.fill_(0.375)
     for layer in model.model.layers:
         layer.input_layernorm = Gemma2RMSNorm(16, eps=1e-6)
         layer.post_attention_layernorm = Gemma2RMSNorm(16, eps=1e-6)
@@ -242,8 +247,8 @@ def _compressed_moe():
     return model
 
 
-def _recipe():
-    return QuantizationModifier(
+def _recipe(modifier_cls=QuantizationModifier):
+    return modifier_cls(
         config_groups={
             "test": QuantizationScheme(
                 targets=["Linear"],
@@ -255,7 +260,8 @@ def _recipe():
     )
 
 
-def _eager_reference(model):
+def _eager_reference(model, modifier_cls=QuantizationModifier, *, recompress=False):
+    """Restructure real weights first and use identical calibration boundaries."""
     reference = copy.deepcopy(model)
     reference.apply(DecompressionRestructure._decompress)
     reference.to(get_main_device())
@@ -267,7 +273,12 @@ def _eager_reference(model):
     }
     for name, (_, converted) in norms.items():
         reference.set_submodule(name, converted)
-    _calibrate(reference, RestructureHandler(reference), _recipe(), basic=True)
+    _calibrate(
+        reference,
+        RestructureHandler(reference),
+        _recipe(modifier_cls),
+        recompress=recompress,
+    )
     for name, (original, converted) in norms.items():
         reference.set_submodule(name, converted.restore(original))
     return reference
@@ -280,8 +291,13 @@ def _assert_models_equal(model, reference):
     actual, expected = model.state_dict(), reference.state_dict()
     assert actual.keys() == expected.keys()
     for name, tensor in actual.items():
-        torch.testing.assert_close(tensor.cpu(), expected[name].cpu(), rtol=0, atol=0)
+        torch.testing.assert_close(
+            tensor.cpu(), expected[name].cpu(), rtol=0, atol=0, msg=name
+        )
     with torch.no_grad(), disable_offloading():
+        # Packed Linear state must be decompressed before a regular forward.
+        model.apply(DecompressionRestructure._decompress)
+        reference.apply(DecompressionRestructure._decompress)
         inputs = _samples()[0]
         torch.testing.assert_close(
             model(**inputs).logits.cpu(),
@@ -292,13 +308,17 @@ def _assert_models_equal(model, reference):
 
 
 @pytest.mark.parametrize("offload_device", ["cpu", "disk"])
+@pytest.mark.parametrize(
+    "modifier_cls,recompress", [(QuantizationModifier, True), (GPTQModifier, False)]
+)
 def test_all_restructures_with_real_sequential_prefetch(
-    tmp_path, monkeypatch, offload_device
+    tmp_path, monkeypatch, offload_device, modifier_cls, recompress
 ):
     model = _compressed_moe()
-    reference = _eager_reference(model)
+    reference = _eager_reference(model, modifier_cls, recompress=recompress)
 
     handler = _prepare(model, offload_device, tmp_path, decompress=True)
+    persistent_norm = model.persistent_norm
     assert all(tensor.is_meta for tensor in model.parameters())
     for restructure in handler.restructures:
         assert any(
@@ -312,8 +332,11 @@ def test_all_restructures_with_real_sequential_prefetch(
     entered, release = threading.Event(), threading.Event()
     stage_threads = []
     overlapped = []
+    restored_layers = []
+    calibration = _RecordCalibration()
     stage = offload.stage_module_offload
     onload = sequential.onload_and_restructure_modules
+    offload_modules = sequential.subgraph_offload_modules
 
     def stage_source(module, **kwargs):
         if module is next_source:
@@ -334,15 +357,39 @@ def test_all_restructures_with_real_sequential_prefetch(
             overlapped.append(True)
         return onload(modules, restructure_handler, device)
 
+    def offload_current(modules, kwargs):
+        for layer in model.model.layers:
+            if layer in modules.values():
+                assert any(layer in epoch for epoch in calibration._epochs)
+                assert not any(
+                    isinstance(module, NormCalibrationModule)
+                    for module in modules.values()
+                )
+                if recompress:
+                    assert (
+                        layer.self_attn.q_proj.quantization_status
+                        == QuantizationStatus.COMPRESSED
+                    )
+                restored_layers.append(layer)
+        return offload_modules(modules, kwargs)
+
     monkeypatch.setattr(offload, "stage_module_offload", stage_source)
     monkeypatch.setattr(sequential, "onload_and_restructure_modules", onload_current)
+    monkeypatch.setattr(sequential, "subgraph_offload_modules", offload_current)
     try:
-        _calibrate(model, handler, _recipe())
+        _calibrate(
+            model,
+            handler,
+            [_recipe(modifier_cls), calibration],
+            recompress=recompress,
+        )
     finally:
         release.set()
     assert overlapped == [True]
     assert len(stage_threads) == 1
     assert stage_threads[0] is not threading.main_thread()
+    assert restored_layers == list(model.model.layers)
+    assert all(persistent_norm not in epoch for epoch in calibration._epochs)
     _assert_models_equal(model, reference)
 
 
@@ -352,9 +399,9 @@ def test_all_restructures_with_real_sequential_prefetch(
 def test_all_restructures_distributed(tmp_path):
     try:
         model = _compressed_moe()
-        reference = _eager_reference(model)
+        reference = _eager_reference(model, GPTQModifier)
         handler = _prepare(model, "cpu", tmp_path, decompress=True)
-        _calibrate(model, handler, _recipe())
+        _calibrate(model, handler, _recipe(GPTQModifier))
         _assert_models_equal(model, reference)
         values = torch.cat(
             [tensor.flatten().float() for tensor in model.state_dict().values()]

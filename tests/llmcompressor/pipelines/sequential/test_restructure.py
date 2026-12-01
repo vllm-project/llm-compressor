@@ -253,6 +253,7 @@ def test_source_caches_materialize_without_executing_source_forward(
     staged, offload_device, onload_device, tmp_path, monkeypatch
 ):
     model = torch.nn.Sequential(torch.nn.Linear(4, 4))
+    model[0].register_buffer("position", torch.arange(4.0), persistent=False)
     inputs = torch.ones(2, 4)
     expected = model(inputs).detach()
     offload_module(
@@ -281,48 +282,27 @@ def test_source_caches_materialize_without_executing_source_forward(
     )
     calls = []
     model[0].register_forward_hook(lambda *args: calls.append("target"))
+    weight = model[0].weight
+    modules = {"0": model[0], "alias": model[0]}
     if staged:
-        subgraph_stage_modules({"0": model[0]}, handler)
-        assert model[0].weight.is_meta
-        assert cache.is_staged
-    onload_and_restructure_modules({"0": model[0]}, handler, device)
+        for _ in range(2):
+            subgraph_stage_modules(modules, handler)
+            assert model[0].weight.is_meta and model[0].position.is_meta
+            assert source._parameters.is_staged and source._buffers.is_staged
+            assert cache.offloaded_values["weight"].device.type == "cpu"
+    kwargs = onload_and_restructure_modules(modules, handler, device)
+    assert model[0].weight is weight
+    assert model[0].position.device == device
+    torch.testing.assert_close(model[0].position.cpu(), torch.arange(4.0))
     torch.testing.assert_close(model[0](inputs.to(device)).cpu(), expected)
     assert calls == ["target"]
     assert not isinstance(model[0]._parameters, OffloadCache)
     assert not source._parameters  # Retained parents no longer keep the real tensors.
-
-
-@pytest.mark.parametrize("offload_device", ["cpu", "disk"])
-def test_staging_shared_sources_keeps_targets_on_meta(tmp_path, offload_device):
-    model = torch.nn.Sequential(torch.nn.Linear(4, 4))
-    model[0].register_buffer("position", torch.arange(4.0), persistent=False)
-    expected = model[0].weight.detach().clone()
-    offload_module(
-        model[0],
-        onload_device="cpu",
-        offload_device=offload_device,
-        **({"offload_dir": tmp_path} if offload_device == "disk" else {}),
-    )
-    set_onload_device(model, torch.device("cpu"))
-    handler = RestructureHandler(model)
-    handler.convert_model_to_meta()
-    handler.apply_restructuring()
-    target = model[0]
-    source = handler.mapping[target]["source"]
-    weight = target.weight
-
-    for _ in range(2):
-        subgraph_stage_modules({"0": target, "alias": target}, handler)
-        assert target.weight is weight
-        assert target.weight.is_meta and target.position.is_meta
-        assert handler.mapping[target]["source"] is source
-        assert source._parameters.is_staged and source._buffers.is_staged
-        assert source._parameters.offloaded_values["weight"].device.type == "cpu"
-
-    onload_and_restructure_modules({"0": target}, handler, torch.device("cpu"))
-    assert target not in handler.mapping
-    torch.testing.assert_close(target.weight, expected, rtol=0, atol=0)
-    torch.testing.assert_close(target.position, torch.arange(4.0))
+    assert not source._buffers
+    subgraph_offload_modules({"0": model[0]}, kwargs)
+    assert isinstance(model[0]._parameters, OffloadCache)
+    torch.testing.assert_close(model[0](inputs.to(device)).cpu(), expected)
+    assert calls == ["target", "target"]
 
 
 @pytest.mark.parametrize("offload_device", ["cpu", "disk"])
@@ -448,12 +428,17 @@ def test_imatrix_statistics_stay_real_during_materialization_and_offload():
     assert observer._imatrix_sum is importance_sum
     assert observer._imatrix_count is count
     assert not dict(observer.named_buffers())
+    assert not dict(observer.named_parameters())
+    assert observer._imatrix_sum.dtype == torch.float32
+    assert observer._imatrix_count.dtype == torch.int64
+    assert not observer.state_dict()
 
 
 @pytest.mark.parametrize("patched_forward", [False, True])
-@pytest.mark.parametrize("offload_state", ["none", "offloaded", "staged"])
+@pytest.mark.parametrize("staged", [False, True])
+@pytest.mark.parametrize("offload_device", ["cpu", "disk"])
 def test_norm_restore_updates_same_mapping_before_offload(
-    patched_forward, offload_state
+    patched_forward, staged, offload_device, tmp_path
 ):
     model = torch.nn.Module()
     model.norm = Gemma2RMSNorm(4, eps=1e-6)
@@ -466,12 +451,16 @@ def test_norm_restore_updates_same_mapping_before_offload(
         model.norm.forward = MethodType(forward, model.norm)
     model.alias = model.norm
     expected = model.norm.weight.detach().clone() + 2
-    if offload_state != "none":
-        offload_module(model.norm, onload_device="cpu", offload_device="cpu")
+    offload_module(
+        model.norm,
+        onload_device="cpu",
+        offload_device=offload_device,
+        **({"offload_dir": tmp_path} if offload_device == "disk" else {}),
+    )
     device = torch.device("cpu")
     set_onload_device(model, device)
     handler = RestructureHandler(model)
-    if offload_state == "staged":
+    if staged:
         subgraph_stage_modules(dict(model.named_modules()), handler)
     original_norm = model.norm
     handler.convert_model_to_meta()
@@ -500,37 +489,11 @@ def test_norm_restore_updates_same_mapping_before_offload(
     assert target not in handler.mapping
     subgraph_offload_modules(modules, offload_kwargs)
     assert isinstance(source._parameters, OffloadCache)
-
-
-@pytest.mark.parametrize("offload_device", ["cpu", "disk"])
-def test_restored_norm_offloads_using_target_settings(tmp_path, offload_device):
-    model = torch.nn.Module()
-    model.norm = Gemma2RMSNorm(4, eps=1e-6)
-    model.norm.weight = torch.nn.Parameter(torch.arange(4.0))
-    offload_module(
-        model.norm,
-        onload_device="cpu",
-        offload_device=offload_device,
-        **({"offload_dir": tmp_path} if offload_device == "disk" else {}),
-    )
-    set_onload_device(model, torch.device("cpu"))
-    handler = RestructureHandler(model)
-    handler.convert_model_to_meta()
-    handler.apply_restructuring()
-    target = model.norm
-    modules = dict(model.named_modules())
-    kwargs = onload_and_restructure_modules(modules, handler, torch.device("cpu"))
-    with torch.no_grad():
-        target.weight.add_(2)
-    handler.restore_modules(modules)
-    subgraph_offload_modules(modules, kwargs)
-
-    assert model.norm is not target
-    assert isinstance(model.norm._parameters, OffloadCache)
-    assert str(model.norm._parameters.offload_device) == offload_device
+    assert str(source._parameters.offload_device) == offload_device
+    assert source._parameters.onload_device == device
     if offload_device == "disk":
-        assert model.norm._parameters.offload_dir == tmp_path
-    torch.testing.assert_close(model.norm.weight, torch.arange(4.0) + 2)
+        assert source._parameters.offload_dir == tmp_path
+    torch.testing.assert_close(source.weight, expected)
 
 
 @pytest.mark.parametrize("offload_device", ["cpu", "disk"])

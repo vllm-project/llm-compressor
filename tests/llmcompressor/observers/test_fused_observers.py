@@ -1,27 +1,44 @@
 """Fused observer groups share global scales within a sequential subgraph."""
 
 import torch
-from transformers import AutoModelForCausalLM
+from torch.utils.data import DataLoader
+from transformers import AutoModelForCausalLM, LlamaConfig
 
 from llmcompressor import oneshot
 from llmcompressor.modifiers.quantization import QuantizationModifier
 
 
 def test_fused_observers_with_decoder_sequential_targets(tmp_path):
-    model_id = "nm-testing/tinysmokellama-3.2"
+    torch.manual_seed(42)
+    config = LlamaConfig(
+        vocab_size=32,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=8,
+    )
+    config.save_pretrained(tmp_path)
+    model = AutoModelForCausalLM.from_config(config, attn_implementation="eager")
+    model.config.name_or_path = str(tmp_path)
+    data = DataLoader(
+        [{"input_ids": torch.randint(0, 32, (1, 8))} for _ in range(4)],
+        batch_size=None,
+    )
     output = tmp_path / "quantized_output"
     recipe = QuantizationModifier(targets=["Linear"], scheme="NVFP4")
 
     # A decoder owns each complete Q/K/V and gate/up fusion group.
     oneshot(
-        model=model_id,
-        dataset="open_platypus",
+        model=model,
+        processor=object(),
+        dataset=data,
         recipe=recipe,
-        output_dir=output,
-        num_calibration_samples=4,
-        splits={"calibration": "train[:4]"},
         sequential_targets=["LlamaDecoderLayer"],
+        stage_weights_in_pinned_memory=False,
     )
+    model.save_pretrained(output, save_compressed=True)
 
     model = AutoModelForCausalLM.from_pretrained(output)
     layer = model.model.layers[0]

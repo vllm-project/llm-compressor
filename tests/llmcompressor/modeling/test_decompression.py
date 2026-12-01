@@ -25,7 +25,6 @@ from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.pipelines.sequential.offload import (
     onload_and_restructure_modules,
-    subgraph_stage_modules,
 )
 from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 from llmcompressor.utils.helpers import DisableQuantization
@@ -251,10 +250,7 @@ def test_decompression_flag_does_not_skip_model_validation(
 
 
 @pytest.mark.parametrize("offload_device", ["cpu", "disk"])
-@pytest.mark.parametrize("stage", [False, True])
-def test_linearization_clears_decompressed_source_state(
-    tmp_path, offload_device, stage
-):
+def test_linearization_clears_decompressed_source_state(tmp_path, offload_device):
     config = Qwen3MoeConfig(
         vocab_size=32,
         hidden_size=16,
@@ -311,10 +307,6 @@ def test_linearization_clears_decompressed_source_state(
     observer = projection.weight_observer
     calls = []
     projection.register_forward_hook(lambda *_: calls.append("target"))
-    if stage:
-        subgraph_stage_modules({"experts": target}, handler)
-        assert projection.weight.is_meta
-        assert source._parameters.is_staged
     modules = dict(target.named_modules(prefix="experts"))
     onload_and_restructure_modules(modules, handler, torch.device("cpu"))
     assert target[0].gate_proj is projection

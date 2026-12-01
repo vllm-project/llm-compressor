@@ -63,6 +63,13 @@ def test_infer_pipeline(modifiers, exp_pipeline):
     assert isinstance(pipeline, exp_pipeline)
 
 
+@pytest.mark.parametrize("user", [None, "sequential", "basic", "independent"])
+def test_empty_recipe_uses_datafree_even_with_pipeline_override(user):
+    assert isinstance(
+        CalibrationPipeline.from_modifiers([], user=user), DataFreePipeline
+    )
+
+
 @pytest.mark.parametrize(
     "modifiers",
     [
