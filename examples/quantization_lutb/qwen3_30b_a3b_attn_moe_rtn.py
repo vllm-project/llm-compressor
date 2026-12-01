@@ -24,7 +24,7 @@ with load_context():
     model = AutoModelForCausalLM.from_pretrained(MODEL_ID)
 tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
-recipe = QuantizationModifier(targets=TARGETS, scheme="LUTB", ignore=IGNORE)
+recipe = QuantizationModifier(targets=TARGETS, scheme="LUTB_BLOCK32", ignore=IGNORE)
 oneshot(model=model, recipe=recipe)
 
 save_dir = os.environ.get("SAVE_DIR", "Qwen3-30B-A3B-LUTB-Attn-MoE-RTN")

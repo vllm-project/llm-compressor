@@ -22,7 +22,7 @@ tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
 recipe = GPTQLutBModifier(
     targets=TARGETS,
-    scheme="LUTB",
+    scheme="LUTB_BLOCK32",
     ignore=IGNORE,
     use_imatrix=True,
 )

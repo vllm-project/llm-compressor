@@ -27,7 +27,7 @@ with load_context(Qwen3_5ForConditionalGeneration):
     model = Qwen3_5ForConditionalGeneration.from_pretrained(MODEL_ID)
 processor = AutoProcessor.from_pretrained(MODEL_ID)
 
-recipe = GPTQLutBDelayedModifier(targets=TARGETS, scheme="LUTB", ignore=IGNORE)
+recipe = GPTQLutBDelayedModifier(targets=TARGETS, scheme="LUTB_BLOCK32", ignore=IGNORE)
 oneshot(
     model=model,
     processor=processor,

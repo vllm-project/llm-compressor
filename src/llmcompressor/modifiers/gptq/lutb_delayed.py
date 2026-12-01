@@ -13,11 +13,14 @@ matches the canonical LUT-B tile layout.
 """
 
 import torch
-from compressed_tensors.quantization import ActivationOrdering, QuantizationArgs
+from compressed_tensors.quantization import (
+    ActivationOrdering,
+    QuantizationArgs,
+    codebook_quantize,
+)
 from compressed_tensors.quantization.utils.lut_b import (
     LUT_B_E8M0_BIAS,
     is_lut_b_quantization,
-    quantize_lut_b,
 )
 
 from llmcompressor.modifiers.gptq.helpers import (
@@ -80,11 +83,17 @@ def quantize_weight_lut_b_delayed(
         raise ValueError(f"blocksize must be positive, got {blocksize}")
 
     block_n, block_k = quant_args.block_structure
-    scale_n, scale_k = quant_args.scale_block_structure or quant_args.block_structure
-    if block_n // scale_n * (block_k // scale_k) != 1:
-        raise NotImplementedError(
-            "Delayed LUT-B GPTQ currently supports one scale per codebook tile"
+    sub_block_n, sub_block_k = (
+        quant_args.sub_block_structure or quant_args.block_structure
+    )
+    if block_n % sub_block_n or block_k % sub_block_k:
+        raise ValueError(
+            "LUT-B sub_block_structure must divide block_structure; got "
+            f"{quant_args.sub_block_structure} inside {quant_args.block_structure}"
         )
+    scale_rows = block_n // sub_block_n
+    scale_columns = block_k // sub_block_k
+    scale_count = scale_rows * scale_columns
     codebook_size = 1 << quant_args.num_bits
     original_weight = module.weight.detach()
     num_rows, num_columns = original_weight.shape
@@ -152,9 +161,10 @@ def quantize_weight_lut_b_delayed(
 
     num_row_tiles = num_rows // block_n
     row_to_tile = torch.arange(num_rows, device=device) // block_n
+    row_in_tile = torch.arange(num_rows, device=device) % block_n
     quantized = torch.empty_like(weight)
     losses = torch.zeros(num_rows, dtype=GPTQ_PRECISION, device=device)
-    fitted_qparams: dict[int, torch.Tensor] = {}
+    fitted_qparams: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
     fitted_codebooks = torch.empty(
         num_row_tiles,
         num_columns // block_k,
@@ -165,6 +175,7 @@ def quantize_weight_lut_b_delayed(
     fitted_scales = torch.empty(
         num_row_tiles,
         num_columns // block_k,
+        *((scale_count,) if scale_count > 1 else ()),
         dtype=torch.uint8,
         device=device,
     )
@@ -215,7 +226,7 @@ def quantize_weight_lut_b_delayed(
                 if importance is not None:
                     column_start = tile_index * block_k
                     tile_importance = importance[column_start : column_start + block_k]
-                _, centers, encoded_scales = quantize_lut_b(
+                _, centers, encoded_scales = codebook_quantize(
                     tile_weight,
                     quant_args,
                     importance=tile_importance,
@@ -225,14 +236,19 @@ def quantize_weight_lut_b_delayed(
                 )[:, 0]
                 scale_factors = torch.exp2(
                     encoded_scales.to(torch.float32) - LUT_B_E8M0_BIAS
-                ).reshape(-1)
+                ).reshape(num_row_tiles, scale_rows, scale_columns)
                 fitted_codebooks[:, tile_index] = centers.to(torch.float8_e4m3fn)
-                fitted_scales[:, tile_index] = encoded_scales.reshape(-1)
-                fitted_qparams[tile_index] = centers[row_to_tile] * scale_factors[
-                    row_to_tile
-                ].unsqueeze(1)
+                fitted_scales[:, tile_index] = (
+                    encoded_scales.reshape(num_row_tiles, scale_count)
+                    if scale_count > 1
+                    else encoded_scales.reshape(num_row_tiles)
+                )
+                row_scale = scale_factors[row_to_tile, row_in_tile // sub_block_n]
+                fitted_qparams[tile_index] = (centers[row_to_tile], row_scale)
 
-            column_centers = fitted_qparams[tile_index]
+            tile_centers, tile_scales = fitted_qparams[tile_index]
+            scale_index = (original_column % block_k) // sub_block_k
+            column_centers = tile_centers * tile_scales[:, scale_index, None]
             value = weight_block[:, offset]
             nearest = (value.unsqueeze(1) - column_centers).abs().argmin(dim=1)
             quantized_column = column_centers.gather(1, nearest.unsqueeze(1)).squeeze(1)

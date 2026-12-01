@@ -23,7 +23,7 @@ with load_context():
     model = AutoModelForCausalLM.from_pretrained(MODEL_ID)
 tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
-recipe = GPTQLutBModifier(targets=TARGETS, scheme="LUTB", ignore=IGNORE)
+recipe = GPTQLutBModifier(targets=TARGETS, scheme="LUTB_BLOCK32", ignore=IGNORE)
 oneshot(
     model=model,
     dataset="perfectblend",
