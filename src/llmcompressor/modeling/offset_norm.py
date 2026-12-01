@@ -20,7 +20,6 @@ import contextlib
 from abc import ABC, abstractmethod
 
 import torch
-from compressed_tensors.offload.module import remove_module_offload
 from compressed_tensors.registry import RegistryMixin, standardize_lookup_name
 from loguru import logger
 from transformers import PreTrainedModel
@@ -140,8 +139,6 @@ class OffsetNormRestructure(ModuleRestructure):
     def restore(self, model, targets, modules=None):
         for target, entry in targets.items():
             source = entry["source"]
-            remove_module_offload(target, onload_tensors=True)
-            remove_module_offload(source, onload_tensors=True)
             source.forward = source.forward.__func__.__get__(source)
             target.restore(source)
             model = replace_module(model, target, source)

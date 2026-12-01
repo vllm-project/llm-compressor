@@ -5,6 +5,8 @@ from __future__ import annotations
 import copy
 
 import torch
+from compressed_tensors.offload.cache.disk_utils import disk_load_context
+from compressed_tensors.offload.module import remove_module_offload
 from torch.nn import Module, Parameter
 
 from llmcompressor.modeling.decompression import DecompressionRestructure
@@ -101,6 +103,11 @@ class RestructureHandler:
         targets = {
             target: entry for target, entry in targets.items() if entry["materialized"]
         }
+        # Sources remain onloaded after restructuring; live targets may have been
+        # offloaded by the data-free pipeline before calibration callbacks.
+        with disk_load_context():
+            for target in targets:
+                remove_module_offload(target, onload_tensors=True)
         for restructure in reversed(self.restructures):
             selected = {
                 target: entry

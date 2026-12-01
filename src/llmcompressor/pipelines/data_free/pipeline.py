@@ -51,7 +51,7 @@ class DataFreePipeline(CalibrationPipeline):
         LifecycleCallbacks.sequential_epoch_end(dict(model.named_modules()))
         LifecycleCallbacks.calibration_end()
 
-        # Restoration can onload retained sources; offload the restored modules again.
+        # Onload targets for restoration, then offload the restored modules again.
         modules = {
             name: module
             for name, module in model.named_modules()
