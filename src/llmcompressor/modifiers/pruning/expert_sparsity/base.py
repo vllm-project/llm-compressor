@@ -236,9 +236,7 @@ class ExpertPruningModifierBase(Modifier):
             if experts is None or router is None:
                 continue
 
-            device = get_execution_device(experts)
-            if device.type == "meta":
-                device = get_main_device()
+device = get_main_device()
             self.init_moe_stats(moe_name, num_experts, hidden_dim, device)
             assert "count" in self._moe_stats[moe_name], "moe stats must use counts"
 
