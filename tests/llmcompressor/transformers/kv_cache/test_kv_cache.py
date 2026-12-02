@@ -127,7 +127,10 @@ def test_kv_cache_config_format(oneshot_fixture, tmp_path):
 def test_kv_cache_model_state_dict_attr(oneshot_fixture, tmp_path):
     model, used_args = next(oneshot_fixture(tmp_path))
     output_dir = str(used_args["output_dir"])
-    model = AutoModelForCausalLM.from_pretrained(output_dir, device_map="meta")
+    # hub kernels are unsupported on the meta device
+    model = AutoModelForCausalLM.from_pretrained(
+        output_dir, device_map="meta", use_kernels=False
+    )
 
     counts = 0
     for name, submodule in model.named_modules():
@@ -166,7 +169,10 @@ def test_kv_cache_gptq_config_format(kv_cache_fixture, tmp_path):
     assert kv_cache_scheme["dynamic"] == used_args["dynamic"]
     assert kv_cache_scheme["symmetric"] == used_args["symmetric"]
 
-    model = AutoModelForCausalLM.from_pretrained(output_dir, device_map="meta")
+    # hub kernels are unsupported on the meta device
+    model = AutoModelForCausalLM.from_pretrained(
+        output_dir, device_map="meta", use_kernels=False
+    )
 
     counts = 0
     for name, submodule in model.named_modules():

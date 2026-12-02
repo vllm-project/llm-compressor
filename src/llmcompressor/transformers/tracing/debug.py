@@ -69,6 +69,10 @@ def trace(
             model_id,
             device_map=device_map,
             trust_remote_code=trust_remote_code,
+            # hub kernels are incompatible with the hooks and autowrapping used
+            # to trace subgraphs, and crash on meta devices (transformers>=5.25.0
+            # enables them by default at load time)
+            use_kernels=False,
         )
     if modality == "text":
         processor = AutoTokenizer.from_pretrained(

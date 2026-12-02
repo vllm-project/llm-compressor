@@ -24,6 +24,7 @@ __all__ = [
     "DisableQuantization",
     "eval_context",
     "disable_hf_kernels",
+    "reset_hf_kernels",
     "calibration_forward_context",
     "disable_lm_head",
     "numeric_sorted_names",
@@ -117,14 +118,37 @@ def eval_context(module: torch.nn.Module):
         module.train(restore_value)
 
 
+def reset_hf_kernels(module: torch.nn.Module):
+    """
+    Reset any hf hub kernels which were applied to a model at load time.
+
+    transformers>=5.25.0 enables hub kernels by default in `from_pretrained`,
+    replacing module forwards with kernel implementations. Kernels bypass the
+    hooks and autowrapping added by LLM Compressor, so they are reset before a
+    model is wrapped for compression.
+
+    The reset is one-way: re-kernelizing would be expensive and compression
+    must not use kernels in any case. It is a no-op for models which were not
+    loaded with kernels (the transformers<5.25.0 default)
+    """
+    if isinstance(module, PreTrainedModel) and getattr(module, "use_kernels", False):
+        module.set_use_kernels(False)
+
+
 @contextlib.contextmanager
 def disable_hf_kernels(module: torch.nn.Module):
     """
     In transformers>=4.50.0, some module forward methods may be
     replaced by calls to hf hub kernels. This has the potential
     to bypass hooks added by LLM Compressor
+
+    In transformers>=5.25.0, hub kernels are additionally enabled by default at
+    load time. Any kernels applied to the model are reset here so that tracing
+    and calibration forwards use the torch implementations, which hooks and
+    autowrapping rely on (see `reset_hf_kernels`)
     """
     if isinstance(module, PreTrainedModel):
+        reset_hf_kernels(module)
         with patch_attr(module.config, "disable_custom_kernels", True):
             yield
 

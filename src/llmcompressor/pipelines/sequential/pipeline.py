@@ -33,7 +33,11 @@ from llmcompressor.pipelines.sequential.helpers import (
     trace_graph,
 )
 from llmcompressor.utils.dev import get_main_device
-from llmcompressor.utils.helpers import DisableQuantization, calibration_forward_context
+from llmcompressor.utils.helpers import (
+    DisableQuantization,
+    calibration_forward_context,
+    reset_hf_kernels,
+)
 from llmcompressor.utils.pytorch.module import infer_sequential_targets
 
 if TYPE_CHECKING:
@@ -112,6 +116,11 @@ class SequentialPipeline(CalibrationPipeline):
         _logger = logger.patch(lambda r: r.update(function="SequentialPipeline"))
 
         session = active_session()
+
+        # reset any hub kernels applied at load time (transformers>=5.25.0 default)
+        # before the model is wrapped for offloading: swapping kernelized forwards
+        # after offload wrappers are in place breaks them
+        reset_hf_kernels(model)
 
         # prepare model for sequential onloading
         onload_device = get_main_device()
