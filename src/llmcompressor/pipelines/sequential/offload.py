@@ -38,19 +38,11 @@ __all__ = [
 def _source_modules(
     modules: dict[str, Module], restructure_handler: RestructureHandler
 ) -> dict[str, Module]:
-    """Resolve direct sources, expanding only trees owned by a restructure."""
+    """Resolve each live module to its pending source, or itself after transfer."""
     sources = {}
-    # Ordinary containers may be persistent while their children belong to later
-    # subgraphs. Only a restructure (such as MoE linearization) consumes a full
-    # source tree whose descendants differ from those in the live module dict.
     for name, module in modules.items():
         entry = restructure_handler.mapping.get(module)
-        if entry is None:
-            sources[name] = module
-        elif entry["restructures"]:
-            sources.update(entry["source"].named_modules(prefix=name))
-        else:
-            sources[name] = entry["source"]
+        sources[name] = entry["source"] if entry is not None else module
     return sources
 
 
