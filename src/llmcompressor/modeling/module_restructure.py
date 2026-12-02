@@ -40,7 +40,7 @@ class ModuleRestructure(ABC):
         return model
 
 
-def replace_module(model: Module, source: Module, target: Module) -> Module:
+def replace_module_references(model: Module, source: Module, target: Module) -> Module:
     """Replace a module, including every shared alias and the root itself."""
     if model is source:
         return target

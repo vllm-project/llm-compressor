@@ -23,7 +23,7 @@ from compressed_tensors.registry import RegistryMixin, standardize_lookup_name
 
 from llmcompressor.modeling.module_restructure import (
     ModuleRestructure,
-    replace_module,
+    replace_module_references,
     transfer_module_state,
 )
 
@@ -125,7 +125,7 @@ class OffsetNormRestructure(ModuleRestructure):
             entry = mapping.pop(original)
             entry["restructures"].append(self)
             mapping[target] = entry
-            model = replace_module(model, original, target)
+            model = replace_module_references(model, original, target)
         return model
 
     def restructure_and_transfer_sources(self, targets, device, offload_kwargs):
@@ -144,7 +144,9 @@ class OffsetNormRestructure(ModuleRestructure):
         for target in modules.values():
             if target in self.original_modules:
                 original = self.original_modules.pop(target)
-                model = replace_module(model, target, target.restore(original))
+                model = replace_module_references(
+                    model, target, target.restore(original)
+                )
                 # Update subgraph_modules
                 for alias, module in modules.items():
                     if module is target:

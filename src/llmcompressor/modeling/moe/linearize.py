@@ -20,7 +20,7 @@ from transformers.monkey_patching import clear_patch_mapping, register_patch_map
 from llmcompressor.modeling.decompression import DecompressionRestructure
 from llmcompressor.modeling.module_restructure import (
     ModuleRestructure,
-    replace_module,
+    replace_module_references,
     transfer_module_state,
 )
 from llmcompressor.modeling.moe.helpers import FusedExpertsProtocol
@@ -166,7 +166,7 @@ def linearize_moe(model: PreTrainedModel):
             )
         if str(offload_kwargs["offload_device"]) != "meta":
             subgraph_offload_modules(dict(target.named_modules()), {"": offload_kwargs})
-        model = replace_module(model, module, target)
+        model = replace_module_references(model, module, target)
     return model
 
 
@@ -191,7 +191,7 @@ class MoELinearizationRestructure(ModuleRestructure):
             for old in module.modules():
                 mapping.pop(old, None)
             mapping[target] = entry
-            model = replace_module(model, module, target)
+            model = replace_module_references(model, module, target)
         return model
 
     def restructure_and_transfer_sources(self, targets, device, offload_kwargs):
