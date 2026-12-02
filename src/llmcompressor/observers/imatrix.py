@@ -132,7 +132,7 @@ class IMatrixMSEObserver(Observer):
         self._imatrix_sum = torch.zeros(
             in_features, dtype=IMATRIX_PRECISION, device=device
         )
-        self._imatrix_count = torch.tensor(0, dtype=torch.int64, device=device)
+        self._imatrix_count: torch.Tensor = torch.tensor(0, dtype=torch.int64, device=device)
 
         def _hook(mod, args):
             if (
