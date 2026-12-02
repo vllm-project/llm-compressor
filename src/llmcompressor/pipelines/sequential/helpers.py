@@ -188,6 +188,29 @@ def find_modules_outside_graph(model: Module, graph: GraphModule) -> dict[str, M
     return find_modules_outside_subgraphs(model, [whole_graph])
 
 
+def validate_subgraphs(
+    model: Module, subgraphs: list[Subgraph], lazy_moes: list[Module]
+) -> None:
+    """Keep lazy MoE trees and fused observer groups within subgraph boundaries."""
+    moe_owners = {
+        module: experts for experts in lazy_moes for module in experts.modules()
+    }
+    for subgraph in subgraphs:
+        modules = subgraph.submodule_dict(model)
+        module_set = set(modules.values())
+        for name, module in modules.items():
+            experts = moe_owners.get(module)
+            if experts is not None and experts not in module_set:
+                raise ValueError(
+                    "Sequential subgraphs split a lazily linearized experts block. "
+                    "Set lazy_linearization=False to linearize upfront, or select "
+                    "the entire experts block or an enclosing layer."
+                )
+            observer = getattr(module, "weight_observer", None)
+            if observer is not None:
+                observer.fusion_handler.validate_subgraph(module_set, name)
+
+
 def _resolve_sequential_targets(
     model: PreTrainedModel, sequential_targets: list[str]
 ) -> set[Module]:

@@ -108,7 +108,9 @@ class CalibrationOffsetNorm(NormCalibrationModule):
 class OffsetNormRestructure(ModuleRestructure):
     """Own offset-norm conversion, materialization, and restoration."""
 
-    requires_restore = True
+    def __init__(self):
+        # Own native sources until calibration finishes and they can be restored.
+        self.original_modules: dict[NormCalibrationModule, torch.nn.Module] = {}
 
     def restructure_targets(
         self,
@@ -116,32 +118,37 @@ class OffsetNormRestructure(ModuleRestructure):
         mapping: dict[torch.nn.Module, dict],
     ) -> torch.nn.Module:
         targets = get_norm_calibration_targets(model)
-        for name, source, class_name in targets:
+        for _, original, class_name in targets:
             target = NormCalibrationModule.load_from_registry(
-                class_name, original=source
+                class_name, original=original
             )
-            entry = mapping.pop(source)
+            entry = mapping.pop(original)
             entry["restructures"].append(self)
             mapping[target] = entry
-            model = replace_module(model, source, target)
+            model = replace_module(model, original, target)
         return model
 
-    def restructure_sources(self, targets, device, offload_kwargs):
+    def restructure_and_transfer_sources(self, targets, device, offload_kwargs):
         for target, entry in targets.items():
-            converted = type(target)(original=entry["source"])
-            transfer_module_state(target, converted)
-            entry["materialized"] = True
-
-    def restore(self, model, targets, modules=None):
-        for target, entry in targets.items():
+            # onload
             source = entry["source"]
+            # create real source CalibrationOffsetNorm module from source weights
+            converted = type(target)(original=source)
+            transfer_module_state(target, converted)
+            # A shallow-copied holder can have a forward bound to the old meta norm.
             source.forward = source.forward.__func__.__get__(source)
-            target.restore(source)
-            model = replace_module(model, target, source)
-            if modules is not None:
-                for name, module in modules.items():
+            self.original_modules[target] = source
+            del entry["source"]
+
+    def restore(self, model, modules):
+        for target in modules.values():
+            if target in self.original_modules:
+                original = self.original_modules.pop(target)
+                model = replace_module(model, target, target.restore(original))
+                # Update subgraph_modules
+                for alias, module in modules.items():
                     if module is target:
-                        modules[name] = source
+                        modules[alias] = original
         return model
 
 

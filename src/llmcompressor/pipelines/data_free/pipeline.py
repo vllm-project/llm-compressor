@@ -1,6 +1,7 @@
 from typing import TYPE_CHECKING, Optional
 
 import torch
+from compressed_tensors.offload.cache import OffloadCache
 from torch.utils.data.dataloader import DataLoader
 
 from llmcompressor.core.session_functions import LifecycleCallbacks
@@ -52,10 +53,13 @@ class DataFreePipeline(CalibrationPipeline):
         LifecycleCallbacks.calibration_end()
 
         # Restore temporary conversions, then offload the restored modules again.
-        modules = {
-            name: module
-            for name, module in model.named_modules()
-            if module in restructure_handler.mapping
-        }
+        modules = dict(model.named_modules())
         restructure_handler.restore_modules(modules)
-        subgraph_offload_modules(modules, offload_kwargs)
+        subgraph_offload_modules(
+            {
+                name: module
+                for name, module in modules.items()
+                if not isinstance(module._parameters, OffloadCache)
+            },
+            offload_kwargs,
+        )

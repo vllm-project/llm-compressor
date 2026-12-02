@@ -37,11 +37,7 @@ from transformers import (
 from llmcompressor.args import parse_args
 from llmcompressor.core.session_functions import active_session
 from llmcompressor.datasets import get_calibration_dataloader
-from llmcompressor.entrypoints.utils import (
-    has_sequential_targets_across_moes,
-    post_process,
-    pre_process,
-)
+from llmcompressor.entrypoints.utils import post_process, pre_process
 from llmcompressor.modeling.moe.context import moe_calibration_context
 from llmcompressor.modeling.moe.linearize import get_non_linearized_moes, linearize_moe
 from llmcompressor.modifiers.quantization.quantization.mixin import QuantizationMixin
@@ -315,17 +311,6 @@ class Oneshot:
         )
         restructure_handler.convert_model_to_meta()
         restructure_handler.apply_restructuring()
-
-        if has_sequential_targets_across_moes(
-            self.model,
-            self.dataset_args.sequential_targets,
-            restructure_handler.mapping,
-        ):
-            raise ValueError(
-                "Sequential targets split a lazily linearized experts block. "
-                "Set lazy_linearization=False to linearize upfront, or select "
-                "the entire experts block or an enclosing layer."
-            )
 
         # (Helen INFERENG-661): validate recipe modifiers before initialization
         # Apply calibration contexts for the entire calibration process

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from copy import copy
 
 import torch
 from torch.nn import Module
@@ -9,8 +8,6 @@ from torch.nn import Module
 
 class ModuleRestructure(ABC):
     """Apply one model-wide restructure and repeat it on selected real sources."""
-
-    requires_restore: bool = False
 
     @abstractmethod
     def restructure_targets(
@@ -21,23 +18,23 @@ class ModuleRestructure(ABC):
         """Restructure the meta model and record operations on retained sources."""
 
     @abstractmethod
-    def restructure_sources(
+    def restructure_and_transfer_sources(
         self,
         targets: dict[Module, dict],
         device: torch.device,
         offload_kwargs: dict[str, dict],
     ) -> None:
-        """Restructure onloaded sources to match the initialized target structure.
+        """Restructure onloaded sources and transfer state to initialized targets.
 
-        Replacements also transfer their state; in-place operations leave transfer
-        to the caller after all restructures finish.
+        An in-place operation can defer transfer to a later restructure in the entry.
+        Release the entry's source after transfer. Temporary restructures own any
+        source modules they retain for restoration.
         """
 
     def restore(
         self,
         model: Module,
-        targets: dict[Module, dict],
-        modules: dict[str, Module] | None = None,
+        modules: dict[str, Module],
     ) -> Module:
         """Restore temporary conversions, leaving permanent restructures unchanged."""
         return model
@@ -60,10 +57,10 @@ def transfer_module_state(
     target: Module,
     source: Module,
 ) -> None:
-    """Adopt direct source storage while preserving target tensors and their aliases.
+    """Move direct source parameters and buffers onto an initialized target module.
 
     Sources must already have the target device/dtype. Tensors absent from the
-    source are left unchanged.
+    source and already materialized target tensors are left unchanged.
     """
     for state_name in ("_parameters", "_buffers"):
         source_state = getattr(source, state_name)
@@ -71,8 +68,7 @@ def transfer_module_state(
         for name, current_tensor in target_state.items():
             value = source_state.pop(name, None)
             if current_tensor is None or not current_tensor.is_meta or value is None:
-                # Shared tensors may already be real. New qparams have no source
-                # value and are materialized separately after all transfers.
+                # Keep real target state; new qparams are materialized separately.
                 continue
             if current_tensor.shape != value.shape:
                 raise ValueError(
@@ -80,15 +76,6 @@ def transfer_module_state(
                     f"{tuple(current_tensor.shape)} differs from source shape "
                     f"{tuple(value.shape)}"
                 )
-            else:
-                # Create a new tensor object sharing the source storage, without
-                # copying weights. Swap this temporary object so other references
-                # to the original source tensor remain real rather than becoming
-                # meta. This protects the source storage.
-                value = copy(value)
-                # `requires_grad` lives in PyTorch's internal tensor metadata,
-                # outside __dict__.
-                value.requires_grad_(current_tensor.requires_grad)
-            value.__dict__ = current_tensor.__dict__.copy()
-            torch.utils.swap_tensors(current_tensor, value)
+            value.requires_grad_(current_tensor.requires_grad)
+            target_state[name] = value
         source_state.clear()

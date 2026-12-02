@@ -194,16 +194,16 @@ class MoELinearizationRestructure(ModuleRestructure):
             model = replace_module(model, module, target)
         return model
 
-    def restructure_sources(self, targets, device, offload_kwargs):
+    def restructure_and_transfer_sources(self, targets, device, offload_kwargs):
         for target, entry in targets.items():
             source = entry["source"]
             converted = self._linearize(source, self.config)
             for name, module in converted.named_modules():
                 transfer_module_state(target.get_submodule(name), module)
-            entry["materialized"] = True
             for child in source.modules():
                 child._parameters.clear()
                 child._buffers.clear()
+            del entry["source"]
 
     @staticmethod
     def _linearize(source, config):

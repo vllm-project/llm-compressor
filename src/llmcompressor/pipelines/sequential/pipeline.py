@@ -11,8 +11,8 @@ from torch.utils.data.dataloader import DataLoader
 from tqdm import tqdm
 
 from llmcompressor.core import LifecycleCallbacks, active_session
+from llmcompressor.modeling.moe.linearize import MoELinearizationRestructure
 from llmcompressor.modifiers.utils.hooks import HooksMixin
-from llmcompressor.observers.helpers import validate_fused_observers
 from llmcompressor.pipelines.cache import IntermediatesCache
 from llmcompressor.pipelines.registry import CalibrationPipeline
 from llmcompressor.pipelines.sequential.error_logging import (
@@ -25,6 +25,7 @@ from llmcompressor.pipelines.sequential.helpers import (
     handle_sequential_oom,
     partition_subgraphs,
     trace_graph,
+    validate_subgraphs,
 )
 from llmcompressor.pipelines.sequential.offload import (
     _submit_subgraph_staging,
@@ -105,6 +106,15 @@ class SequentialPipeline(CalibrationPipeline):
         offload_device = torch.device(dataset_args.sequential_offload_device)
 
         modifiers = session.lifecycle.recipe.modifiers
+        # Retain live roots before persistent materialization consumes mapping entries.
+        lazy_moes = [
+            module
+            for module, entry in restructure_handler.mapping.items()
+            if any(
+                isinstance(restructure, MoELinearizationRestructure)
+                for restructure in entry["restructures"]
+            )
+        ]
 
         # prepare to trace subgraphs
         sequential_targets = infer_sequential_targets(
@@ -144,9 +154,7 @@ class SequentialPipeline(CalibrationPipeline):
             modifiers,
             dataset_args,
         )
-        # Validate every boundary before calibrating any subgraph.
-        for subgraph in subgraphs:
-            validate_fused_observers(subgraph.submodule_dict(model))
+        validate_subgraphs(model, subgraphs, lazy_moes)
         num_subgraphs = len(subgraphs)
 
         with contextlib.ExitStack() as stack:

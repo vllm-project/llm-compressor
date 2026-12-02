@@ -1,6 +1,7 @@
 import copy
-from types import MethodType
+import gc
 from unittest.mock import patch
+from weakref import ref
 
 import pytest
 import torch
@@ -14,6 +15,7 @@ from compressed_tensors.quantization import (
 from torch.utils.data import DataLoader
 from transformers import AutoModelForCausalLM, LlamaConfig, Qwen3MoeConfig
 from transformers.models.gemma2.modeling_gemma2 import Gemma2RMSNorm
+from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import create_session
@@ -22,6 +24,10 @@ from llmcompressor.modeling.moe.linearize import linearize_moe
 from llmcompressor.modifiers import Modifier
 from llmcompressor.observers.base import Observer
 from llmcompressor.pipelines.data_free import DataFreePipeline
+from llmcompressor.pipelines.sequential.helpers import (
+    partition_subgraphs,
+    validate_subgraphs,
+)
 from llmcompressor.pipelines.sequential.offload import (
     onload_and_restructure_modules,
     subgraph_offload_modules,
@@ -36,25 +42,24 @@ class _NoOpModifier(Modifier):
         return True
 
 
+@pytest.mark.parametrize("pipeline", ["datafree", "basic"])
 @pytest.mark.parametrize(
-    "targets,lazy_linearization,split_targets",
+    "targets,lazy_linearization",
     [
-        (None, None, False),
-        (["ExpertMLP"], True, True),
-        (["Linear"], True, True),
-        (["model.layers.0.mlp.experts.0"], True, True),
-        ([r"re:model\.layers\.0\.mlp\.experts\.0\..*_proj$"], True, True),
-        (["Qwen3MoeDecoderLayer"], True, False),
-        (["LinearExperts2D"], True, False),
-        (["Qwen3MoeDecoderLayer", "ExpertMLP"], True, False),
-        ([""], True, False),
-        (["Qwen3MoeDecoderLayer"], False, False),
-        (["ExpertMLP"], False, False),
+        (None, None),
+        (["ExpertMLP"], True),
+        (["Linear"], True),
+        (["model.layers.0.mlp.experts.0"], True),
+        ([r"re:model\.layers\.0\.mlp\.experts\.0\..*_proj$"], True),
+        (["Qwen3MoeDecoderLayer"], True),
+        (["LinearExperts2D"], True),
+        (["Qwen3MoeDecoderLayer", "ExpertMLP"], True),
+        ([""], True),
+        (["Qwen3MoeDecoderLayer"], False),
+        (["ExpertMLP"], False),
     ],
 )
-def test_lazy_linearization_option_and_split_target_validation(
-    tmp_path, targets, lazy_linearization, split_targets
-):
+def test_lazy_linearization_option(tmp_path, targets, lazy_linearization, pipeline):
     config = Qwen3MoeConfig(
         vocab_size=32,
         hidden_size=16,
@@ -76,7 +81,8 @@ def test_lazy_linearization_option_and_split_target_validation(
     oneshot = Oneshot(
         model=model,
         processor=object(),
-        recipe=[],
+        recipe=[] if pipeline == "datafree" else [_NoOpModifier()],
+        pipeline=pipeline,
         sequential_targets=targets,
         **(
             {"lazy_linearization": lazy_linearization}
@@ -95,14 +101,17 @@ def test_lazy_linearization_option_and_split_target_validation(
         patch(
             "llmcompressor.entrypoints.oneshot.linearize_moe", wraps=linearize_moe
         ) as upfront_linearize,
+        patch(
+            "llmcompressor.pipelines.sequential.pipeline.get_main_device",
+            return_value=torch.device("cpu"),
+        ),
     ):
-        if split_targets:
-            with pytest.raises(ValueError, match="lazy_linearization=False"):
-                oneshot.apply_recipe_modifiers(None)
-            assert upfront_linearize.call_count == 0
-            assert oneshot.dataset_args.lazy_linearization is expected_lazy
-            return
-        oneshot.apply_recipe_modifiers(None)
+        data = (
+            DataLoader([{"input_ids": torch.tensor([[1, 2, 3, 4]])}], batch_size=None)
+            if pipeline == "basic"
+            else None
+        )
+        oneshot.apply_recipe_modifiers(data)
         assert upfront_linearize.call_count == (0 if expected_lazy else 1)
     for index, layer in enumerate(model.model.layers):
         torch.testing.assert_close(
@@ -111,8 +120,64 @@ def test_lazy_linearization_option_and_split_target_validation(
         )
 
 
+@pytest.mark.parametrize("preloaded", [False, True])
+@pytest.mark.parametrize(
+    "targets,targets_per_subgraph,lazy,split_block",
+    [
+        (["experts"], 1, True, False),
+        (["experts.0"], 1, True, True),
+        (["experts.0", "experts.1"], 2, True, True),
+        (["experts.0.gate_proj"], 1, True, True),
+        (["other"], 1, True, False),
+        (["experts.0", "experts.1"], 1, False, False),
+    ],
+)
+def test_validate_subgraphs_keeps_lazy_moe_tree_together(
+    targets, targets_per_subgraph, lazy, split_block, preloaded
+):
+    model = torch.nn.Module()
+    model.config = Qwen3MoeConfig(
+        hidden_size=4, moe_intermediate_size=8, num_experts=2, num_experts_per_tok=1
+    )
+    model.experts = Qwen3MoeExperts(model.config)
+    model.other = torch.nn.Linear(4, 4)
+    if not lazy:
+        linearize_moe(model)
+    handler = RestructureHandler(model)
+    handler.convert_model_to_meta()
+    handler.apply_restructuring()
+    lazy_moes = [model.experts] if lazy else []
+    if preloaded:
+        # Persistent onload can consume the entry before partition validation.
+        onload_and_restructure_modules(
+            {"experts": model.experts}, handler, torch.device("cpu")
+        )
+
+    # Exercise the real partitioner without relying on expert-routing FX support.
+    graph = torch.fx.Graph()
+    hidden = graph.placeholder("hidden_states")
+    indices = graph.placeholder("top_k_index")
+    weights = graph.placeholder("top_k_weights")
+    for target in targets:
+        args = (hidden, indices, weights) if target == "experts" else (hidden,)
+        hidden = graph.call_module(target, args=args)
+    graph.output(hidden)
+    traced = torch.fx.GraphModule(model, graph)
+    subgraphs = partition_subgraphs(
+        model,
+        traced,
+        {model.get_submodule(target) for target in targets},
+        targets_per_subgraph,
+    )
+    if split_block:
+        with pytest.raises(ValueError, match="lazy_linearization=False"):
+            validate_subgraphs(model, subgraphs, lazy_moes)
+    else:
+        validate_subgraphs(model, subgraphs, lazy_moes)
+
+
 @pytest.mark.parametrize("onload_device", ["cpu", "cuda:0"])
-def test_delay_preserves_shared_registered_state_and_live_attributes(onload_device):
+def test_delay_preserves_shared_sources_and_live_attributes(onload_device):
     if onload_device == "cuda:0" and not torch.accelerator.is_available():
         pytest.skip("GPU required")
     model = torch.nn.Module()
@@ -131,23 +196,23 @@ def test_delay_preserves_shared_registered_state_and_live_attributes(onload_devi
     handler.convert_model_to_meta()
     handler.apply_restructuring()
     assert model.block is model.alias
-    assert model.block[0].weight is model.other.weight
-    assert model.position_alias is model.position
+    # Meta placeholders can be independent; materialization restores source sharing.
+    assert model.block[0].weight is not model.other.weight
+    assert model.position_alias is not model.position
     assert model.position.is_meta
     assert model.constant is constant
     assert not model.constant.is_meta
-    weight = model.block[0].weight
-    position = model.position
-    onload_and_restructure_modules({"block.0": model.block[0]}, handler, device)
-    assert model.block[0].weight is model.other.weight is weight
+    onload_and_restructure_modules(
+        {"block.0": model.block[0], "other": model.other}, handler, device
+    )
+    assert model.block[0].weight is model.other.weight
     torch.testing.assert_close(model.block[0].weight.cpu(), initial)
     with torch.no_grad():
         model.block[0].weight.add_(1)
-    onload_and_restructure_modules({"other": model.other}, handler, device)
     torch.testing.assert_close(model.other.weight.cpu(), initial + 1)
     assert model.block[0].weight is model.other.weight
     onload_and_restructure_modules({"": model, "block": model.block}, handler, device)
-    assert model.position_alias is model.position is position
+    assert model.position_alias is model.position
     assert model.constant is constant
     torch.testing.assert_close(model.position_alias.cpu(), torch.arange(4.0))
     torch.testing.assert_close(model.position.cpu(), torch.arange(4.0))
@@ -282,7 +347,6 @@ def test_source_caches_materialize_without_executing_source_forward(
     )
     calls = []
     model[0].register_forward_hook(lambda *args: calls.append("target"))
-    weight = model[0].weight
     modules = {"0": model[0], "alias": model[0]}
     if staged:
         for _ in range(2):
@@ -291,7 +355,7 @@ def test_source_caches_materialize_without_executing_source_forward(
             assert source._parameters.is_staged and source._buffers.is_staged
             assert cache.offloaded_values["weight"].device.type == "cpu"
     kwargs = onload_and_restructure_modules(modules, handler, device)
-    assert model[0].weight is weight
+    assert isinstance(model[0].weight, torch.nn.Parameter)
     assert model[0].position.device == device
     torch.testing.assert_close(model[0].position.cpu(), torch.arange(4.0))
     torch.testing.assert_close(model[0](inputs.to(device)).cpu(), expected)
@@ -303,6 +367,125 @@ def test_source_caches_materialize_without_executing_source_forward(
     assert isinstance(model[0]._parameters, OffloadCache)
     torch.testing.assert_close(model[0](inputs.to(device)).cpu(), expected)
     assert calls == ["target", "target"]
+
+
+@pytest.mark.parametrize("offload_device", ["cpu", "disk"])
+def test_onload_reuses_shared_source_cache_entries(
+    tmp_path, monkeypatch, offload_device
+):
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4))
+    scheme = QuantizationScheme(
+        targets=["Linear"], weights=QuantizationArgs(num_bits=8, strategy="channel")
+    )
+    for module in model:
+        initialize_module_for_quantization(module, scheme)
+        with torch.no_grad():
+            module.weight_scale.fill_(0.125)
+        module.register_buffer("position", torch.arange(4.0))
+        offload_module(
+            module,
+            onload_device="cpu",
+            offload_device=offload_device,
+            **({"offload_dir": tmp_path} if offload_device == "disk" else {}),
+        )
+    shared = []
+    # Model a checkpoint with shared backing entries, including disk placeholders.
+    for state_name, names in (
+        ("_parameters", ("weight", "weight_scale")),
+        ("_buffers", ("position",)),
+    ):
+        first, second = (getattr(module, state_name) for module in model)
+        for name in names:
+            second.offloaded_values[name] = first.offloaded_values[name]
+            shared.append(first.offloaded_values[name])
+    handler = RestructureHandler(model)
+    handler.convert_model_to_meta()
+    handler.apply_restructuring()
+    for module in model:
+        initialize_module_for_quantization(module, scheme)
+    assert model[0].weight_scale is not model[1].weight_scale
+    cache_cls = type(handler.mapping[model[0]]["source"]._parameters)
+    onload = cache_cls.onload
+    reads = []
+
+    def count_onload(cache, value):
+        reads.append(value)
+        return onload(cache, value)
+
+    monkeypatch.setattr(cache_cls, "onload", count_onload)
+    onload_and_restructure_modules(
+        {"0": model[0], "1": model[1]}, handler, torch.device("cpu")
+    )
+    assert all(sum(value is tensor for value in reads) == 1 for tensor in shared)
+    assert not OffloadCache.keep_onloaded_values
+    assert model[0].weight is model[1].weight
+    assert model[0].weight_scale is model[1].weight_scale
+    assert model[0].position is model[1].position
+    for module in model:
+        torch.testing.assert_close(module.weight_scale, torch.full((4, 1), 0.125))
+        torch.testing.assert_close(module.position, torch.arange(4.0))
+
+
+@pytest.mark.parametrize("kind", ["linear", "moe", "offset_norm"])
+def test_onload_releases_sources_except_norms_owned_by_restore(kind):
+    config = Qwen3MoeConfig(
+        hidden_size=4, moe_intermediate_size=8, num_experts=2, num_experts_per_tok=1
+    )
+    layer = {
+        "linear": lambda: torch.nn.Linear(4, 4),
+        "moe": lambda: Qwen3MoeExperts(config),
+        "offset_norm": lambda: Gemma2RMSNorm(4, eps=1e-6),
+    }[kind]()
+    model = torch.nn.Sequential(layer)
+    model.config = config
+    set_onload_device(model, torch.device("cpu"))
+    handler = RestructureHandler(model)
+    handler.convert_model_to_meta()
+    handler.apply_restructuring()
+    target = model[0]
+    entry = handler.mapping[target]
+    source_ref = ref(entry["source"])
+    onload_and_restructure_modules({"0": target}, handler, torch.device("cpu"))
+    del layer
+    # Bound forwards can form cycles; verify collection after the onload call
+    # releases its local references, even while this test retains the entry.
+    gc.collect()
+    assert "source" not in entry
+    assert target not in handler.mapping
+    if kind == "offset_norm":
+        restructure = entry["restructures"][-1]
+        assert restructure.original_modules[target] is source_ref()
+        assert not source_ref().weight.is_meta
+        handler.restore_modules({"0": target})
+        assert model[0] is source_ref()
+        assert not restructure.original_modules
+        torch.testing.assert_close(model[0].weight, torch.zeros(4))
+    else:
+        assert source_ref() is None
+
+
+def test_restore_only_updates_supplied_modules_and_their_aliases():
+    model = torch.nn.Sequential(Gemma2RMSNorm(4), Gemma2RMSNorm(4))
+    set_onload_device(model, torch.device("cpu"))
+    handler = RestructureHandler(model)
+    handler.convert_model_to_meta()
+    handler.apply_restructuring()
+    first, second = model
+    first_source = handler.mapping[first]["source"]
+    second_source = handler.mapping[second]["source"]
+    onload_and_restructure_modules(
+        dict(model.named_modules()), handler, torch.device("cpu")
+    )
+    assert not handler.mapping
+
+    modules = {"0": first, "alias": first}
+    handler.restore_modules(modules)
+    assert model[0] is first_source
+    assert model[1] is second
+    assert modules == {"0": first_source, "alias": first_source}
+
+    handler.restore_modules({"1": second})
+    assert model[1] is second_source
 
 
 @pytest.mark.parametrize("offload_device", ["cpu", "disk"])
@@ -334,24 +517,12 @@ def test_onload_preserves_checkpoint_qparams_and_materializes_new_qparams(
     handler.apply_restructuring()
     for module in model:
         initialize_module_for_quantization(module, scheme)
-    qparams = {
-        name: model[0].get_parameter(name)
-        for name in (
-            "weight_scale",
-            "weight_zero_point",
-            "input_scale",
-            "input_zero_point",
-        )
-    }
-
     # A persistent container must not materialize its future subgraphs' qparams.
     onload_and_restructure_modules({"": model}, handler, torch.device("cpu"))
     assert all(param.is_meta for param in model.parameters())
     onload_and_restructure_modules({"0": model[0]}, handler, torch.device("cpu"))
 
-    for name, tensor in qparams.items():
-        assert model[0].get_parameter(name) is tensor
-        assert tensor.device.type == "cpu"
+    assert all(param.device.type == "cpu" for param in model[0].parameters())
     torch.testing.assert_close(model[0].weight_scale, torch.full((4, 1), 0.125))
     torch.testing.assert_close(
         model[0].weight_zero_point, torch.full_like(model[0].weight_zero_point, 3)
@@ -434,21 +605,14 @@ def test_imatrix_statistics_stay_real_during_materialization_and_offload():
     assert not observer.state_dict()
 
 
-@pytest.mark.parametrize("patched_forward", [False, True])
 @pytest.mark.parametrize("staged", [False, True])
 @pytest.mark.parametrize("offload_device", ["cpu", "disk"])
 def test_norm_restore_updates_same_mapping_before_offload(
-    patched_forward, staged, offload_device, tmp_path
+    staged, offload_device, tmp_path
 ):
     model = torch.nn.Module()
-    model.norm = Gemma2RMSNorm(4, eps=1e-6)
+    model.norm = Gemma2RMSNorm(4, eps=1e-5).eval()
     model.norm.weight = torch.nn.Parameter(torch.arange(4.0))
-    if patched_forward:
-
-        def forward(self, inputs):
-            return inputs * (1 + self.weight)
-
-        model.norm.forward = MethodType(forward, model.norm)
     model.alias = model.norm
     expected = model.norm.weight.detach().clone() + 2
     offload_module(
@@ -469,31 +633,35 @@ def test_norm_restore_updates_same_mapping_before_offload(
     handler.apply_restructuring()
     target = model.norm
     assert model.alias is target
-    source = handler.mapping[target]["source"]
+    entry = handler.mapping[target]
+    source = entry["source"]
     modules = {"norm": target}
     offload_kwargs = onload_and_restructure_modules(modules, handler, device)
+    assert "source" not in entry
+    assert original_norm.weight.is_meta
     with torch.no_grad():
         target.weight.add_(2)
     handler.restore_modules(modules)
-    assert model.norm is source
-    assert model.alias is source
-    assert modules["norm"] is source
-    assert not isinstance(source._parameters, OffloadCache)
-    torch.testing.assert_close(source.weight, expected)
-    assert source.forward.__self__ is source
+    restored = model.norm
+    assert isinstance(restored, Gemma2RMSNorm)
+    assert restored is source
+    assert model.alias is restored
+    assert modules["norm"] is restored
+    assert restored.eps == 1e-5
+    assert not restored.training
+    assert not isinstance(restored._parameters, OffloadCache)
+    torch.testing.assert_close(restored.weight, expected)
     inputs = torch.ones(2, 4)
-    outputs = source(inputs)
-    assert torch.isfinite(outputs).all()
-    if patched_forward:
-        torch.testing.assert_close(outputs, inputs * (1 + expected))
+    outputs = restored(inputs)
+    torch.testing.assert_close(outputs, inputs * (1 + expected) / (1 + 1e-5) ** 0.5)
     assert target not in handler.mapping
     subgraph_offload_modules(modules, offload_kwargs)
-    assert isinstance(source._parameters, OffloadCache)
-    assert str(source._parameters.offload_device) == offload_device
-    assert source._parameters.onload_device == device
+    assert isinstance(restored._parameters, OffloadCache)
+    assert str(restored._parameters.offload_device) == offload_device
+    assert restored._parameters.onload_device == device
     if offload_device == "disk":
-        assert source._parameters.offload_dir == tmp_path
-    torch.testing.assert_close(source.weight, expected)
+        assert restored._parameters.offload_dir == tmp_path
+    torch.testing.assert_close(restored.weight, expected)
 
 
 @pytest.mark.parametrize("offload_device", ["cpu", "disk"])

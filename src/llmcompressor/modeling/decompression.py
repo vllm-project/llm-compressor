@@ -7,6 +7,7 @@ from torch.nn import Embedding, Linear, Module, Parameter
 
 from llmcompressor.modeling.module_restructure import (
     ModuleRestructure,
+    transfer_module_state,
 )
 
 
@@ -28,10 +29,12 @@ class DecompressionRestructure(ModuleRestructure):
             self._decompress(module)
         return model
 
-    def restructure_sources(self, targets, device, offload_kwargs):
-        """Decompress sources, deferring transfer until all restructures finish."""
-        for entry in targets.values():
+    def restructure_and_transfer_sources(self, targets, device, offload_kwargs):
+        """Decompress sources, transfer their weights, and release them."""
+        for target, entry in targets.items():
             self._decompress(entry["source"])
+            transfer_module_state(target, entry["source"])
+            del entry["source"]
 
     @staticmethod
     def _decompress(module: Module) -> None:
