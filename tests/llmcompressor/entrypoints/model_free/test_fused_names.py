@@ -12,7 +12,7 @@ from llmcompressor import model_free_ptq
 from llmcompressor.entrypoints.model_free.converter import ModelFreePtqConverter
 from llmcompressor.entrypoints.model_free.microscale import (
     get_fused_names,
-    keep_quantized_members,
+    get_job_fused_names,
 )
 
 KDA_ATTN = "model.layers.0.self_attn"
@@ -316,15 +316,68 @@ KIMI_KDA_LAYERS = ("q_proj", "k_proj", "v_proj", "b_proj", "f_a_proj", "f_b_proj
         (MLA_LAYERS, ("kv_a_proj_with_mqa", "q_b_proj"), []),
     ],
 )
-def test_keep_quantized_members(checkpoint_layers, quantized_layers, expected):
+def test_get_job_fused_names(checkpoint_layers, quantized_layers, expected):
     attn = "model.layers.0.attention"
-    groups = get_fused_names(f"{attn}.{n}.weight" for n in checkpoint_layers)
+    names = [f"{attn}.{n}.weight" for n in checkpoint_layers]
 
-    kept = keep_quantized_members(
-        groups, {f"{attn}.{n}.weight" for n in quantized_layers}
+    groups = get_job_fused_names(
+        names,
+        {f"{attn}.{n}.weight" for n in quantized_layers},
+        set(names),
+        get_fused_names(names),
     )
 
-    assert kept == [{n: f"{attn}.{n}.weight" for n in group} for group in expected]
+    assert groups == [{n: f"{attn}.{n}.weight" for n in group} for group in expected]
+
+
+def test_get_job_fused_names_groups_weights_the_job_created():
+    """
+    Experts split from a fused tensor are not in the checkpoint's groups, so they
+    are grouped among the job's tensors
+    """
+    experts = "model.layers.0.mlp.experts"
+    checkpoint_names = {f"{experts}.gate_up_proj", f"{experts}.down_proj"}
+    names = [
+        f"{experts}.{index}.{layer}.weight"
+        for index in range(2)
+        for layer in ("gate_proj", "up_proj", "down_proj")
+    ]
+
+    groups = get_job_fused_names(
+        names, set(names), checkpoint_names, get_fused_names(checkpoint_names)
+    )
+
+    assert groups == [
+        {n: f"{experts}.{index}.{n}.weight" for n in ("gate_proj", "up_proj")}
+        for index in range(2)
+    ]
+
+
+def test_microscale_shares_split_expert_global_scales():
+    """
+    Experts split from a fused gate_up_proj tensor share a global scale between
+    their gate and up projections, with the checkpoint's weight names known
+    """
+    experts = "model.layers.0.mlp.experts"
+    generator = torch.Generator().manual_seed(0)
+    gate_up = torch.randn(2, 64, 32, generator=generator)
+    gate_up[:, 32:] *= 10
+    tensors = {
+        f"{experts}.gate_up_proj": gate_up,
+        f"{experts}.down_proj": torch.randn(2, 32, 32, generator=generator),
+    }
+    scheme = preset_name_to_scheme("NVFP4A16", ["Linear"])
+    config = QuantizationConfig(config_groups={"g": scheme})
+    converter = ModelFreePtqConverter(config, weight_names=list(tensors))
+
+    tensors = converter.process(tensors)
+
+    for index in range(2):
+        gate, up = (
+            tensors[f"{experts}.{index}.{n}.weight_global_scale"]
+            for n in ("gate_proj", "up_proj")
+        )
+        assert torch.equal(gate, up)
 
 
 def test_microscale_groups_keep_their_quantized_members():

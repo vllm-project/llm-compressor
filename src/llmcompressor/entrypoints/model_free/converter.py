@@ -20,9 +20,9 @@ from llmcompressor.entrypoints.model_free.lifecycle import (
 )
 from llmcompressor.entrypoints.model_free.microscale import (
     get_fused_names,
+    get_job_fused_names,
     has_microscale_scheme,
     is_microscale_scheme,
-    keep_quantized_members,
 )
 from llmcompressor.modifiers.quantization.calibration import (
     apply_calibration_status,
@@ -139,12 +139,14 @@ class ModelFreePtqConverter(Converter):
         """
         self.config = _merge_default_ignore(config)
 
-        # the checkpoint's fused groups, and the names of the fused partners
-        # that each group's primary weight loads
-        self._fused_groups: list[dict[str, str]] | None = None
+        # the checkpoint's weight names and fused groups, and the names of the
+        # fused partners that each group's primary weight loads
+        self._weight_names: set[str] | None = None
+        self._fused_groups: list[dict[str, str]] = []
         self._fused_partners: dict[str, set[str]] | None = None
         if weight_names is not None:
-            self._fused_groups = get_fused_names(weight_names)
+            self._weight_names = set(weight_names)
+            self._fused_groups = get_fused_names(self._weight_names)
             self._fused_partners = {}
             for fused_group in self._fused_groups:
                 primary, *partners = fused_group.values()
@@ -263,15 +265,11 @@ class ModelFreePtqConverter(Converter):
         device = _infer_device(tensors)
 
         matched = list(_match_tensors_to_schemes(tensors, self.config))
-        # resolved on the whole checkpoint when its weight names are known, so
-        # a mapping's context layers count in any shard
-        fused_groups = keep_quantized_members(
-            (
-                get_fused_names(tensors.keys())
-                if self._fused_groups is None
-                else self._fused_groups
-            ),
+        fused_groups = get_job_fused_names(
+            tensors.keys(),
             {name for _, name, _ in matched},
+            self._weight_names,
+            self._fused_groups,
         )
         fused_name_to_fused_index: dict[str, int] = {
             name: index

@@ -16,7 +16,7 @@ __all__ = [
     "has_microscale_scheme",
     "is_microscale_scheme",
     "get_fused_names",
-    "keep_quantized_members",
+    "get_job_fused_names",
 ]
 
 
@@ -73,19 +73,42 @@ def get_fused_names(tensor_names: Iterable[str]) -> list[dict[str, str]]:
     return fused_groups
 
 
-def keep_quantized_members(
-    fused_groups: Iterable[Mapping[str, str]], quantized_names: Collection[str]
+def get_job_fused_names(
+    tensor_names: Iterable[str],
+    quantized_names: Collection[str],
+    checkpoint_names: Collection[str] | None = None,
+    checkpoint_groups: Iterable[Mapping[str, str]] = (),
 ) -> list[dict[str, str]]:
     """
-    Restrict fused groups to the weights that are quantized. Resolve the groups
-    with every weight of the checkpoint, ignored ones and those of other shards
-    included, as vLLM packs them, then keep their quantized members, which share
-    one global scale
+    Find the fused groups among the weights one job quantizes. A group whose
+    weights are all in the checkpoint comes from `checkpoint_groups`, which are
+    resolved with every weight of the checkpoint, ignored ones and those of
+    other shards included, as vLLM packs them. A group with a weight the job
+    created, such as an expert split from a fused tensor or a weight an earlier
+    converter wrote, is resolved among the job's tensors, as is every group
+    without `checkpoint_names`. Each group keeps its quantized members, which
+    share one global scale
 
-    :param fused_groups: groups from `get_fused_names`
-    :param quantized_names: names of the weights being quantized
+    :param tensor_names: names of the job's tensors
+    :param quantized_names: names of the weights the job quantizes
+    :param checkpoint_names: names of all tensors in the checkpoint
+    :param checkpoint_groups: `get_fused_names` of `checkpoint_names`
     :return: the quantized members of each group that has at least two
     """
+    fused_groups = get_fused_names(tensor_names)
+    if checkpoint_names is not None:
+        fused_groups = [
+            group
+            for group in fused_groups
+            if any(name not in checkpoint_names for name in group.values())
+        ]
+        job_grouped = {name for group in fused_groups for name in group.values()}
+        fused_groups += [
+            dict(group)
+            for group in checkpoint_groups
+            if job_grouped.isdisjoint(group.values())
+        ]
+
     groups = []
     for fused_group in fused_groups:
         members = {

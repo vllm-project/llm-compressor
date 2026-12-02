@@ -322,6 +322,28 @@ def test_mse_collector_solves_the_groups_it_measured(solved_groups):
     assert solved_groups == [OLMO_GROUP[:3]]
 
 
+def test_mse_collector_groups_split_experts(solved_groups):
+    """
+    Experts split from a fused gate_up_proj tensor are grouped, although the
+    checkpoint's weight names hold only the fused tensors
+    """
+    experts = "model.layers.0.mlp.experts"
+    generator = torch.Generator().manual_seed(0)
+    tensors = {
+        f"{experts}.gate_up_proj": torch.randn(2, 64, 32, generator=generator),
+        f"{experts}.down_proj": torch.randn(2, 32, 32, generator=generator),
+    }
+    collector = HiggsMSECollectorConverter(candidate_schemes=["NVFP4A16"], ignore=[])
+    collector.set_weight_names(set(tensors))
+    collector.process(tensors)
+    collector.create_config()
+
+    assert solved_groups == [
+        [f"{experts}.{index}.{n}" for n in ("gate_proj", "up_proj")]
+        for index in range(2)
+    ]
+
+
 def test_mse_collector_sees_ignored_fused_context(solved_groups):
     """The ILP keeps a fused group whose context layers are ignored"""
     collector = HiggsMSECollectorConverter(
