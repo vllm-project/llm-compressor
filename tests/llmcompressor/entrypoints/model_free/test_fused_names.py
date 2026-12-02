@@ -351,6 +351,27 @@ def test_get_job_fused_names_groups_weights_the_job_created():
         {n: f"{experts}.{index}.{n}.weight" for n in ("gate_proj", "up_proj")}
         for index in range(2)
     ]
+    # the checkpoint's groups are resolved when not given
+    assert get_job_fused_names(names, set(names), checkpoint_names) == groups
+
+
+def test_get_job_fused_names_mixes_created_and_checkpoint_weights():
+    """
+    A group with a weight the job created, here v_proj written by an earlier
+    converter from a packed checkpoint tensor, is resolved among the job's
+    tensors and replaces the checkpoint's q/k_proj group
+    """
+    attn = "model.layers.0.self_attn"
+    checkpoint_names = {
+        f"{attn}.q_proj.weight",
+        f"{attn}.k_proj.weight",
+        f"{attn}.v_proj.qweight",
+    }
+    names = [f"{attn}.{n}.weight" for n in ("q_proj", "k_proj", "v_proj")]
+
+    groups = get_job_fused_names(names, set(names), checkpoint_names)
+
+    assert groups == [{n.split(".")[-2]: n for n in names}]
 
 
 def test_microscale_shares_split_expert_global_scales():
@@ -383,7 +404,7 @@ def test_microscale_shares_split_expert_global_scales():
 def test_microscale_groups_keep_their_quantized_members():
     """
     Groups are resolved with the ignored layers, as vLLM packs them, and their
-    quantized members share a global scale, as in HIGGS. With Kimi f_a_proj
+    quantized members share a global scale, as on main. With Kimi f_a_proj
     ignored, b_proj shares q/k/v_proj's. vLLM rejects a partly ignored packed
     NVFP4 layer either way
     """

@@ -77,7 +77,7 @@ def get_job_fused_names(
     tensor_names: Iterable[str],
     quantized_names: Collection[str],
     checkpoint_names: Collection[str] | None = None,
-    checkpoint_groups: Iterable[Mapping[str, str]] = (),
+    checkpoint_groups: Iterable[Mapping[str, str]] | None = None,
 ) -> list[dict[str, str]]:
     """
     Find the fused groups among the weights one job quantizes. A group whose
@@ -86,17 +86,21 @@ def get_job_fused_names(
     other shards included, as vLLM packs them. A group with a weight the job
     created, such as an expert split from a fused tensor or a weight an earlier
     converter wrote, is resolved among the job's tensors, as is every group
-    without `checkpoint_names`. Each group keeps its quantized members, which
-    share one global scale
+    without `checkpoint_names`, so it is complete only when the job holds all
+    of its members, as it always does for split experts. Each group keeps its
+    quantized members, which share one global scale
 
     :param tensor_names: names of the job's tensors
     :param quantized_names: names of the weights the job quantizes
     :param checkpoint_names: names of all tensors in the checkpoint
-    :param checkpoint_groups: `get_fused_names` of `checkpoint_names`
+    :param checkpoint_groups: `get_fused_names` of `checkpoint_names`, resolved
+        here if not given
     :return: the quantized members of each group that has at least two
     """
     fused_groups = get_fused_names(tensor_names)
     if checkpoint_names is not None:
+        if checkpoint_groups is None:
+            checkpoint_groups = get_fused_names(checkpoint_names)
         fused_groups = [
             group
             for group in fused_groups

@@ -263,9 +263,9 @@ def solved_groups(monkeypatch):
     """The fused groups that create_config passes to the ILP"""
     groups = []
 
-    def solve_ilp(mse_matrix, fused_groups, **kwargs):
+    def solve_ilp(mse_matrix, fused_groups, candidate_schemes, **kwargs):
         groups.extend(fused_groups)
-        return {name: "NVFP4A16" for name in mse_matrix}
+        return {name: candidate_schemes[0] for name in mse_matrix}
 
     monkeypatch.setattr(higgs_base, "solve_ilp_mixed_precision", solve_ilp)
     return groups
@@ -282,11 +282,13 @@ def test_mse_collector_sees_fused_context_in_other_shards():
     tensors = _decreasing_tensors(OLMO_GROUP)
     collector.process(tensors)
 
-    g_proj = OLMO_GROUP[-1]
+    # g_proj is measured with the global scale of the whole group
     scheme = collector.candidate_schemes["NVFP4A16"]
-    independent_mse = compute_layer_mse(tensors[f"{g_proj}.weight"], scheme)
-    # the much larger q_proj sets the global scale shared with g_proj
-    assert collector.mse_matrix[g_proj]["NVFP4A16"] != pytest.approx(independent_mse)
+    group_mse = compute_fused_layer_mse(tensors, scheme)
+    for name in OLMO_GROUP:
+        assert collector.mse_matrix[name]["NVFP4A16"] == pytest.approx(
+            group_mse[f"{name}.weight"]
+        )
 
 
 def test_mse_collector_sees_ignored_fused_context_in_the_shard(solved_groups):
@@ -301,25 +303,34 @@ def test_mse_collector_sees_ignored_fused_context_in_the_shard(solved_groups):
     collector.process(tensors)
     collector.create_config()
 
-    g_proj = OLMO_GROUP[-1]
     scheme = collector.candidate_schemes["NVFP4A16"]
-    independent_mse = compute_layer_mse(tensors[f"{g_proj}.weight"], scheme)
-    assert collector.mse_matrix[g_proj]["NVFP4A16"] != pytest.approx(independent_mse)
+    group_mse = compute_fused_layer_mse(
+        {f"{name}.weight": tensors[f"{name}.weight"] for name in OLMO_GROUP}, scheme
+    )
+    for name in OLMO_GROUP:
+        assert collector.mse_matrix[name]["NVFP4A16"] == pytest.approx(
+            group_mse[f"{name}.weight"]
+        )
     assert solved_groups == [OLMO_GROUP]
 
 
-def test_mse_collector_solves_the_groups_it_measured(solved_groups):
+def test_mse_collector_solves_groups_across_shards(solved_groups):
     """
-    Without set_weight_names, context layers in another shard are not seen when
-    the group's shard is processed, so its MSEs are measured with q/k/v fused
-    and g_proj on its own, and the ILP must get the same groups
+    Without a microscale candidate, fused partners are not loaded into one job,
+    and the ILP still gets the whole group
     """
-    collector = HiggsMSECollectorConverter(candidate_schemes=["NVFP4A16"], ignore=[])
-    collector.process(_decreasing_tensors(OLMO_GROUP))
-    collector.process(_decreasing_tensors(OLMO_CONTEXT))
+    attn = "model.layers.0.self_attn"
+    collector = HiggsMSECollectorConverter(
+        candidate_schemes=["W4A16", "W8A16"], ignore=[]
+    )
+    q_proj = _decreasing_tensors([f"{attn}.q_proj"])
+    k_v_proj = _decreasing_tensors([f"{attn}.k_proj", f"{attn}.v_proj"])
+    collector.set_weight_names(set(q_proj) | set(k_v_proj))
+    collector.process(q_proj)
+    collector.process(k_v_proj)
     collector.create_config()
 
-    assert solved_groups == [OLMO_GROUP[:3]]
+    assert solved_groups == [[f"{attn}.{n}" for n in ("q_proj", "k_proj", "v_proj")]]
 
 
 def test_mse_collector_groups_split_experts(solved_groups):
@@ -391,11 +402,16 @@ def test_mse_collector_ignored_fused_member(solved_groups, layers, ignore, expec
     collector.create_config()
     assert solved_groups == expected
 
-    # in each group, the first layer sets the global scale of the others
+    # each layer is measured with the global scale of its group, or its own
     scheme = collector.candidate_schemes["NVFP4A16"]
-    sharing = {name for group in expected for name in group[1:]}
-    for name, mse in collector.mse_matrix.items():
-        independent_mse = compute_layer_mse(tensors[f"{name}.weight"], scheme)
-        assert (mse["NVFP4A16"] != pytest.approx(independent_mse)) == (
-            name in sharing
-        ), name
+    groups = expected + [
+        [name] for name in collector.mse_matrix if not any(name in g for g in expected)
+    ]
+    for group in groups:
+        group_mse = compute_fused_layer_mse(
+            {name: tensors[f"{name}.weight"] for name in group}, scheme
+        )
+        for name in group:
+            assert collector.mse_matrix[name]["NVFP4A16"] == pytest.approx(
+                group_mse[name]
+            ), name
