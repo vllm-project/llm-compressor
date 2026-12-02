@@ -258,7 +258,10 @@ def read_model_files(vllm_path: Path, rev: str) -> tuple[str, dict[str, str]]:
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         for member in tar.getmembers():
             if member.isfile() and member.name.endswith(".py"):
-                sources[member.name] = tar.extractfile(member).read().decode()
+                try:
+                    sources[member.name] = tar.extractfile(member).read().decode()
+                except UnicodeDecodeError as error:
+                    raise SystemExit(f"cannot decode {member.name}: {error}")
     return commit, sources
 
 
@@ -281,8 +284,13 @@ def build_snapshot(commit: str, sources: dict[str, str]) -> dict:
     groups: dict[tuple[str, frozenset[str]], dict] = {}
     modules = []
     for path in sorted(sources):
+        try:
+            file_groups_by_kind = collect_file(sources[path])
+            file_modules = collect_modules(sources[path])
+        except SyntaxError as error:
+            raise SystemExit(f"cannot parse {path}: {error}")
         packed_names = set()
-        for kind, file_groups in collect_file(sources[path]).items():
+        for kind, file_groups in file_groups_by_kind.items():
             for group in file_groups:
                 packed, names = _relative(*group)
                 packed_names.add(packed)
@@ -296,7 +304,7 @@ def build_snapshot(commit: str, sources: dict[str, str]) -> dict:
                     group["files"].append(path)
         modules += [
             {"file": path, "class": name, "layers": layers}
-            for name, layers in collect_modules(sources[path])
+            for name, layers in file_modules
             if packed_names.intersection(layers)
         ]
 

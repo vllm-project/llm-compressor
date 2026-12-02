@@ -300,6 +300,18 @@ def test_missing_model_directories_stop_with_an_error(tmp_path):
         read_model_files(repo, "HEAD")
 
 
+def test_a_file_that_does_not_decode_or_parse_is_named(tmp_path):
+    repo = _repo(tmp_path, {"vllm/models/llama.py": "x = 1\n"})
+    (repo / "vllm/models/latin1.py").write_bytes(b"# caf\xe9\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "latin-1")
+
+    with pytest.raises(SystemExit, match="cannot decode vllm/models/latin1.py"):
+        read_model_files(repo, "HEAD")
+    with pytest.raises(SystemExit, match="cannot parse m.py"):
+        build_snapshot("abc123", {"m.py": "def ("})
+
+
 def test_main_writes_the_snapshot(tmp_path, monkeypatch, capsys):
     source = 'packed_modules_mapping = {"qkv_proj": ["q_proj", "k_proj"]}\n'
     repo = _repo(tmp_path, {"vllm/model_executor/models/llama.py": source})
