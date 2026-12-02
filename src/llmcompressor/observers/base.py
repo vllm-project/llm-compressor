@@ -1,5 +1,5 @@
 from abc import abstractmethod
-from typing import Dict, List, Optional, Tuple, TypedDict
+from typing import Optional, TypedDict
 
 import torch
 from compressed_tensors import InternalModule
@@ -18,7 +18,7 @@ from llmcompressor.observers.helpers import (
 __all__ = ["Observer", "MinMaxTuple", "QParamsDict"]
 
 
-MinMaxTuple = Tuple[torch.Tensor, torch.Tensor]
+MinMaxTuple = tuple[torch.Tensor, torch.Tensor]
 
 
 class QParamsDict(TypedDict, total=False):
@@ -40,10 +40,10 @@ class Observer(InternalModule, RegistryMixin):
     """
 
     # Dict of statistic attribute names to reduce operations for DDP synchronization
-    _act_sync_dict: Dict[str, dist.ReduceOp] = {}
+    _act_sync_dict: dict[str, dist.ReduceOp] = {}
 
     # Attribute names that constitute this observer's statistics
-    _stats_attrs: List[str] = ["min_vals", "max_vals"]
+    _stats_attrs: list[str] = ["min_vals", "max_vals"]
 
     # If True, activation and attention observations are split along the batch
     # dimension and statistics are updated once per sample, in batch order. This
@@ -200,7 +200,7 @@ class Observer(InternalModule, RegistryMixin):
 
         return None
 
-    def sync_activation_stats(self) -> List[dist.Work]:
+    def sync_activation_stats(self) -> list[dist.Work]:
         """All-reduce accumulated activation statistics across DDP ranks.
 
             note: weight statistics don't need to be synced since weights
