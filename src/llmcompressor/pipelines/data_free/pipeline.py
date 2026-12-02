@@ -7,7 +7,7 @@ from torch.utils.data.dataloader import DataLoader
 from llmcompressor.core.session_functions import LifecycleCallbacks
 from llmcompressor.pipelines.registry import CalibrationPipeline
 from llmcompressor.utils.dev import get_main_device
-from llmcompressor.utils.helpers import reset_hf_kernels
+from llmcompressor.utils.helpers import disable_hf_kernels
 
 if TYPE_CHECKING:
     from llmcompressor.args.dataset_arguments import DatasetArguments
@@ -32,12 +32,13 @@ class DataFreePipeline(CalibrationPipeline):
         """
         # some ops are still performed on the model by modifiers
         # we want those ops to occur on the GPU
-        # reset any hub kernels applied at load time (transformers>=5.25.0 default)
-        # before the model is wrapped for offloading: swapping kernelized forwards
-        # after offload wrappers are in place breaks them
-        reset_hf_kernels(model)
-        onload_device = get_main_device()
-        set_onload_device(model, onload_device)
+        # disable any hub kernels applied at load time (the transformers>=5.25.0
+        # default) before the model is wrapped: the offload wrappers capture the
+        # forwards they find in place, and swapping kernelized forwards after
+        # they are wrapped breaks them
+        with disable_hf_kernels(model):
+            onload_device = get_main_device()
+            set_onload_device(model, onload_device)
 
         LifecycleCallbacks.calibration_start()
         LifecycleCallbacks.sequential_epoch_end(dict(model.named_modules()))

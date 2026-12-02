@@ -36,7 +36,7 @@ from llmcompressor.utils.dev import get_main_device
 from llmcompressor.utils.helpers import (
     DisableQuantization,
     calibration_forward_context,
-    reset_hf_kernels,
+    disable_hf_kernels,
 )
 from llmcompressor.utils.pytorch.module import infer_sequential_targets
 
@@ -117,15 +117,15 @@ class SequentialPipeline(CalibrationPipeline):
 
         session = active_session()
 
-        # reset any hub kernels applied at load time (transformers>=5.25.0 default)
-        # before the model is wrapped for offloading: swapping kernelized forwards
-        # after offload wrappers are in place breaks them
-        reset_hf_kernels(model)
-
-        # prepare model for sequential onloading
-        onload_device = get_main_device()
-        offload_device = torch.device(dataset_args.sequential_offload_device)
-        set_onload_device(model, onload_device)
+        # prepare model for sequential onloading. Disable any hub kernels
+        # applied at load time (the transformers>=5.25.0 default) before the
+        # model is wrapped: the offload wrappers capture the forwards they find
+        # in place, and swapping kernelized forwards after they are wrapped
+        # breaks them
+        with disable_hf_kernels(model):
+            onload_device = get_main_device()
+            offload_device = torch.device(dataset_args.sequential_offload_device)
+            set_onload_device(model, onload_device)
 
         modifiers = session.lifecycle.recipe.modifiers
 
