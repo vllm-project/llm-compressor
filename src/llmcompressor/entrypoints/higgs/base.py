@@ -42,8 +42,8 @@ from llmcompressor.entrypoints.higgs.utils import (
 from llmcompressor.entrypoints.model_free.converter import split_fused_moe_experts
 from llmcompressor.entrypoints.model_free.microscale import (
     get_fused_names,
-    index_fused_weights,
     is_microscale_scheme,
+    keep_quantized_members,
 )
 
 __all__ = [
@@ -87,9 +87,10 @@ class HiggsMSECollectorConverter(Converter):
         self.ilp_solution: dict[str, str] = {}
         self.optimal_config: Optional[QuantizationConfig] = None
         self._fused_partners: Optional[dict[str, set[str]]] = None
-        self._checkpoint_layers: dict[str, dict[str, str]] = {}
-        # tensor names of the processed shards, the context of create_config
-        self._processed_names: set[str] = set()
+        self._checkpoint_groups: Optional[list[dict[str, str]]] = None
+        # module names of the fused groups process() computed MSEs for, which
+        # create_config passes to the ILP as they are
+        self._fused_groups: list[list[str]] = []
 
     def _resolve_schemes(
         self, schemes: list[Union[str, QuantizationScheme]]
@@ -156,7 +157,6 @@ class HiggsMSECollectorConverter(Converter):
         """Compute MSE for each candidate scheme; return tensors unchanged."""
         tensors = split_fused_moe_experts(tensors)
         logger.info(f"Collecting MSE data from shard with {len(tensors)} tensors")
-        self._processed_names.update(tensors)
 
         quantizable_tensors = list(
             match_quantizable_tensors(tensors, self.ignore, self.targets)
@@ -169,10 +169,20 @@ class HiggsMSECollectorConverter(Converter):
             for tensor_name in tensor_to_module
             if tensors[tensor_name].ndim == 2
         }
-        # a mapping's context layers can be ignored or in another shard
-        fused_groups = get_fused_names(
-            matrix_tensor_names, self._checkpoint_layers, tensors
+        # resolved on the whole checkpoint when its weight names are known, so
+        # a mapping's context layers count in any shard, ignored or not
+        fused_groups = keep_quantized_members(
+            (
+                get_fused_names(tensors)
+                if self._checkpoint_groups is None
+                else self._checkpoint_groups
+            ),
+            matrix_tensor_names,
         )
+        self._fused_groups += [
+            [tensor_to_module[name] for name in group.values()]
+            for group in fused_groups
+        ]
 
         for tensor_name in matrix_tensor_names:
             module_name = tensor_to_module[tensor_name]
@@ -227,15 +237,6 @@ class HiggsMSECollectorConverter(Converter):
             list(self.mse_matrix.keys()), self.layer_sizes
         )
 
-        fused_groups = [
-            [tensor_name.removesuffix(".weight") for tensor_name in group.values()]
-            for group in get_fused_names(
-                (f"{name}.weight" for name in self.mse_matrix),
-                self._checkpoint_layers,
-                self._processed_names,
-            )
-        ]
-
         def _bitwidths(attr):
             return {
                 name: float(getattr(s, attr).num_bits) if getattr(s, attr) else 16.0
@@ -261,7 +262,7 @@ class HiggsMSECollectorConverter(Converter):
             mse_matrix=self.mse_matrix,
             alphas=alphas,
             candidate_schemes=ilp_candidate_schemes,
-            fused_groups=fused_groups,
+            fused_groups=self._fused_groups,
             target_avg_bitwidth=self.target_avg_bitwidth,
             layer_param_counts=self.layer_sizes if (has_bw or has_act) else None,
             scheme_bitwidths=weight_bitwidths,
@@ -303,9 +304,11 @@ class HiggsMSECollectorConverter(Converter):
 
     def set_weight_names(self, weight_names: set[str]) -> None:
         """Precompute fused dependencies from the complete checkpoint index."""
-        self._checkpoint_layers, self._fused_partners = index_fused_weights(
-            weight_names
-        )
+        self._checkpoint_groups = get_fused_names(weight_names)
+        self._fused_partners = {}
+        for fused_group in self._checkpoint_groups:
+            primary, *partners = fused_group.values()
+            self._fused_partners[primary] = set(partners)
 
 
 # ---------------------------------------------------------------------------

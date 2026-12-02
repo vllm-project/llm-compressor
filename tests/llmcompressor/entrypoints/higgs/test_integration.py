@@ -308,6 +308,20 @@ def test_mse_collector_sees_ignored_fused_context_in_the_shard(solved_groups):
     assert solved_groups == [OLMO_GROUP]
 
 
+def test_mse_collector_solves_the_groups_it_measured(solved_groups):
+    """
+    Without set_weight_names, context layers in another shard are not seen when
+    the group's shard is processed, so its MSEs are measured with q/k/v fused
+    and g_proj on its own, and the ILP must get the same groups
+    """
+    collector = HiggsMSECollectorConverter(candidate_schemes=["NVFP4A16"], ignore=[])
+    collector.process(_decreasing_tensors(OLMO_GROUP))
+    collector.process(_decreasing_tensors(OLMO_CONTEXT))
+    collector.create_config()
+
+    assert solved_groups == [OLMO_GROUP[:3]]
+
+
 def test_mse_collector_sees_ignored_fused_context(solved_groups):
     """The ILP keeps a fused group whose context layers are ignored"""
     collector = HiggsMSECollectorConverter(
@@ -331,18 +345,21 @@ KDA_QKV = KDA_LAYERS[:3]
 @pytest.mark.parametrize(
     "layers, ignore, expected",
     [
-        # an ignored optional layer leaves the required ones fused
+        # an ignored layer leaves the other members of its group fused
         (MLA_LAYERS, [MLA_LAYERS[2]], [MLA_LAYERS[:2]]),
-        (MLA_LAYERS, [MLA_LAYERS[0]], []),
-        # Bailing MoE V3 delta attention with b_proj ignored and Kimi delta
-        # attention with f_a_proj ignored give q/k/v, as on main. vLLM rejects
-        # a partly ignored packed NVFP4 layer either way
+        (MLA_LAYERS, [MLA_LAYERS[0]], [MLA_LAYERS[1:]]),
         (KDA_LAYERS + [f"{KDA}.g_proj", f"{KDA}.f_proj"], [KDA_LAYERS[3]], [KDA_QKV]),
-        (KDA_LAYERS + [f"{KDA}.f_a_proj"], [f"{KDA}.f_a_proj"], [KDA_QKV]),
+        # Kimi delta attention with f_a_proj ignored still packs b_proj with
+        # q/k/v, as model_free_ptq does. vLLM rejects a partly ignored packed
+        # NVFP4 layer either way
+        (KDA_LAYERS + [f"{KDA}.f_a_proj"], [f"{KDA}.f_a_proj"], [KDA_LAYERS]),
     ],
 )
 def test_mse_collector_ignored_fused_member(solved_groups, layers, ignore, expected):
-    """Ignored layers can decide which mapping applies, but never join a group"""
+    """
+    Groups are resolved with the ignored layers, as vLLM packs them, and only
+    their quantized members are fused
+    """
     collector = HiggsMSECollectorConverter(
         candidate_schemes=["NVFP4A16"], ignore=ignore
     )

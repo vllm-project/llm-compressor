@@ -12,7 +12,7 @@ from llmcompressor import model_free_ptq
 from llmcompressor.entrypoints.model_free.converter import ModelFreePtqConverter
 from llmcompressor.entrypoints.model_free.microscale import (
     get_fused_names,
-    index_fused_weights,
+    keep_quantized_members,
 )
 
 KDA_ATTN = "model.layers.0.self_attn"
@@ -293,56 +293,46 @@ KIMI_KDA_LAYERS = ("q_proj", "k_proj", "v_proj", "b_proj", "f_a_proj", "f_b_proj
 
 
 @pytest.mark.parametrize(
-    "checkpoint_layers, job_layers, expected",
+    "checkpoint_layers, quantized_layers, expected",
     [
-        # an optional layer outside the job does not join the group
+        # members that are not quantized, e.g. ignored ones, are left out
         (
             MLA_LAYERS,
-            ("q_a_proj", "kv_a_proj_with_mqa"),
+            ("q_a_proj", "kv_a_proj_with_mqa", "q_b_proj"),
             [("q_a_proj", "kv_a_proj_with_mqa")],
         ),
-        (MLA_LAYERS, ("kv_a_proj_with_mqa", "g_proj"), []),
-        # nor does a required layer: Bailing MoE V3 delta attention without
-        # b_proj gives q/k/v, as on main. vLLM rejects a partly ignored packed
-        # NVFP4 layer either way
         (
             BAILING_KDA_LAYERS,
-            ("q_proj", "k_proj", "v_proj", "g_proj", "f_proj"),
+            ("q_proj", "k_proj", "v_proj", "g_proj"),
             [("q_proj", "k_proj", "v_proj")],
         ),
+        # an ignored layer still decides which mapping applies
         (
             KIMI_KDA_LAYERS,
             ("q_proj", "k_proj", "v_proj", "b_proj", "f_b_proj"),
-            [("q_proj", "k_proj", "v_proj")],
+            [("q_proj", "k_proj", "v_proj", "b_proj")],
         ),
-        # a context layer outside the job still applies its mapping
-        (
-            ("q_proj", "k_proj", "v_proj", "g_proj", "a_proj", "b_proj"),
-            ("q_proj", "k_proj", "v_proj", "g_proj"),
-            [("q_proj", "k_proj", "v_proj", "g_proj")],
-        ),
+        # a group needs two quantized members
+        (MLA_LAYERS, ("kv_a_proj_with_mqa", "q_b_proj"), []),
     ],
 )
-def test_get_fused_names_with_checkpoint_layers(
-    checkpoint_layers, job_layers, expected
-):
-    """
-    Checkpoint layers outside the job only satisfy context names: groups are
-    made of the job's layers
-    """
+def test_keep_quantized_members(checkpoint_layers, quantized_layers, expected):
     attn = "model.layers.0.attention"
-    index, _ = index_fused_weights(f"{attn}.{n}.weight" for n in checkpoint_layers)
+    groups = get_fused_names(f"{attn}.{n}.weight" for n in checkpoint_layers)
 
-    groups = get_fused_names([f"{attn}.{n}.weight" for n in job_layers], index)
+    kept = keep_quantized_members(
+        groups, {f"{attn}.{n}.weight" for n in quantized_layers}
+    )
 
-    assert groups == [{n: f"{attn}.{n}.weight" for n in group} for group in expected]
+    assert kept == [{n: f"{attn}.{n}.weight" for n in group} for group in expected]
 
 
-def test_microscale_groups_leave_out_ignored_layers():
+def test_microscale_groups_keep_their_quantized_members():
     """
-    As in HIGGS, groups are resolved from the quantized weights. With Kimi
-    f_a_proj ignored, q/k/v_proj share a global scale, and b_proj does not
-    join them through the q/k/v/b/f_a group the ignored f_a_proj would select
+    Groups are resolved with the ignored layers, as vLLM packs them, and their
+    quantized members share a global scale, as in HIGGS. With Kimi f_a_proj
+    ignored, b_proj shares q/k/v_proj's. vLLM rejects a partly ignored packed
+    NVFP4 layer either way
     """
     attn = "model.layers.0.self_attn"
     names = [f"{attn}.{n}.weight" for n in KIMI_KDA_LAYERS]
@@ -364,4 +354,4 @@ def test_microscale_groups_leave_out_ignored_layers():
     }
     b_scale = tensors[f"{attn}.b_proj.weight_global_scale"]
     assert torch.equal(scale["q_proj"], scale["v_proj"])
-    assert not torch.equal(scale["q_proj"], b_scale)
+    assert torch.equal(scale["q_proj"], b_scale)

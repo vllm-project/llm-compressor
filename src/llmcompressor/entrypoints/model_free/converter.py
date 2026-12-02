@@ -21,8 +21,8 @@ from llmcompressor.entrypoints.model_free.lifecycle import (
 from llmcompressor.entrypoints.model_free.microscale import (
     get_fused_names,
     has_microscale_scheme,
-    index_fused_weights,
     is_microscale_scheme,
+    keep_quantized_members,
 )
 from llmcompressor.modifiers.quantization.calibration import (
     apply_calibration_status,
@@ -139,13 +139,16 @@ class ModelFreePtqConverter(Converter):
         """
         self.config = _merge_default_ignore(config)
 
-        # primary weight name -> names of the fused partners it loads
+        # the checkpoint's fused groups, and the names of the fused partners
+        # that each group's primary weight loads
+        self._fused_groups: list[dict[str, str]] | None = None
         self._fused_partners: dict[str, set[str]] | None = None
-        self._checkpoint_layers: dict[str, dict[str, str]] = {}
-        if weight_names is not None and has_microscale_scheme(config):
-            self._checkpoint_layers, self._fused_partners = index_fused_weights(
-                weight_names
-            )
+        if weight_names is not None:
+            self._fused_groups = get_fused_names(weight_names)
+            self._fused_partners = {}
+            for fused_group in self._fused_groups:
+                primary, *partners = fused_group.values()
+                self._fused_partners[primary] = set(partners)
 
     def get_dependencies(self, weight_name: str) -> set[str]:
         """
@@ -260,10 +263,15 @@ class ModelFreePtqConverter(Converter):
         device = _infer_device(tensors)
 
         matched = list(_match_tensors_to_schemes(tensors, self.config))
-        # groups are made of the quantized weights, as in HIGGS. The job's other
-        # tensors and other shards only provide a mapping's context layers
-        fused_groups = get_fused_names(
-            (name for _, name, _ in matched), self._checkpoint_layers, tensors
+        # resolved on the whole checkpoint when its weight names are known, so
+        # a mapping's context layers count in any shard
+        fused_groups = keep_quantized_members(
+            (
+                get_fused_names(tensors.keys())
+                if self._fused_groups is None
+                else self._fused_groups
+            ),
+            {name for _, name, _ in matched},
         )
         fused_name_to_fused_index: dict[str, int] = {
             name: index
