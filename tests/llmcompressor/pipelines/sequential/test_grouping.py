@@ -659,12 +659,15 @@ parametrize_auto_recipes = pytest.mark.parametrize(
     "recipe",
     [
         lambda: GPTQModifier(targets="Linear", scheme="W4A16", ignore=["lm_head"]),
-        lambda: [
-            AWQModifier(),
-            QuantizationModifier(
-                targets="Linear", scheme="W4A16_ASYM", ignore=["lm_head"]
-            ),
-        ],
+        pytest.param(
+            lambda: [
+                AWQModifier(),
+                QuantizationModifier(
+                    targets="Linear", scheme="W4A16_ASYM", ignore=["lm_head"]
+                ),
+            ],
+            marks=requires_gpu(1),
+        ),
         lambda: [
             SmoothQuantModifier(smoothing_strength=0.8),
             GPTQModifier(targets="Linear", scheme="W8A8", ignore=["lm_head"]),

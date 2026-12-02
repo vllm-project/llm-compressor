@@ -35,10 +35,12 @@ from llmcompressor.modeling.moe.linearize import linearize_moe
 from llmcompressor.modeling.offset_norm import (
     CalibrationOffsetNorm,
     NormCalibrationModule,
+    OffsetNormRestructure,
 )
 from llmcompressor.modifiers import Modifier
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.quantization import QuantizationModifier
+from llmcompressor.pipelines import IndependentPipeline
 from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 from llmcompressor.utils.dev import get_main_device
 from tests.testing_utils import requires_gpu, torchrun
@@ -389,6 +391,76 @@ def test_all_restructures_with_real_sequential_prefetch(
     assert stage_threads[0] is not threading.main_thread()
     assert restored_layers == list(model.model.layers)
     assert all(persistent_norm not in epoch for epoch in calibration._epochs)
+    _assert_models_equal(model, reference)
+
+
+@pytest.mark.parametrize("offload_device", ["cpu", "disk"])
+def test_independent_reuses_handler_without_replaying_restructures(
+    tmp_path, monkeypatch, offload_device
+):
+    model = _compressed_moe()
+    reference_input = copy.deepcopy(model)
+    for module in reference_input.model.layers[0].modules():
+        if isinstance(module, Gemma2RMSNorm):
+            with torch.no_grad():
+                module.weight.mul_(2).add_(1)
+    reference = _eager_reference(reference_input, GPTQModifier)
+    handler = _prepare(model, offload_device, tmp_path, decompress=True)
+
+    def update_norms():
+        # Exercise a calibration-time edit that must survive native norm restoration
+        # before the second pipeline quantizes the resulting model.
+        for module in model.model.layers[0].modules():
+            if isinstance(module, NormCalibrationModule):
+                module.weight.mul_(2)
+
+    calibration = _RecordCalibration()
+    calibration._update_shared = update_norms
+    expected = {
+        type(restructure): sum(
+            restructure in entry["restructures"] for entry in handler.mapping.values()
+        )
+        for restructure in handler.restructures
+    }
+    converted = dict.fromkeys(expected, 0)
+    for restructure in handler.restructures:
+        original = restructure.restructure_and_transfer_sources
+
+        def count_transfers(
+            targets,
+            device,
+            offload_kwargs,
+            *,
+            original=original,
+            kind=type(restructure),
+        ):
+            converted[kind] += len(targets)
+            return original(targets, device, offload_kwargs)
+
+        monkeypatch.setattr(
+            restructure, "restructure_and_transfer_sources", count_transfers
+        )
+
+    data = DataLoader(_samples(), batch_size=None)
+    args = DatasetArguments(
+        sequential_targets=[type(model.model.layers[0]).__name__],
+        sequential_targets_per_subgraph=1,
+        propagate_error=True,
+    )
+    with create_session() as session:
+        session.initialize(
+            model=model, recipe=[calibration, _recipe(GPTQModifier)], start=-1
+        )
+        IndependentPipeline()(model, data, args, handler)
+        session.finalize()
+
+    assert converted == expected
+    assert not handler.mapping
+    assert all(
+        not restructure.original_modules
+        for restructure in handler.restructures
+        if isinstance(restructure, OffsetNormRestructure)
+    )
     _assert_models_equal(model, reference)
 
 
