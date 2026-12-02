@@ -73,7 +73,7 @@ def accumulate_hessian(
         and not torch.is_autocast_enabled("cuda")
         and not (inp.requires_grad and torch.is_grad_enabled())
     ):
-        stream = torch.cuda.current_stream(inp.device).cuda_stream
+        stream = torch.accelerator.current_stream(inp.device).stream_id
         precision = torch.get_float32_matmul_precision()
         if scope.gram is None or (
             stream == scope.stream and precision == scope.precision

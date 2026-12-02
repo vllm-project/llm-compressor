@@ -12,7 +12,10 @@ from llmcompressor import oneshot
 from llmcompressor.modeling.moe.context import _expert_forward, _expert_forward_context
 from llmcompressor.modifiers.gptq import GPTQModifier, helpers
 
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+pytestmark = pytest.mark.skipif(
+    torch.accelerator.current_accelerator(check_available=True) != torch.device("cuda"),
+    reason="requires CUDA",
+)
 
 
 @torch.no_grad()
@@ -46,11 +49,12 @@ def test_scoped_gram_matches_independent_updates():
             check(1, shared, hit=True)
             check(0, shared.clone())
             check(0, shared, mask=mask)
-            other = torch.cuda.Stream()
-            other.wait_stream(torch.cuda.current_stream())
-            with torch.cuda.stream(other):
+            current = torch.accelerator.current_stream(shared.device)
+            other = torch.Stream(device=shared.device)
+            other.wait_stream(current)
+            with other:
                 check(1, shared)
-            torch.cuda.current_stream().wait_stream(other)
+            current.wait_stream(other)
             shared.add_(1)
             check(1, shared)
             check(0, shared)
