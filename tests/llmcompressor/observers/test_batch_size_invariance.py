@@ -4,8 +4,8 @@ from compressed_tensors.quantization.quant_args import QuantizationArgs
 
 from llmcompressor.observers import Observer
 from llmcompressor.observers.helpers import (
+    calibration_batch,
     lerp,
-    packed_sample_lengths,
     sample_lengths_from_position_ids,
 )
 
@@ -55,7 +55,8 @@ def test_moving_average_independent_of_batch_size(
 
     batched = _load(name, base_name, strategy, averaging_constant=0.1)
     for start in range(0, len(samples), batch_size):
-        batched(torch.cat(samples[start : start + batch_size]))
+        with calibration_batch(batch_size):
+            batched(torch.cat(samples[start : start + batch_size]))
 
     assert torch.equal(batched.min_vals, one_at_a_time.min_vals)
     assert torch.equal(batched.max_vals, one_at_a_time.max_vals)
@@ -66,7 +67,8 @@ def test_minmax_batch_averages_each_sample():
     second = torch.tensor([[[-3.0, 5.0]]])
 
     observer = _load("minmax", "input", "tensor", averaging_constant=0.25)
-    observer(torch.cat([first, second]))
+    with calibration_batch(2):
+        observer(torch.cat([first, second]))
 
     assert torch.allclose(observer.min_vals, lerp(torch.tensor(-1.0), -3.0, 0.25))
     assert torch.allclose(observer.max_vals, lerp(torch.tensor(1.0), 5.0, 0.25))
@@ -115,7 +117,7 @@ def test_moving_average_splits_packed_rows(name, base_name, strategy, lengths):
         one_at_a_time(sample)
 
     packed = _load(name, base_name, strategy, averaging_constant=0.1)
-    with packed_sample_lengths(lengths):
+    with calibration_batch(1, lengths):
         packed(torch.cat(samples, dim=seq_dim))
 
     assert torch.equal(packed.min_vals, one_at_a_time.min_vals)
@@ -136,7 +138,7 @@ def test_packed_lengths_must_match_the_row():
     row = torch.tensor([[[-1.0, 1.0], [-3.0, 5.0]]])
 
     observer = _load("minmax", "input", "tensor", averaging_constant=0.25)
-    with packed_sample_lengths([1, 2]):  # 3 tokens, but the row has 2
+    with calibration_batch(1, [1, 2]):  # 3 tokens, but the row has 2
         observer(row)
 
     assert observer.max_vals.item() == 5.0
@@ -154,3 +156,23 @@ def test_packed_lengths_must_match_the_row():
 )
 def test_sample_lengths_from_position_ids(position_ids, lengths):
     assert sample_lengths_from_position_ids(torch.tensor(position_ids)) == lengths
+
+
+@pytest.mark.parametrize("batch_size", [1, None])
+def test_single_image_tiles_are_one_observation(batch_size):
+    torch.manual_seed(0)
+    first = torch.randn(5, 16, 32)
+    second = torch.randn(5, 16, 32) * 3.0
+
+    observer = _load("minmax", "input", "tensor", averaging_constant=0.25)
+    with calibration_batch(batch_size):
+        observer(first)
+        observer(second)
+
+    reference = _load("minmax", "input", "tensor", averaging_constant=0.25)
+    reference._update_per_sample = False
+    reference(first)
+    reference(second)
+
+    assert torch.equal(observer.min_vals, reference.min_vals)
+    assert torch.equal(observer.max_vals, reference.max_vals)
