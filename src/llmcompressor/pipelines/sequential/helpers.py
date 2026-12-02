@@ -24,6 +24,7 @@ from tqdm import tqdm
 from transformers import PreTrainedModel
 from transformers.configuration_utils import PretrainedConfig
 
+from llmcompressor.modeling.moe.linearize import MoELinearizationRestructure
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.pipelines.sequential.grouping import (
     log_partitions,
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
 
     from llmcompressor.args.dataset_arguments import DatasetArguments
     from llmcompressor.modifiers import Modifier
+    from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 
 __all__ = ["trace_subgraphs", "Subgraph", "handle_sequential_oom"]
 
@@ -189,9 +191,19 @@ def find_modules_outside_graph(model: Module, graph: GraphModule) -> dict[str, M
 
 
 def validate_subgraphs(
-    model: Module, subgraphs: list[Subgraph], lazy_moes: list[Module]
+    model: Module,
+    subgraphs: list[Subgraph],
+    restructure_handler: "RestructureHandler",
 ) -> None:
     """Keep lazy MoE trees and fused observer groups within subgraph boundaries."""
+    lazy_moes = [
+        module
+        for module, entry in restructure_handler.mapping.items()
+        if any(
+            isinstance(restructure, MoELinearizationRestructure)
+            for restructure in entry["restructures"]
+        )
+    ]
     moe_owners = {
         module: experts for experts in lazy_moes for module in experts.modules()
     }

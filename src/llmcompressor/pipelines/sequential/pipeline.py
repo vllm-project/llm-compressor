@@ -11,7 +11,6 @@ from torch.utils.data.dataloader import DataLoader
 from tqdm import tqdm
 
 from llmcompressor.core import LifecycleCallbacks, active_session
-from llmcompressor.modeling.moe.linearize import MoELinearizationRestructure
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.pipelines.cache import IntermediatesCache
 from llmcompressor.pipelines.registry import CalibrationPipeline
@@ -106,15 +105,6 @@ class SequentialPipeline(CalibrationPipeline):
         offload_device = torch.device(dataset_args.sequential_offload_device)
 
         modifiers = session.lifecycle.recipe.modifiers
-        # Retain live roots before persistent materialization consumes mapping entries.
-        lazy_moes = [
-            module
-            for module, entry in restructure_handler.mapping.items()
-            if any(
-                isinstance(restructure, MoELinearizationRestructure)
-                for restructure in entry["restructures"]
-            )
-        ]
 
         # prepare to trace subgraphs
         sequential_targets = infer_sequential_targets(
@@ -137,6 +127,7 @@ class SequentialPipeline(CalibrationPipeline):
         # Layerwise meta tracing leaves at least the root outside subgraphs; keep
         # its direct state and other persistent modules onloaded across calibration.
         # A whole-model subgraph already owns the root; empty mappings are a no-op.
+        # Onload before partitioning so the auto planner accounts for this memory.
         persistent_offload_kwargs = onload_and_restructure_modules(
             persistent_modules, restructure_handler, onload_device
         )
@@ -154,7 +145,7 @@ class SequentialPipeline(CalibrationPipeline):
             modifiers,
             dataset_args,
         )
-        validate_subgraphs(model, subgraphs, lazy_moes)
+        validate_subgraphs(model, subgraphs, restructure_handler)
         num_subgraphs = len(subgraphs)
 
         with contextlib.ExitStack() as stack:

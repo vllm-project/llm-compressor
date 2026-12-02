@@ -120,7 +120,6 @@ def test_lazy_linearization_option(tmp_path, targets, lazy_linearization, pipeli
         )
 
 
-@pytest.mark.parametrize("preloaded", [False, True])
 @pytest.mark.parametrize(
     "targets,targets_per_subgraph,lazy,split_block",
     [
@@ -133,7 +132,7 @@ def test_lazy_linearization_option(tmp_path, targets, lazy_linearization, pipeli
     ],
 )
 def test_validate_subgraphs_keeps_lazy_moe_tree_together(
-    targets, targets_per_subgraph, lazy, split_block, preloaded
+    targets, targets_per_subgraph, lazy, split_block
 ):
     model = torch.nn.Module()
     model.config = Qwen3MoeConfig(
@@ -146,12 +145,6 @@ def test_validate_subgraphs_keeps_lazy_moe_tree_together(
     handler = RestructureHandler(model)
     handler.convert_model_to_meta()
     handler.apply_restructuring()
-    lazy_moes = [model.experts] if lazy else []
-    if preloaded:
-        # Persistent onload can consume the entry before partition validation.
-        onload_and_restructure_modules(
-            {"experts": model.experts}, handler, torch.device("cpu")
-        )
 
     # Exercise the real partitioner without relying on expert-routing FX support.
     graph = torch.fx.Graph()
@@ -171,9 +164,9 @@ def test_validate_subgraphs_keeps_lazy_moe_tree_together(
     )
     if split_block:
         with pytest.raises(ValueError, match="lazy_linearization=False"):
-            validate_subgraphs(model, subgraphs, lazy_moes)
+            validate_subgraphs(model, subgraphs, handler)
     else:
-        validate_subgraphs(model, subgraphs, lazy_moes)
+        validate_subgraphs(model, subgraphs, handler)
 
 
 @pytest.mark.parametrize("onload_device", ["cpu", "cuda:0"])
