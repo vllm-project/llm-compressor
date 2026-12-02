@@ -12,7 +12,7 @@ from torch import distributed as dist
 from llmcompressor.observers.fusion import FusionHandler
 from llmcompressor.observers.helpers import (
     flatten_for_calibration,
-    get_packed_sample_lengths,
+    get_calibration_batch,
 )
 
 __all__ = ["Observer", "MinMaxTuple", "QParamsDict"]
@@ -170,7 +170,7 @@ class Observer(InternalModule, RegistryMixin):
         of shape (batch_size, num_heads, seq_len, head_dim) are split along the batch
         dimension. A batch of one row is split by the lengths of the samples packed
         into it, when the calibration pipeline provides them (see
-        `packed_sample_lengths`). Weights, and inputs without a batch dimension (such
+        `calibration_batch`). Weights, and inputs without a batch dimension (such
         as the routed tokens of an MoE expert), are observed as a whole.
 
         :param observed: value being observed, before flattening
@@ -185,11 +185,13 @@ class Observer(InternalModule, RegistryMixin):
         if observed.ndim < (4 if is_attention else 3):
             return None
 
+        batch_size, lengths = get_calibration_batch()
         num_samples = observed.size(0)
         if num_samples > 1:
+            if num_samples != batch_size:
+                return None
             return [flattened.size(0) // num_samples] * num_samples
 
-        lengths = get_packed_sample_lengths()
         seq_len = observed.size(2 if is_attention else 1)
         if (
             lengths is not None

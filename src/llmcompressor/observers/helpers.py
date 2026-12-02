@@ -24,43 +24,34 @@ from llmcompressor.observers.fused_mappings import get_fused_layers
 __all__ = [
     "flatten_for_calibration",
     "fuse_weight_observers",
-    "get_packed_sample_lengths",
-    "packed_sample_lengths",
+    "get_calibration_batch",
+    "calibration_batch",
     "sample_lengths_from_position_ids",
     "ACTIVATION_OBS",
 ]
 
 ACTIVATION_OBS = ("input", "output", "q", "k", "v")
 
-# lengths of the samples packed into the batch being calibrated, see
-# `packed_sample_lengths`
-_PACKED_SAMPLE_LENGTHS: ContextVar[list[int] | None] = ContextVar(
-    "packed_sample_lengths", default=None
+_CALIBRATION_BATCH: ContextVar[tuple[int | None, list[int] | None]] = ContextVar(
+    "calibration_batch", default=(None, None)
 )
 
 
 @contextlib.contextmanager
-def packed_sample_lengths(lengths: list[int] | None) -> Iterator[None]:
-    """
-    Tell observers the lengths of the samples packed into the one row of the batch
-    being calibrated (e.g. by `data_collator="flatten"`), so that observers which
-    update their statistics per sample can split the row by sample
-
-    :param lengths: number of tokens of each sample in order, or None if the batch
-        is not packed
-    """
-    token = _PACKED_SAMPLE_LENGTHS.set(lengths)
+def calibration_batch(
+    batch_size: int | None, packed_lengths: list[int] | None = None
+) -> Iterator[None]:
+    """Provide observers with the input row count and any packed sequence lengths."""
+    token = _CALIBRATION_BATCH.set((batch_size, packed_lengths))
     try:
         yield
     finally:
-        _PACKED_SAMPLE_LENGTHS.reset(token)
+        _CALIBRATION_BATCH.reset(token)
 
 
-def get_packed_sample_lengths() -> list[int] | None:
-    """
-    :return: lengths of the samples packed into the batch being calibrated, or None
-    """
-    return _PACKED_SAMPLE_LENGTHS.get()
+def get_calibration_batch() -> tuple[int | None, list[int] | None]:
+    """Return the known text batch size and optional lengths of packed samples."""
+    return _CALIBRATION_BATCH.get()
 
 
 def sample_lengths_from_position_ids(

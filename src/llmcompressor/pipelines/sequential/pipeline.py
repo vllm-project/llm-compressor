@@ -17,10 +17,14 @@ from torch.utils.data.dataloader import DataLoader
 from tqdm import tqdm
 
 from llmcompressor.core import LifecycleCallbacks, active_session
-from llmcompressor.datasets.utils import PACKING_COLLATORS, check_flattening_support
+from llmcompressor.datasets.utils import (
+    DataCollatorWithFlattening,
+    HFDataCollatorWithFlattening,
+    check_flattening_support,
+)
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.observers.helpers import (
-    packed_sample_lengths,
+    calibration_batch,
     sample_lengths_from_position_ids,
 )
 from llmcompressor.pipelines.cache import IntermediatesCache
@@ -127,7 +131,12 @@ class SequentialPipeline(CalibrationPipeline):
         modifiers = session.lifecycle.recipe.modifiers
 
         # callers may pass any iterable of batches, without a collate function
-        packing = isinstance(getattr(dataloader, "collate_fn", None), PACKING_COLLATORS)
+        collator = getattr(dataloader, "collate_fn", None)
+        packing = isinstance(collator, DataCollatorWithFlattening)
+        if isinstance(collator, HFDataCollatorWithFlattening) and not packing:
+            raise ValueError(
+                'Use data_collator="flatten" for calibration with packed samples'
+            )
         if packing:
             check_flattening_support(model)
             # AutoRound batches its captured inputs along the batch dimension and pads
@@ -217,7 +226,27 @@ class SequentialPipeline(CalibrationPipeline):
                 session.state.loss_masks = None
 
             # lengths of the samples packed into each batch, so that observers which
-            # update per sample can split packed rows (see `packed_sample_lengths`)
+            # update per sample can split packed rows (see `calibration_batch`)
+            batch_sizes = [None] * len(dataloader)
+            for batch_idx, batch in enumerate(
+                getattr(activations, "batch_intermediates", ())
+            ):
+                ids = batch.get("input_ids")
+                text_only = batch.keys() <= {
+                    "input_ids",
+                    "attention_mask",
+                    "position_ids",
+                    "labels",
+                    "loss_mask",
+                    "token_type_ids",
+                }
+                if (
+                    text_only
+                    and ids is not None
+                    and isinstance(ids.value, torch.Tensor)
+                    and ids.value.ndim == 2
+                ):
+                    batch_sizes[batch_idx] = ids.value.size(0)
             sample_lengths = [None] * len(dataloader)
             if packing:
                 sample_lengths = [
@@ -308,7 +337,9 @@ class SequentialPipeline(CalibrationPipeline):
                     calib_desc,
                 ):
                     session.state.current_batch_idx = batch_idx
-                    with packed_sample_lengths(sample_lengths[batch_idx]):
+                    with calibration_batch(
+                        batch_sizes[batch_idx], sample_lengths[batch_idx]
+                    ):
                         outputs = subgraph.forward(model, **inputs)
 
                     # update activations immediately only when no pass 2

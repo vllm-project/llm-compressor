@@ -7,6 +7,9 @@ from datasets import Dataset
 from tokenizers import Tokenizer, models
 from torch.utils.data import DataLoader
 from transformers import AutoModelForCausalLM, LlamaConfig, PreTrainedTokenizerFast
+from transformers import (
+    DataCollatorWithFlattening as HFDataCollatorWithFlattening,
+)
 
 from llmcompressor import oneshot
 from llmcompressor.args.dataset_arguments import DatasetArguments
@@ -70,6 +73,21 @@ def test_flattening_is_refused_with_autoround(monkeypatch):
     module, _ = _traced("flex_attention")
     with pytest.raises(ValueError, match="AutoRoundModifier"):
         SequentialPipeline()(module, _packed_dataloader(), DatasetArguments())
+
+
+@pytest.mark.unit
+def test_sequential_pipeline_forbids_transformers_flattening_collator(monkeypatch):
+    recipe = SimpleNamespace(modifiers=[])
+    session = SimpleNamespace(lifecycle=SimpleNamespace(recipe=recipe))
+    monkeypatch.setattr(pipeline, "active_session", lambda: session)
+
+    dataset = Dataset.from_dict({"input_ids": [[1, 2], [3]]})
+    loader = DataLoader(
+        dataset, batch_size=1, collate_fn=HFDataCollatorWithFlattening()
+    )
+    module, _ = _traced("flex_attention")
+    with pytest.raises(ValueError, match='data_collator="flatten"'):
+        SequentialPipeline()(module, loader, DatasetArguments())
 
 
 def _calibrate(tmp_path, **oneshot_kwargs):
@@ -139,3 +157,56 @@ def test_flattening_calibrates_like_batch_size_1(tmp_path):
     assert single.keys() == packed.keys() and len(single) > 0
     for name in single:
         assert torch.allclose(packed[name], single[name], rtol=1e-4), name
+
+
+@pytest.mark.unit
+def test_auto_flattening_calibrates_like_batch_size_1(tmp_path, monkeypatch):
+    # tracing sees a 1-sample unpacked batch before resize_batches packs multiple
+    # samples per row; sequence isolation and per-sample averaging still hold
+    single = _calibrate(tmp_path / "single", batch_size=1)
+    monkeypatch.setattr(helpers, "plan_batch_tokens", lambda *args, **kwargs: 25)
+    monkeypatch.setattr(helpers, "supports_packed_attention", lambda impl: True)
+    auto_packed = _calibrate(
+        tmp_path / "auto", batch_size="auto", data_collator="flatten"
+    )
+
+    assert single.keys() == auto_packed.keys() and len(single) > 0
+    for name in single:
+        assert torch.allclose(auto_packed[name], single[name], rtol=1e-4), name
+
+
+@pytest.mark.unit
+def test_auto_batching_preserves_custom_single_sample_collator():
+    def single_sample(samples):
+        assert len(samples) == 1
+        return samples[0]
+
+    loader = DataLoader([{"input_ids": [1, 2]}] * 2, collate_fn=single_sample)
+    model, graph = _traced("sdpa")
+    args = DatasetArguments(batch_size="auto", data_collator=single_sample)
+    assert resize_batches(model, graph, {model}, loader, [], args) is loader
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("implementation", ["sdpa", "eager"])
+def test_packed_sequences_have_independent_logits(implementation):
+    torch.manual_seed(0)
+    config = LlamaConfig(
+        vocab_size=24,
+        hidden_size=16,
+        intermediate_size=32,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        num_hidden_layers=2,
+    )
+    model = AutoModelForCausalLM.from_config(
+        config, attn_implementation=implementation
+    ).eval()
+    collate = DataCollatorWithFlattening()
+    samples = [{"input_ids": [1, 2, 3]}, {"input_ids": [4, 5]}]
+    with torch.no_grad():
+        packed = model(**collate(samples), use_cache=False).logits
+        separate = torch.cat(
+            [model(**collate([s]), use_cache=False).logits for s in samples], dim=1
+        )
+    torch.testing.assert_close(packed, separate)

@@ -1,10 +1,12 @@
 from types import SimpleNamespace
 
 import pytest
+import torch
 from compressed_tensors.modeling import attention as ct_attention
 from datasets import Dataset
 from loguru import logger
 from torch.utils.data import DataLoader, SequentialSampler
+from transformers import DataCollatorWithFlattening as HFDataCollatorWithFlattening
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.datasets.utils import (
@@ -28,9 +30,9 @@ def test_flattening_packs_samples_into_one_row():
 
 
 @pytest.mark.unit
-def test_flattening_keeps_loss_mask_and_drops_masked_tokens():
+def test_flattening_keeps_loss_mask_when_truncating():
     features = [
-        {"input_ids": [1, 2, 3], "attention_mask": [1, 1, 0], "loss_mask": [0, 1, 1]},
+        {"input_ids": [1, 2, 3], "attention_mask": [1, 1, 1], "loss_mask": [0, 1, 1]},
         {"input_ids": [4, 5, 6], "attention_mask": [1, 1, 1], "loss_mask": [1, 0, 1]},
     ]
     batch = DataCollatorWithFlattening(max_seq_length=2)(features)
@@ -145,27 +147,71 @@ def test_flattening_looks_through_hooked_attention(monkeypatch, original, warns)
 @pytest.mark.unit
 def test_flattening_refuses_partial_loss_masks():
     features = [{"input_ids": [1, 2], "loss_mask": [1, 1]}, {"input_ids": [3]}]
-    with pytest.raises(ValueError, match="loss_mask"):
+    with pytest.raises(KeyError, match="loss_mask"):
         DataCollatorWithFlattening()(features)
 
 
 @pytest.mark.unit
-def test_flattening_drops_single_segment_token_type_ids():
-    batch = DataCollatorWithFlattening()(
-        [{"input_ids": [1, 2], "token_type_ids": [0, 0]}, {"input_ids": [3]}]
-    )
-    assert batch["input_ids"].tolist() == [[1, 2, 3]]
+def test_flattening_refuses_masked_tokens():
+    with pytest.raises(ValueError, match="attention_mask"):
+        DataCollatorWithFlattening()([{"input_ids": [1, 2], "attention_mask": [0, 1]}])
 
-    with pytest.raises(ValueError, match="token_type_ids"):
-        DataCollatorWithFlattening()([{"input_ids": [1, 2], "token_type_ids": [0, 1]}])
+
+@pytest.mark.unit
+def test_flattening_refuses_nested_input_ids():
+    with pytest.raises(ValueError, match="flat sequence"):
+        DataCollatorWithFlattening()([{"input_ids": [[1, 2]]}])
+
+
+@pytest.mark.unit
+def test_forbids_transformers_flattening_collator():
+    args = DatasetArguments(data_collator=HFDataCollatorWithFlattening())
+    dataset = Dataset.from_dict({"input_ids": [[1, 2], [3]]})
+    with pytest.raises(ValueError, match='data_collator="flatten"'):
+        format_calibration_data(args, dataset, processor=None)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("data_collator", ["truncation", "padding", "flatten"])
+def test_auto_batch_size_builds_initial_dataloader(data_collator):
+    args = DatasetArguments(batch_size="auto", data_collator=data_collator)
+    dataset = Dataset.from_dict({"input_ids": [[1, 2], [3]]})
+    processor = SimpleNamespace(pad_token="<pad>", pad_token_id=0, eos_token="<eos>")
+    dataloader = format_calibration_data(args, dataset, processor=processor)
+    assert dataloader.batch_size == 1
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    "data_collator,warns", [("flatten", False), ("truncation", True)]
+    "samples",
+    [
+        Dataset.from_dict({"input_ids": [[[1, 2, 3]], [[4, 5, 6]]]}),
+        [{"input_ids": torch.tensor([[1, 2, 3]])}, {"input_ids": torch.tensor([[4]])}],
+        [{"input_ids": [[[1, 2], [3]]]}],
+    ],
+)
+def test_nested_processor_ids_keep_single_sample_batches(samples):
+    loader = DataLoader(samples, batch_size=1)
+    assert batch_by_tokens(loader, 100) is loader
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "data_collator,warns",
+    [
+        ("flatten", False),
+        (DataCollatorWithFlattening(), False),
+        ("truncation", True),
+    ],
 )
 def test_shuffle_warning_only_for_padding_or_truncation(data_collator, warns):
     args = DatasetArguments(batch_size=4, data_collator=data_collator)
     dataset = Dataset.from_dict({"input_ids": [[1, 2], [3]]})
     messages = _warnings(format_calibration_data, args, dataset, None)
     assert any("Shuffling" in message for message in messages) == warns
+
+
+@pytest.mark.unit
+def test_batch_by_tokens_falls_back_on_empty_dataloader():
+    loader = DataLoader([], batch_size=1)
+    assert batch_by_tokens(loader, 100) is loader

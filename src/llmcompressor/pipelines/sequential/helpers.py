@@ -25,7 +25,9 @@ from transformers import PreTrainedModel
 from transformers.configuration_utils import PretrainedConfig
 
 from llmcompressor.datasets.utils import (
-    PACKING_COLLATORS,
+    DataCollatorWithFlattening,
+    DataCollatorWithPadding,
+    DataCollatorWithTruncation,
     batch_by_tokens,
     get_attention_implementation,
     supports_packed_attention,
@@ -472,7 +474,17 @@ def resize_batches(
     """
     # a packed row costs attention memory quadratic in its length unless the
     # attention implementation skips the full mask, which the estimate assumes
-    packing = isinstance(getattr(dataloader, "collate_fn", None), PACKING_COLLATORS)
+    collator = getattr(dataloader, "collate_fn", None)
+    if type(collator) not in (
+        DataCollatorWithFlattening,
+        DataCollatorWithPadding,
+        DataCollatorWithTruncation,
+    ):
+        logger.warning(
+            "Custom collator: keeping the original dataloader for automatic batching."
+        )
+        return dataloader
+    packing = isinstance(collator, DataCollatorWithFlattening)
     implementation = get_attention_implementation(model)
     if packing and not supports_packed_attention(implementation):
         logger.warning(

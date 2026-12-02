@@ -175,7 +175,7 @@ def format_calibration_data(
         kwargs["persistent_workers"] = True
     return DataLoader(
         tokenized_dataset,
-        batch_size=get_initial_batch_size(args),
+        batch_size=1 if args.batch_size == "auto" else args.batch_size,
         sampler=_make_sampler(args, tokenized_dataset),
         collate_fn=_make_collate_fn(args, processor),
         pin_memory=pin_memory,
@@ -185,11 +185,17 @@ def format_calibration_data(
 
 
 def _make_collate_fn(args: DatasetArguments, processor: Processor) -> Callable:
+    if isinstance(args.data_collator, HFDataCollatorWithFlattening) and not isinstance(
+        args.data_collator, DataCollatorWithFlattening
+    ):
+        raise ValueError(
+            'Use data_collator="flatten" for calibration with packed samples'
+        )
     if isinstance(args.data_collator, Callable):
         return args.data_collator
 
     if args.data_collator == "truncation":
-        if get_initial_batch_size(args) > BS_WARNING_THRESHOLD:
+        if args.batch_size != "auto" and args.batch_size > BS_WARNING_THRESHOLD:
             logger.warning(
                 f"Calibrating with batch sizes greater than {BS_WARNING_THRESHOLD} and "
                 "`data_collator='truncation'` can lead to significant portions of the "
@@ -201,7 +207,7 @@ def _make_collate_fn(args: DatasetArguments, processor: Processor) -> Callable:
         return DataCollatorWithTruncation(args.max_seq_length)
 
     elif args.data_collator == "padding":
-        if get_initial_batch_size(args) > BS_WARNING_THRESHOLD:
+        if args.batch_size != "auto" and args.batch_size > BS_WARNING_THRESHOLD:
             logger.warning(
                 f"Calibrating with batch sizes greater than {BS_WARNING_THRESHOLD} and "
                 "`data_collator='padding'` can lead to excess token used for padding, "
@@ -264,7 +270,7 @@ def _get_partition_start_end(
 def _make_sampler(args: DatasetArguments, dataset: Dataset) -> Sampler:
     num_samples = args.num_calibration_samples
     shuffle = args.shuffle_calibration_samples
-    batch_size = get_initial_batch_size(args)
+    batch_size = 1 if args.batch_size == "auto" else args.batch_size
 
     # detect whether we're in a distributed setting
     # but all ranks have the same dataset.
@@ -288,7 +294,11 @@ def _make_sampler(args: DatasetArguments, dataset: Dataset) -> Sampler:
 
     if shuffle:
         # packing neither pads nor truncates, so the order of samples costs nothing
-        if batch_size > 1 and args.data_collator != "flatten":
+        if (
+            batch_size > 1
+            and args.data_collator != "flatten"
+            and not isinstance(args.data_collator, DataCollatorWithFlattening)
+        ):
             logger.warning(
                 "Shuffling the dataset can lead to unoptimal batching for sequence "
                 "lengths non-uniform sizes. When collating with truncation, this will "
@@ -330,77 +340,57 @@ class DataCollatorWithTruncation:
         return default_data_collator(features, return_tensors)
 
 
-class DataCollatorWithFlattening:
+class DataCollatorWithFlattening(HFDataCollatorWithFlattening):
+    """Pack unpadded text for calibration using Transformers' sequence boundaries.
+
+    :param max_seq_length: optional per-sample token limit
     """
-    Concatenate the samples of a batch into one row, without padding or truncating
-    them to a common length. `position_ids` restart at 0 for each sample, which
-    transformers uses to keep attention within each sample when there is no
-    `attention_mask` and no KV cache, as during calibration. Unlike
-    `transformers.DataCollatorWithFlattening`, `loss_mask` is kept, so that
-    `use_loss_mask` still masks tokens.
-
-    Tokens with an `attention_mask` of 0 are dropped, and `token_type_ids` which are
-    all 0 are dropped. Only text samples are supported: other features raise a
-    ValueError, as does a `loss_mask` that only some samples of a batch have.
-
-    Packing is only exact for models which build attention masks from
-    `position_ids`, and is only memory efficient with attention implementations
-    which don't build the full attention mask (flex or flash attention). See
-    `check_flattening_support`.
-
-    :param max_seq_length: truncate each sample to this many tokens, if set
-    """
-
-    SUPPORTED_KEYS = {"input_ids", "attention_mask", "labels", "loss_mask"}
 
     def __init__(self, max_seq_length: int | None = None):
+        super().__init__()
         self.max_seq_length = max_seq_length
 
-    def __call__(
-        self, features: list[dict[str, Any]], return_tensors: str = "pt"
-    ) -> dict[str, torch.Tensor]:
-        features = [_drop_zero_token_type_ids(feature) for feature in features]
-        unsupported = {key for f in features for key in f} - self.SUPPORTED_KEYS
-        if unsupported:
-            raise ValueError(
-                'data_collator="flatten" only supports text samples, but samples '
-                f"have {', '.join(sorted(unsupported))}"
-            )
+    def __call__(self, features, return_tensors=None):
+        if return_tensors is None:
+            return_tensors = self.return_tensors
+        if return_tensors != "pt":
+            raise ValueError("Calibration requires PyTorch tensors")
+        samples = []
+        loss_masks = []
+        keep_loss_mask = any("loss_mask" in sample for sample in features)
+        for sample in features:
+            unsupported = sample.keys() - {
+                "input_ids",
+                "labels",
+                "attention_mask",
+                "loss_mask",
+            }
+            if unsupported:
+                raise ValueError(
+                    f"Unsupported features for text packing: {sorted(unsupported)}"
+                )
+            ids = torch.as_tensor(sample["input_ids"])
+            if ids.ndim != 1 or not ids.numel():
+                raise ValueError(
+                    "Packing requires a nonempty, flat sequence of input_ids"
+                )
+            if "attention_mask" in sample:
+                mask = torch.as_tensor(sample["attention_mask"])
+                if mask.shape != ids.shape or not torch.all(mask == 1):
+                    raise ValueError("Packing requires an all-ones attention_mask")
+            samples.append({"input_ids": ids[: self.max_seq_length].tolist()})
+            if keep_loss_mask:
+                loss_mask = torch.as_tensor(sample["loss_mask"])
+                if loss_mask.shape != ids.shape:
+                    raise ValueError("loss_mask must match input_ids")
+                loss_masks.append(loss_mask[: self.max_seq_length])
 
-        has_loss_mask = ["loss_mask" in feature for feature in features]
-        if any(has_loss_mask) and not all(has_loss_mask):
-            raise ValueError(
-                "Only some calibration samples have a `loss_mask`, so tokens of the "
-                "others could not be masked"
-            )
-        keep_loss_mask = all(has_loss_mask)
-        input_ids, position_ids, loss_mask = [], [], []
-        for feature in features:
-            ids = list(feature["input_ids"])
-            mask = list(feature["loss_mask"]) if keep_loss_mask else None
-            if "attention_mask" in feature:
-                kept = [i for i, m in enumerate(feature["attention_mask"]) if m]
-                ids = [ids[i] for i in kept]
-                mask = [mask[i] for i in kept] if mask is not None else None
-            if self.max_seq_length is not None:
-                ids = ids[: self.max_seq_length]
-
-            input_ids.extend(ids)
-            position_ids.extend(range(len(ids)))
-            if mask is not None:
-                loss_mask.extend(mask[: len(ids)])
-
-        batch = {
-            "input_ids": torch.tensor([input_ids], dtype=torch.long),
-            "position_ids": torch.tensor([position_ids], dtype=torch.long),
-        }
+        batch = super().__call__(samples, return_tensors=return_tensors)
+        del batch["labels"]
         if keep_loss_mask:
-            batch["loss_mask"] = torch.tensor([loss_mask])
+            batch["loss_mask"] = torch.cat(loss_masks).unsqueeze(0)
         return batch
 
-
-# collators which pack a batch into one row, see `TokenBudgetBatchSampler`
-PACKING_COLLATORS = (DataCollatorWithFlattening, HFDataCollatorWithFlattening)
 
 # model types which build their attention masks from `position_ids`, so that packed
 # samples don't attend to each other. Each was checked by comparing two samples run
@@ -503,14 +493,6 @@ def supports_packed_attention(implementation: str) -> bool:
         attention mask of the row (flex or flash attention, including hub kernels)
     """
     return "flash" in implementation or "flex" in implementation
-
-
-def _drop_zero_token_type_ids(feature: dict[str, Any]) -> dict[str, Any]:
-    """Drop `token_type_ids` which only mark one segment, as text tokenizers emit"""
-    token_type_ids = feature.get("token_type_ids")
-    if token_type_ids is not None and not any(token_type_ids):
-        return {key: value for key, value in feature.items() if key != "token_type_ids"}
-    return feature
 
 
 class LengthAwareSampler(Sampler[int]):
@@ -679,16 +661,6 @@ class TokenBudgetBatchSampler(Sampler[list[int]]):
         return len(self.batches)
 
 
-def get_initial_batch_size(args: DatasetArguments) -> int:
-    """
-    :param args: dataset arguments
-    :return: batch size of the calibration dataloader as it is built. With
-        `batch_size="auto"`, batches are sized later by the sequential pipeline
-        (see `batch_by_tokens`), so the dataloader starts with batch size 1
-    """
-    return 1 if args.batch_size == "auto" else args.batch_size
-
-
 def batch_by_tokens(dataloader: DataLoader, max_tokens: int) -> DataLoader:
     """
     Rebuild a calibration dataloader so that its batches hold up to `max_tokens`
@@ -701,15 +673,15 @@ def batch_by_tokens(dataloader: DataLoader, max_tokens: int) -> DataLoader:
         `DataLoader` or the lengths of its samples cannot be read
     """
     indices = _draw_sample_indices(dataloader)
-    lengths = _get_sample_lengths(dataloader, indices) if indices is not None else None
-    if lengths is None:
+    lengths = _get_sample_lengths(dataloader, indices) if indices else None
+    if not lengths:
         logger.warning(
             'batch_size="auto" needs a DataLoader over a map-style dataset whose '
             "samples have `input_ids`. Calibrating with batch_size=1"
         )
         return dataloader
 
-    packed = isinstance(dataloader.collate_fn, PACKING_COLLATORS)
+    packed = isinstance(dataloader.collate_fn, DataCollatorWithFlattening)
     batch_sampler = TokenBudgetBatchSampler(indices, lengths, max_tokens, packed=packed)
     batch_sizes = [len(batch) for batch in batch_sampler.batches]
     logger.info(
@@ -779,10 +751,15 @@ def _get_sample_lengths(
         if isinstance(dataset, Dataset) and "input_ids" in dataset.column_names:
             unique = sorted(set(indices))
             column = dataset.select(unique)["input_ids"]
-            lengths = {index: len(ids) for index, ids in zip(unique, column)}
+            samples = zip(unique, column)
         else:
-            lengths = {index: len(dataset[index]["input_ids"]) for index in indices}
-    except (KeyError, TypeError, IndexError):
+            samples = ((index, dataset[index]["input_ids"]) for index in indices)
+        lengths = {}
+        for index, ids in samples:
+            if not len(ids) or torch.as_tensor(ids[0]).ndim != 0:
+                return None
+            lengths[index] = len(ids)
+    except (KeyError, TypeError, IndexError, ValueError):
         return None
 
     collate_fn = dataloader.collate_fn
