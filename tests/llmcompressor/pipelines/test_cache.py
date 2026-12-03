@@ -177,10 +177,12 @@ def test_pin_memory_without_accelerator(monkeypatch, sample_cache):
     accelerator pin_memory must leave the batch untouched instead of raising."""
     monkeypatch.setattr(torch.accelerator, "is_available", lambda: False)
 
-    def fail(self, *args, **kwargs):
-        raise RuntimeError("pin_memory must not be called without an accelerator")
+    def fail(*args, **kwargs):
+        raise RuntimeError(
+            "_pin_intermediate must not be called without an accelerator"
+        )
 
-    monkeypatch.setattr(torch.Tensor, "pin_memory", fail)
+    monkeypatch.setattr(IntermediatesCache, "_pin_intermediate", fail)
 
     expected = sample_cache.fetch(0)
     sample_cache.pin_memory(0)
