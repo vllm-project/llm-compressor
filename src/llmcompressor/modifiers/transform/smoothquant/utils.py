@@ -7,6 +7,8 @@ __all__ = [
     "get_layer_mappings_from_architecture",
     "MAPPINGS_REGISTRY",
     "DEFAULT_SMOOTHQUANT_MAPPINGS",
+    "GEMMA_SMOOTHQUANT_MAPPINGS",
+    "GEMMA3_VLM_SMOOTHQUANT_MAPPINGS",
     "COHERE_SMOOTHQUANT_MAPPINGS",
     "COHERE2_MOE_SMOOTHQUANT_MAPPINGS",
 ]
@@ -23,6 +25,33 @@ DEFAULT_SMOOTHQUANT_MAPPINGS: list[LayerMap] = [
         balance_layers=["re:.*gate_proj", "re:.*up_proj"],
         smooth_layers="re:.*post_attention_layernorm",
     ),
+]
+# Gemma2/Gemma3 layers have four norms. post_attention_layernorm normalizes the
+# attention output before the residual add, and pre_feedforward_layernorm is the
+# norm that feeds the MLP, so the MLP balance layers belong to the latter.
+GEMMA_SMOOTHQUANT_MAPPINGS: list[LayerMap] = [
+    LayerMap(
+        balance_layers=["re:.*q_proj$", "re:.*k_proj$", "re:.*v_proj$"],
+        smooth_layers="re:.*input_layernorm$",
+    ),
+    LayerMap(
+        balance_layers=["re:.*gate_proj$", "re:.*up_proj$"],
+        smooth_layers="re:.*pre_feedforward_layernorm$",
+    ),
+]
+# The SigLIP vision tower of Gemma3ForConditionalGeneration also has
+# q/k/v_proj modules, but no input_layernorm, so the attention balance layers
+# are scoped to the language model.
+GEMMA3_VLM_SMOOTHQUANT_MAPPINGS: list[LayerMap] = [
+    LayerMap(
+        balance_layers=[
+            "re:.*language_model.*q_proj$",
+            "re:.*language_model.*k_proj$",
+            "re:.*language_model.*v_proj$",
+        ],
+        smooth_layers="re:.*input_layernorm$",
+    ),
+    GEMMA_SMOOTHQUANT_MAPPINGS[1],
 ]
 MIXTRAL_SMOOTHQUANT_MAPPINGS: list[LayerMap] = [
     LayerMap(
@@ -149,9 +178,9 @@ MAPPINGS_REGISTRY: dict[str, list[LayerMap]] = {
     "DeepseekV2ForCausalLM": DEEPSEEK_V2_SMOOTHQUANT_MAPPINGS,
     "DeepseekV3ForCausalLM": DEEPSEEK_V2_SMOOTHQUANT_MAPPINGS,
     "Ernie4_5_MoeForCausalLM": MIXTRAL_SMOOTHQUANT_MAPPINGS,
-    "Gemma2ForCausalLM": DEFAULT_SMOOTHQUANT_MAPPINGS,
-    "Gemma3ForCausalLM": DEFAULT_SMOOTHQUANT_MAPPINGS,
-    "Gemma3ForConditionalGeneration": DEFAULT_SMOOTHQUANT_MAPPINGS,
+    "Gemma2ForCausalLM": GEMMA_SMOOTHQUANT_MAPPINGS,
+    "Gemma3ForCausalLM": GEMMA_SMOOTHQUANT_MAPPINGS,
+    "Gemma3ForConditionalGeneration": GEMMA3_VLM_SMOOTHQUANT_MAPPINGS,
     "Glm4MoeForCausalLM": DEFAULT_SMOOTHQUANT_MAPPINGS,
     "Glm4MoeLiteForCausalLM": DEEPSEEK_V2_SMOOTHQUANT_MAPPINGS,
     "GlmMoeDsaForCausalLM": DEEPSEEK_V2_SMOOTHQUANT_MAPPINGS,
