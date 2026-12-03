@@ -172,6 +172,27 @@ def test_fetch_inputs(sample_cache):
 
 
 @pytest.mark.unit
+def test_pin_memory_without_accelerator(monkeypatch, sample_cache):
+    """Pinned memory only exists for host to accelerator copies, so without an
+    accelerator pin_memory must leave the batch untouched instead of raising."""
+    monkeypatch.setattr(torch.accelerator, "is_available", lambda: False)
+
+    def fail(self, *args, **kwargs):
+        raise RuntimeError("pin_memory must not be called without an accelerator")
+
+    monkeypatch.setattr(torch.Tensor, "pin_memory", fail)
+
+    expected = sample_cache.fetch(0)
+    sample_cache.pin_memory(0)
+    fetched = sample_cache.fetch(0)
+
+    assert fetched.keys() == expected.keys()
+    for key, value in expected.items():
+        assert torch.equal(fetched[key], value)
+        assert not fetched[key].is_pinned()
+
+
+@pytest.mark.unit
 def test_update_intermediates(sample_cache):
     new_outputs = {
         "hidden_states": torch.randn(2, 4, 768),
