@@ -44,7 +44,7 @@ def get_default_weight_observer(
     """Return the base default weight observer for a scheme."""
     if is_fp8(scheme):
         return "memoryless_minmax"
-    if not has_calibration_data and is_mxfp4(scheme):
+    if not has_calibration_data and (is_nvfp4(scheme) or is_mxfp4(scheme)):
         return "memoryless_mse"
     return "imatrix_mse" if has_calibration_data else "memoryless_minmax"
 

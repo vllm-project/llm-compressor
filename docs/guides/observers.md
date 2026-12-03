@@ -57,7 +57,7 @@ All MinMax observers compute min/max values by tracking the minimum and maximum 
 Computes min/max from each observed tensor independently, with no memory of past observations. Each observation is handled in isolation.
 
 This is the default for FP8 weights and most weights without calibration data.
-MXFP4 weights without calibration data default to `memoryless_mse`.
+NVFP4 and MXFP4 weights without calibration data default to `memoryless_mse`.
 
 Best used when:
 - Only a single observation e.g. for weight quantization
@@ -108,8 +108,7 @@ There is no NVFP4-specific MSE observer. The former `nvfp4_expanded_mse` and
 `memoryless_mse` or `imatrix_mse` observer; quantization modifiers and
 `model_free_ptq` apply the NVFP4 search defaults to them. With calibration data,
 weights default to `imatrix_mse`; without calibration data, NVFP4 defaults to
-`memoryless_minmax`. Choose `memoryless_mse` explicitly to run the MSE search
-without calibration data.
+`memoryless_mse` with the same range and objective settings.
 
 The NVFP4 search uses `grid=200`, `grid_type="linear"`, `expand=1.8`,
 `maxshrink=1 - 0.8 / 1.8`, and `patience=0`. This searches candidate ranges from
@@ -139,8 +138,8 @@ Supports CHANNEL, GROUP, and TENSOR_GROUP strategies for weight-only `Linear` mo
 
 This observer (`imatrix_mse`) is the default weight observer when calibration
 data is available, except FP8 weights, which use `memoryless_minmax`. Without
-calibration data, MXFP4 weights use `memoryless_mse`; other weight formats use
-`memoryless_minmax`.
+calibration data, NVFP4 and MXFP4 weights use `memoryless_mse`; other weight
+formats use `memoryless_minmax`.
 
 `imatrix_mse` uses the NVFP4 and MX search ranges described above. For MXFP4,
 the default search uses `grid=200`, `maxshrink=1 - 1 / 64`, and an exponential

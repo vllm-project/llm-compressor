@@ -1,4 +1,10 @@
+from compressed_tensors.quantization import preset_name_to_scheme
+
 from llmcompressor.modifiers.quantization import QuantizationModifier
+from llmcompressor.modifiers.quantization.helpers import (
+    get_default_weight_observer,
+    get_weight_observer_defaults,
+)
 
 
 def test_observer_defaults_are_based_on_scheme_location():
@@ -81,3 +87,18 @@ def test_serialized_null_observer_gets_default():
     assert scheme.weights.observer == "memoryless_minmax"
     assert scheme.input_activations.observer == "minmax"
     assert scheme.output_activations.observer == "minmax"
+
+
+def test_nvfp4_without_calibration_defaults_to_mse_settings():
+    scheme = preset_name_to_scheme("NVFP4A16", targets=["Linear"])
+    scheme.weights.observer = get_default_weight_observer(
+        scheme, has_calibration_data=False
+    )
+    assert scheme.weights.observer == "memoryless_mse"
+    mse_defaults = get_weight_observer_defaults(scheme)
+
+    imatrix_scheme = preset_name_to_scheme("NVFP4A16", targets=["Linear"])
+    imatrix_scheme.weights.observer = "imatrix_mse"
+    imatrix_mse_defaults = get_weight_observer_defaults(imatrix_scheme)
+
+    assert mse_defaults == imatrix_mse_defaults

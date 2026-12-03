@@ -78,9 +78,9 @@ def model_free_ptq(
 
     Weight observer defaults match quantization modifiers when calibration data
     is unavailable: FP8 and most weight formats use ``memoryless_minmax``, while
-    MXFP4 uses ``memoryless_mse``. MSE observers receive the same format-specific
-    search kwargs as quantization modifiers. Explicit ``observer`` and
-    ``observer_kwargs`` values on the scheme are preserved.
+    NVFP4 and MXFP4 use ``memoryless_mse``. MSE observers receive the same
+    format-specific search kwargs as quantization modifiers. Explicit
+    ``observer`` and ``observer_kwargs`` values on the scheme are preserved.
     """
     model_files = get_checkpoint_files(model_stub)
     config = validate_config(config, scheme, ignore)
