@@ -51,7 +51,7 @@ def _disable_hub_kernels_on_load(
     @wraps(original_from_pretrained)
     def patched(cls, *args, **kwargs):
         kwargs.setdefault("use_kernels", False)
-        return original_from_pretrained(*args, **kwargs)
+        return original_from_pretrained.__func__(cls, *args, **kwargs)
 
     with patch_attr(model_cls, "from_pretrained", patched):
         yield
@@ -139,7 +139,7 @@ def skip_weights_download(model_class: type[PreTrainedModel] = AutoModelForCausa
         # load from tmp dir without hf hub kernels, which crash on meta devices and
         # bypass the hooks and autowrapping added by LLM Compressor
         kwargs.setdefault("use_kernels", False)
-        model = original_fn(tmp_dir, **kwargs)
+        model = original_fn.__func__(cls, tmp_dir, **kwargs)
 
         # replace model_path
         model.name_or_path = model_stub
