@@ -1,11 +1,9 @@
 import torch
 from transformers.models.gpt_oss.modeling_gpt_oss import GptOssExperts
 
-from llmcompressor.modeling.restructures.moe.helpers import FusedExpertsProtocol
-from llmcompressor.modeling.restructures.moe.linear_experts import (
-    ExpertMLPWithGate,
-    LinearExperts2D,
-)
+from llmcompressor.modeling.moe.helpers import FusedExpertsProtocol
+from llmcompressor.modeling.moe.linear_experts import ExpertMLPWithGate, LinearExperts2D
+from llmcompressor.modeling.moe.pack_helpers import combine_gate_up
 
 
 class GptOssExpertMLP(ExpertMLPWithGate):
@@ -46,6 +44,31 @@ class GptOssLinearExperts(LinearExperts2D):
     has_bias = True
     has_gate = True
     expert_cls_with_gate = GptOssExpertMLP
+
+    # Fused qparams and compressed experts take the GptOssExperts layout, as
+    # GptOssExpertMLP.copy_to_experts_module does for dense weights:
+    # [E, in, out] with gate and up interleaved on the last dim.
+
+    def _combine_gate_up(self, gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
+        return self._to_source_orientation(combine_gate_up(gate, up, interleave=True))
+
+    def _to_source_orientation(self, tensor: torch.Tensor) -> torch.Tensor:
+        # [E, out, in] -> [E, in, out]; per-expert scalars are left as they are
+        if tensor.ndim == 3:
+            return tensor.transpose(1, 2).contiguous()
+        return tensor
+
+    def _check_compressed_layout(self, keys: list[str], proj_name: str) -> None:
+        # Packed tensors hold several values per element along ``in`` (and packed
+        # zero points along ``out``), so they cannot be transposed or
+        # interleaved element-wise.
+        if "weight_packed" in keys:
+            raise NotImplementedError(
+                f"Cannot repack packed compressed {proj_name} of GPT-OSS, whose "
+                "fused experts are transposed with gate and up interleaved. Save "
+                "without `repack_moe`, or use an unpacked format such as "
+                "`int-quantized`."
+            )
 
     def _apply_gate(self, gate_up: torch.Tensor) -> torch.Tensor:
         """Clamped SwiGLU of GptOssExperts, over halves rather than even and odd"""

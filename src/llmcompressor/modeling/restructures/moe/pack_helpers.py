@@ -3,6 +3,7 @@
 from enum import Enum, auto
 
 import torch
+from compressed_tensors.quantization import QuantizationStatus
 from compressed_tensors.utils import get_direct_state_dict, replace_direct_state_dict
 
 from .helpers import FusedExpertsProtocol
@@ -32,6 +33,18 @@ def has_dense_weight(linear: torch.nn.Linear) -> bool:
     return "weight" in dict(get_direct_state_dict(linear))
 
 
+def is_compressed_linear(linear: torch.nn.Linear) -> bool:
+    """Whether ``linear`` holds compressed tensors rather than a dense ``weight``.
+
+    Packed formats (e.g. ``pack-quantized``, ``nvfp4-pack-quantized``) replace
+    ``weight`` with ``weight_packed``. Unpacked formats (``int-quantized``,
+    ``float-quantized``, ``naive-quantized``) keep the quantized values under
+    ``weight``, so they are recognized by their ``COMPRESSED`` status instead.
+    """
+    status = getattr(linear, "quantization_status", None)
+    return status == QuantizationStatus.COMPRESSED or not has_dense_weight(linear)
+
+
 def extra_param_names(linear: torch.nn.Linear) -> set[str]:
     return set(get_direct_state_dict(linear)) - {"weight", "bias"}
 
@@ -46,11 +59,16 @@ def set_fused_param(
     setattr(fused, name, torch.nn.Parameter(tensor, requires_grad=False))
 
 
-def combine_gate_up(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
+def combine_gate_up(
+    gate: torch.Tensor, up: torch.Tensor, interleave: bool = False
+) -> torch.Tensor:
     """Combine per-expert gate/up tensors along the out-feature axis.
 
     Scalars (e.g. global_scale) stack to ``[E, 2]`` so Transformers
     ``Interleave(dim=1)`` still applies to the packed companion.
+
+    :param interleave: alternate gate and up rows (``gate_0, up_0, gate_1, ...``)
+        instead of concatenating them, as GPT-OSS stores its experts
     """
     if gate.shape != up.shape:
         raise RuntimeError(
@@ -63,14 +81,15 @@ def combine_gate_up(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
         squeezed_gate = gate.reshape(gate.shape[0])
         squeezed_up = up.reshape(up.shape[0])
         return torch.stack([squeezed_gate, squeezed_up], dim=-1)
-    # Concatenate along the out-feature axis: stacked [E, O, ...] uses dim 1.
-    concat_dim = 1 if gate.ndim >= 3 else -1
-    return torch.cat([gate, up], dim=concat_dim)
+    # Combine along the out-feature axis: stacked [E, O, ...] uses dim 1.
+    if interleave:
+        return torch.stack([gate, up], dim=2).flatten(1, 2)
+    return torch.cat([gate, up], dim=1)
 
 
 def linear_direct_state(linear: torch.nn.Linear) -> dict[str, torch.Tensor]:
     state = dict(get_direct_state_dict(linear))
-    if "weight" in state:
+    if not is_compressed_linear(linear):
         raise RuntimeError(
             "Cannot pack compressed experts that still have a dense "
             "`weight`. Call ModelCompressor.compress_model(model) "

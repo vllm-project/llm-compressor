@@ -27,7 +27,7 @@ from .pack_helpers import (
     combine_gate_up,
     extra_param_names,
     fused_qparam_suffix,
-    has_dense_weight,
+    is_compressed_linear,
     linear_direct_state,
     require_identical_keys,
     set_fused_param,
@@ -407,17 +407,19 @@ class LinearExperts2D(torch.nn.ModuleList):
         ]
 
     def _expert_pack_mode(self) -> ExpertPackMode:
-        """Select dense vs compressed packing from tensors on the Linears.
+        """Select dense vs compressed packing from the state of the Linears.
 
-        Presence of a dense ``weight`` (including REAP-only or frozen
-        quantized experts) uses fused Parameters. Extra qparams on those
-        Linears are fused alongside. Packed tensors with no ``weight`` use
-        nested compressed modules. Quantization status is not consulted.
+        Dense experts (including REAP-only or frozen quantized experts) use
+        fused Parameters, with extra qparams fused alongside. Compressed
+        experts use nested compressed modules: either packed tensors with no
+        ``weight``, or ``COMPRESSED`` Linears of an unpacked format whose
+        ``weight`` already holds quantized values (see
+        :func:`is_compressed_linear`).
         """
         linears = self._expert_linears()
         if not linears:
             return ExpertPackMode.DENSE
-        dense = [has_dense_weight(linear) for linear in linears]
+        dense = [not is_compressed_linear(linear) for linear in linears]
         if all(dense):
             return ExpertPackMode.DENSE
         if not any(dense):
@@ -447,16 +449,37 @@ class LinearExperts2D(torch.nn.ModuleList):
                 gate = self._stack_proj_attr("gate_proj", qparam)
                 up = self._stack_proj_attr("up_proj", qparam)
                 if gate is not None and up is not None:
-                    packed = combine_gate_up(gate, up)
+                    packed = self._combine_gate_up(gate, up)
                     set_fused_param(fused, f"gate_up_proj_{suffix}", packed)
             else:
                 up = self._stack_proj_attr("up_proj", qparam)
                 if up is not None:
+                    up = self._to_source_orientation(up)
                     set_fused_param(fused, f"up_proj_{suffix}", up)
 
             down = self._stack_proj_attr("down_proj", qparam)
             if down is not None:
+                down = self._to_source_orientation(down)
                 set_fused_param(fused, f"down_proj_{suffix}", down)
+
+    # Layout hooks for fused qparams and compressed experts. The defaults keep
+    # the stacked Linear orientation ``[E, out, in]`` (``[E, out, in / group]``
+    # for group qparams) with gate and up concatenated, matching
+    # ``ExpertMLPWithGate.copy_to_experts_module`` for non-transposed experts.
+    # Classes whose fused layout differs override all three, e.g.
+    # ``GptOssLinearExperts``.
+
+    def _combine_gate_up(self, gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
+        """Fuse stacked ``[E, out, ...]`` gate/up tensors into ``gate_up_proj``."""
+        return combine_gate_up(gate, up)
+
+    def _to_source_orientation(self, tensor: torch.Tensor) -> torch.Tensor:
+        """Orient a stacked ``[E, out, ...]`` tensor like the fused experts."""
+        return tensor
+
+    def _check_compressed_layout(self, keys: list[str], proj_name: str) -> None:
+        """Raise if compressed tensors named ``keys`` cannot take the fused
+        layout of ``proj_name``."""
 
     def _stack_proj_attr(self, proj_name: str, qparam: str) -> torch.Tensor | None:
         # Index by num_experts: ModuleList also stores act_fn after the experts.
@@ -486,7 +509,11 @@ class LinearExperts2D(torch.nn.ModuleList):
             linear_direct_state(getattr(self[i], proj_name))
             for i in range(self.num_experts)
         ]
-        return stack_expert_states(states, proj_name)
+        packed = stack_expert_states(states, proj_name)
+        self._check_compressed_layout(list(packed), proj_name)
+        return {
+            key: self._to_source_orientation(tensor) for key, tensor in packed.items()
+        }
 
     def _pack_gated_compressed_state(self) -> dict[str, torch.Tensor]:
         gate_states = [
@@ -502,9 +529,10 @@ class LinearExperts2D(torch.nn.ModuleList):
                 "Cannot pack gated compressed experts: gate_proj and up_proj "
                 f"have different compressed keys {gate_keys} vs {up_keys}."
             )
+        self._check_compressed_layout(gate_keys, "gate_up_proj")
         packed: dict[str, torch.Tensor] = {}
         for key in gate_keys:
-            packed[key] = combine_gate_up(
+            packed[key] = self._combine_gate_up(
                 torch.stack([state[key] for state in gate_states]),
                 torch.stack([state[key] for state in up_states]),
             )
