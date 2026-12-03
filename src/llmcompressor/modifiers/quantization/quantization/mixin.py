@@ -88,11 +88,10 @@ class QuantizationMixin(HooksMixin):
         `update_qparams(modules, base_name="weight")`.
         See QuantizationModifier.on_event method for example
 
-    NOTE: When no observer is specified, FP8 weights default to
-        `memoryless_minmax`. Other weight observers default to `imatrix_mse` if
-        calibration data is available and `memoryless_minmax` otherwise, except
-        MXFP4 weights without calibration data use `memoryless_mse`. Activation
-        observers default to `minmax`.
+    NOTE: When no observer is specified, weight observers default to `imatrix_mse`
+        if calibration data is available and `memoryless_minmax` otherwise, except
+        MXFP4 weights without calibration data use `memoryless_mse` and FP8 always
+        uses `memoryless_minmax`. Activation observers default to `minmax`.
 
     :param config_groups: dictionary specifying quantization schemes to apply to target
         modules. Modules not matching a scheme target will NOT be quantized.
@@ -123,10 +122,10 @@ class QuantizationMixin(HooksMixin):
     :param weight_observer: optional observer name for weight quantization.
         Overrides the default observer specified in the scheme. Valid values
         include "minmax", "mse", "static_minmax", "memoryless_minmax",
-        "memoryless_mse", and "imatrix_mse". Defaults to "memoryless_minmax"
-        for FP8 weights, "imatrix_mse" for other weights when calibration data is
-        available, and "memoryless_minmax" otherwise, except MXFP4 weights use
-        "memoryless_mse" without calibration data.
+        "memoryless_mse", and "imatrix_mse". Defaults to ``imatrix_mse`` when
+        calibration data is available and ``memoryless_minmax`` otherwise, except
+        MXFP4 weights without calibration data use ``memoryless_mse`` and FP8 always
+        uses ``memoryless_minmax``.
     :param input_observer: optional observer name for input activation quantization.
         Overrides the default observer specified in the scheme. Valid values
         include "minmax", "mse", "static_minmax", "memoryless_minmax", "memoryless_mse".
@@ -468,11 +467,11 @@ class QuantizationMixin(HooksMixin):
         Apply observer overrides from weight_observer, input_observer, output_observer,
         or observer dict to the quantization scheme.
 
-        FP8 weight observers default to ``memoryless_minmax``. Other weight
-        observers default to ``imatrix_mse`` when calibration data is available
-        and ``memoryless_minmax`` otherwise, except MXFP4 weights without
-        calibration data use ``memoryless_mse``. Activation observers default
-        to ``minmax``.
+        Weight observers default to ``imatrix_mse`` when calibration data is
+        available and ``memoryless_minmax`` otherwise, except MXFP4 weights without
+        calibration data use ``memoryless_mse`` and FP8 always uses
+        ``memoryless_minmax``.
+        Activation observers default to ``minmax``.
 
         :param scheme: QuantizationScheme to modify
         :param has_calibration_data: whether calibration data will be available
