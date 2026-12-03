@@ -142,8 +142,10 @@ class ModelFreePtqConverter(Converter):
         # no-calibration observer selection for each scheme.
         for scheme in self.config.config_groups.values():
             args = scheme.weights
-            if args is not None and args.dynamic is not True and (
-                args.observer is None or "observer" not in args.model_fields_set
+            if (
+                args is not None
+                and args.dynamic is not True
+                and (args.observer is None or "observer" not in args.model_fields_set)
             ):
                 args.observer = get_default_weight_observer(
                     scheme, has_calibration_data=False
