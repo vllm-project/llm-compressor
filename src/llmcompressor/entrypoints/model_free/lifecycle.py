@@ -70,9 +70,7 @@ def initialize_weight_observer(module: torch.nn.Linear):
     if args.dynamic is not True and (
         args.observer is None or "observer" not in args.model_fields_set
     ):
-        args.observer = get_default_weight_observer(
-            scheme, has_calibration_data=False
-        )
+        args.observer = get_default_weight_observer(scheme, has_calibration_data=False)
 
     observer_kwargs = get_weight_observer_defaults(scheme)
     observer_kwargs.update(args.observer_kwargs or {})
