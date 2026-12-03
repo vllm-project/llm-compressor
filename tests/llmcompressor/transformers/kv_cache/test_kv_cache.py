@@ -169,7 +169,7 @@ def test_kv_cache_gptq_config_format(kv_cache_fixture, tmp_path):
     assert kv_cache_scheme["dynamic"] == used_args["dynamic"]
     assert kv_cache_scheme["symmetric"] == used_args["symmetric"]
 
-    # hub kernels are unsupported on the meta device
+    # hub kernels are unsupported on the meta device.
     model = AutoModelForCausalLM.from_pretrained(
         output_dir, device_map="meta", use_kernels=False
     )
