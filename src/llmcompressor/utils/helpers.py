@@ -117,9 +117,10 @@ def eval_context(module: torch.nn.Module):
         module.train(restore_value)
 
 
-@contextlib.contextmanager
 def disable_hf_kernels(module: torch.nn.Module):
     """
+    Disable hf kernels on a model, in preparation for compression.
+
     In transformers>=4.50.0, some module forward methods may be
     replaced by calls to hf hub kernels. This has the potential
     to bypass hooks added by LLM Compressor
@@ -131,6 +132,12 @@ def disable_hf_kernels(module: torch.nn.Module):
     routine to un-apply the swizzling which kernels applied at load time,
     so a model which was loaded with kernels should be re-loaded under
     `load_context`, which prevents kernels from being applied at all
+
+    Must be called before the model is wrapped by a pipeline: the offload
+    wrappers capture the forwards they find in place, and swapping
+    kernelized forwards after they are wrapped breaks them
+
+    :param module: model to disable kernels on
     """
     if isinstance(module, PreTrainedModel):
         if getattr(module, "use_kernels", False):
@@ -142,11 +149,7 @@ def disable_hf_kernels(module: torch.nn.Module):
                 "kernels in the first place"
             )
             module.set_use_kernels(False)
-        with patch_attr(module.config, "disable_custom_kernels", True):
-            yield
-
-    else:
-        yield
+        module.config.disable_custom_kernels = True
 
 
 @contextlib.contextmanager
@@ -157,7 +160,6 @@ def calibration_forward_context(model: torch.nn.Module, eager_attention: bool = 
     - Remove gradient calculations
     - Disable the KV cache
     - Disable train mode and enable eval mode
-    - Disable hf kernels which could bypass hooks
     - Disable lm head (input and weights can still be calibrated, output will be meta)
     - Optionally force eager attention
     """
@@ -165,7 +167,6 @@ def calibration_forward_context(model: torch.nn.Module, eager_attention: bool = 
         stack.enter_context(torch.no_grad())
         stack.enter_context(disable_cache(model))
         stack.enter_context(eval_context(model))
-        stack.enter_context(disable_hf_kernels(model))
         stack.enter_context(disable_lm_head(model))
         if eager_attention:
             stack.enter_context(use_eager_attention(model))
