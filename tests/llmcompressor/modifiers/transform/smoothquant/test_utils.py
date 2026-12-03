@@ -510,6 +510,6 @@ def test_gemma_smooth_layer_output_feeds_balance_layers(model_type):
 
     for mapping in resolved:
         for balance_layer in mapping.balance_layers:
-            assert torch.equal(outputs[mapping.smooth_layer], inputs[balance_layer]), (
-                f"{mapping.smooth_name} does not feed a balance layer of its mapping"
-            )
+            assert torch.equal(
+                outputs[mapping.smooth_layer], inputs[balance_layer]
+            ), f"{mapping.smooth_name} does not feed a balance layer of its mapping"
