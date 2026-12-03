@@ -30,11 +30,7 @@ class DataFreePipeline(CalibrationPipeline):
         :param dataset_args: dataset arguments relevant to pipelines
         """
         # some ops are still performed on the model by modifiers
-        # we want those ops to occur on the GPU. Any hf kernels are expected to
-        # have been disabled already (see oneshot, which calls
-        # `disable_hf_kernels` before running any pipeline): the offload
-        # wrappers capture the forwards they find in place, and swapping
-        # kernelized forwards after they are wrapped breaks them
+        # we want those ops to occur on the GPU
         onload_device = get_main_device()
         set_onload_device(model, onload_device)
 
