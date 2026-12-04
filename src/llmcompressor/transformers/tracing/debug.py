@@ -69,6 +69,7 @@ def trace(
             model_id,
             device_map=device_map,
             trust_remote_code=trust_remote_code,
+            use_kernels=False,
         )
     if modality == "text":
         processor = AutoTokenizer.from_pretrained(
