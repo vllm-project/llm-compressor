@@ -117,19 +117,39 @@ def eval_context(module: torch.nn.Module):
         module.train(restore_value)
 
 
-@contextlib.contextmanager
 def disable_hf_kernels(module: torch.nn.Module):
     """
+    Disable hf kernels on a model, in preparation for compression.
+
     In transformers>=4.50.0, some module forward methods may be
     replaced by calls to hf hub kernels. This has the potential
     to bypass hooks added by LLM Compressor
+
+    In transformers>=5.25.0, hub kernels are enabled by default at load time.
+    Any kernels applied to the model are reset here so that tracing and
+    calibration forwards use the torch implementations, which hooks and
+    autowrapping rely on. This reset is best-effort: transformers has no
+    routine to un-apply the swizzling which kernels applied at load time,
+    so a model which was loaded with kernels should be re-loaded under
+    `load_context`, which prevents kernels from being applied at all
+
+    Must be called before the model is wrapped by a pipeline: the offload
+    wrappers capture the forwards they find in place, and swapping
+    kernelized forwards after they are wrapped breaks them
+
+    :param module: model to disable kernels on
     """
     if isinstance(module, PreTrainedModel):
-        with patch_attr(module.config, "disable_custom_kernels", True):
-            yield
-
-    else:
-        yield
+        if getattr(module, "use_kernels", False):
+            logger.warning(
+                f"{type(module).__name__} was loaded with hf hub kernels enabled, "
+                "which are incompatible with quantization. Any kernels are being "
+                "reset, but this cannot undo swizzling which was applied at load "
+                "time. Load the model under `load_context` to load it without "
+                "kernels in the first place"
+            )
+            module.set_use_kernels(False)
+        module.config.disable_custom_kernels = True
 
 
 @contextlib.contextmanager
@@ -140,7 +160,6 @@ def calibration_forward_context(model: torch.nn.Module, eager_attention: bool = 
     - Remove gradient calculations
     - Disable the KV cache
     - Disable train mode and enable eval mode
-    - Disable hf kernels which could bypass hooks
     - Disable lm head (input and weights can still be calibrated, output will be meta)
     - Optionally force eager attention
     """
@@ -148,7 +167,6 @@ def calibration_forward_context(model: torch.nn.Module, eager_attention: bool = 
         stack.enter_context(torch.no_grad())
         stack.enter_context(disable_cache(model))
         stack.enter_context(eval_context(model))
-        stack.enter_context(disable_hf_kernels(model))
         stack.enter_context(disable_lm_head(model))
         if eager_attention:
             stack.enter_context(use_eager_attention(model))

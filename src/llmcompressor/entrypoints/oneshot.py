@@ -51,7 +51,11 @@ from llmcompressor.transformers.compression.mtp import (
     validate_mtp_copy_source,
 )
 from llmcompressor.utils.dev import get_main_device
-from llmcompressor.utils.helpers import use_eager_attention
+from llmcompressor.utils.helpers import (
+  use_eager_attention,
+  disable_hf_kernels,
+  use_eager_attention,
+)
 
 __all__ = ["Oneshot", "oneshot"]
 
@@ -291,7 +295,14 @@ class Oneshot:
 
         session = active_session()
         session.reset()
-
+        
+        # disable any hf hub kernels applied at load time (the
+        # transformers>=5.25.0 default) before the model is touched by
+        # modifiers or wrapped by a pipeline: the offload wrappers capture
+        # the forwards they find in place, and swapping kernelized forwards
+        # after they are wrapped breaks them
+        disable_hf_kernels(self.model)
+        
         if (
             not self.dataset_args.lazy_linearization
             and len(get_non_linearized_moes(self.model)) > 0
