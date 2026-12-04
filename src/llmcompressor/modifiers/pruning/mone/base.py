@@ -184,11 +184,11 @@ class MoNePruningModifier(ExpertPruningModifierBase):
 
         The current batch's loss mask (if any) selects which tokens
         contribute to the statistics. Under the calibrate-all-experts flag
-        every expert ran on every token. The mask filters the output rows
-        and the routed flags together. This keeps them aligned. Otherwise
-        each expert ran on its routed tokens only. Their rows follow the
-        block's (slot, token) scan order. The hook maps each row back to
-        its token and drops the masked rows.
+        every expert ran on every token. The hook combines the routed flags
+        with the mask. It then slices the output rows once. Otherwise each
+        expert ran on its routed tokens only. Their rows follow the block's
+        (slot, token) scan order. The hook maps each row back to its token
+        and drops the masked rows.
 
         :param moe_name: Name of the MoE layer the block belongs to
         :param moe: The MoE layer the hooked experts block belongs to
@@ -245,8 +245,7 @@ class MoNePruningModifier(ExpertPruningModifierBase):
                 # masked-in tokens
                 routed = (topk_indices == expert_idx).any(dim=-1)
                 if token_mask is not None:
-                    output = output[token_mask]
-                    routed = routed[token_mask]
+                    routed = routed & token_mask
                 output = output[routed]
             elif token_mask is not None:
                 # the expert ran on its routed tokens only, laid out in the
