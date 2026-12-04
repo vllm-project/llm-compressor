@@ -11,11 +11,13 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from llmcompressor import oneshot
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.transform import QuIPModifier
+from llmcompressor.utils import load_context
 
 # Select model and load it.
 model_id = "meta-llama/Llama-3.1-8B"
-model = AutoModelForCausalLM.from_pretrained(model_id, dtype="auto")
-tokenizer = AutoTokenizer.from_pretrained(model_id)
+with load_context():
+    model = AutoModelForCausalLM.from_pretrained(model_id, dtype="auto")
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
 
 # Select calibration dataset.
 # WikiText-2 is the standard calibration corpus in quantization research
