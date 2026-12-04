@@ -19,6 +19,7 @@ from torch.nn import Module
 from llmcompressor.observers import Observer
 
 __all__ = [
+    "materialize_qparams",
     "initialize_observer",
     "observe",
     "update_qparams",
@@ -31,6 +32,31 @@ __all__ = [
     "calibrate_key_hook",
     "calibrate_value_hook",
 ]
+
+
+@torch.no_grad()
+def materialize_qparams(module: Module, device: torch.device) -> None:
+    """Fill remaining meta qparams after checkpoint state has been transferred.
+
+    Only direct parameters are considered; future subgraphs must stay on meta.
+    Preserve initialized tensor identities, aliases, and custom attributes.
+    """
+    for name, current_tensor in module.named_parameters(recurse=False):
+        base_name, _, suffix = name.partition("_")
+        if (
+            base_name not in ("input", "weight", "output", "q", "k", "v")
+            or suffix not in ("scale", "global_scale", "zero_point")
+            or not current_tensor.is_meta
+        ):
+            continue
+        value = torch.nn.Parameter(
+            torch.full_like(
+                current_tensor, 1 if name.endswith("_scale") else 0, device=device
+            ),
+            requires_grad=current_tensor.requires_grad,
+        )
+        value.__dict__ = current_tensor.__dict__.copy()
+        torch.utils.swap_tensors(current_tensor, value)
 
 
 def initialize_observer(
@@ -236,6 +262,12 @@ def freeze_module_quantization(module: Module):
         # no quantization scheme nothing to do
         return
 
+    if module.quantization_status in (
+        QuantizationStatus.FROZEN,
+        QuantizationStatus.COMPRESSED,
+    ):
+        return
+
     # remove observers
     for name in ("input", "weight", "output", "q", "k", "v"):
         obs_name = f"{name}_observer"
@@ -243,11 +275,7 @@ def freeze_module_quantization(module: Module):
             getattr(module, obs_name).detach(module)
             delattr(module, obs_name)
 
-    if module.quantization_status not in (
-        QuantizationStatus.FROZEN,
-        QuantizationStatus.COMPRESSED,
-    ):
-        module.quantization_status = QuantizationStatus.FROZEN
+    module.quantization_status = QuantizationStatus.FROZEN
 
 
 def reset_quantization_status(model: Module):

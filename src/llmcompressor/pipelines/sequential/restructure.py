@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 
 import torch
+from compressed_tensors.offload.module import remove_module_offload
 from torch.nn import Module, Parameter
 
 from llmcompressor.modeling.decompression import DecompressionRestructure
@@ -17,8 +18,8 @@ __all__ = ["RestructureHandler"]
 class RestructureHandler:
     """Retain real sources while the live model initializes and traces on meta.
 
-    ``mapping`` maps live targets to their source, ordered restructures, and
-    materialization status. Temporary restructures retain entries until restoration.
+    ``mapping`` maps live targets to their source and ordered restructures. Sources
+    are removed after transfer; temporary restructures own their restoration state.
     """
 
     def __init__(self, model: Module, *, layerwise_decompression: bool = False):
@@ -29,30 +30,26 @@ class RestructureHandler:
             self.restructures.append(DecompressionRestructure())
         self.restructures.append(OffsetNormRestructure())
 
-    def delay_loading(self, module: Module, memo: dict[int, torch.Tensor]) -> Module:
+    def delay_loading(self, module: Module) -> Module:
         """Move direct tensor ownership to a copied holder, leaving meta tensors."""
 
         def to_meta(tensor, parameter=False):
-            if id(tensor) not in memo:
-                empty = torch.empty_like(tensor, device="meta")
-                # for tracing
-                memo[id(tensor)] = (
-                    Parameter(empty, requires_grad=tensor.requires_grad)
-                    if parameter or isinstance(tensor, Parameter)
-                    else empty
-                )
-            return memo[id(tensor)]
+            empty = torch.empty_like(tensor, device="meta")
+            # for tracing
+            return (
+                Parameter(empty, requires_grad=tensor.requires_grad)
+                if parameter or isinstance(tensor, Parameter)
+                else empty
+            )
 
+        # 1. Make copy of the original module
         source = copy.copy(module)
-        # Source holders must not share mutable hook registries with live targets.
-        for name, value in vars(source).items():
-            if "hook" in name and isinstance(value, dict):
-                source.__dict__[name] = value.copy()
-        # Retain the source caches and remove dispatch from the live meta module.
-        if hasattr(module, "_original_forward_func"):
-            module.forward = module._original_forward_func.__get__(module)
-            del module._original_forward_func
+        # Remove the live module's offload wrapper along with its caches, so later
+        # offloading doesn't wrap the same dispatch twice. Sources keep their caches.
+        remove_module_offload(module, onload_tensors=False)
 
+        # 2. Create mapping for each target module. Include source module
+        # and some other metadata
         for name in ("_parameters", "_buffers"):
             state = getattr(source, name)
             state = getattr(state, "offloaded_values", state)
@@ -69,43 +66,21 @@ class RestructureHandler:
         self.mapping[module] = {
             "source": source,
             "restructures": [],
-            "materialized": False,
         }
         return module
 
     def convert_model_to_meta(self) -> None:
         """Delay registered parameters/buffers, leaving live module attributes alone."""
         nodes = list(self.model.modules())
-        memo: dict[int, torch.Tensor] = {}
         for module in nodes:
-            self.delay_loading(module, memo)
+            self.delay_loading(module)
 
     def apply_restructuring(self) -> None:
         """Restructure the meta model and associate replacements with real sources."""
         for restructure in self.restructures:
-            self.model = restructure.apply(self.model, self.mapping)
+            self.model = restructure.restructure_targets(self.model, self.mapping)
 
-    def restore_restructured_modules(
-        self, modules: dict[str, Module] | None = None
-    ) -> None:
-        targets = (
-            self.mapping
-            if modules is None
-            else {
-                target: self.mapping[target]
-                for target in modules.values()
-                if target in self.mapping
-            }
-        )
-        targets = {
-            target: entry for target, entry in targets.items() if entry["materialized"]
-        }
+    def restore_modules(self, modules: dict[str, Module]) -> None:
+        """Undo temporary restructures and update live module references."""
         for restructure in reversed(self.restructures):
-            selected = {
-                target: entry
-                for target, entry in targets.items()
-                if restructure in entry["restructures"]
-            }
-            self.model = restructure.restore(self.model, selected, modules)
-        for target in targets:
-            del self.mapping[target]
+            self.model = restructure.restore(self.model, modules)

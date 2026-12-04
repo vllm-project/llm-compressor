@@ -1,6 +1,5 @@
 import contextlib
 from functools import wraps
-from typing import Type
 
 import torch
 import tqdm
@@ -21,7 +20,7 @@ from transformers.monkey_patching import clear_patch_mapping, register_patch_map
 from llmcompressor.modeling.decompression import DecompressionRestructure
 from llmcompressor.modeling.module_restructure import (
     ModuleRestructure,
-    replace_module,
+    replace_module_references,
     transfer_module_state,
 )
 from llmcompressor.modeling.moe.helpers import FusedExpertsProtocol
@@ -57,7 +56,7 @@ def _patch_replace_with_fp8_linear_for_moe():
 
 
 @contextlib.contextmanager
-def load_quantizable_moe(model_cls: Type[PreTrainedModel] = AutoModelForCausalLM):
+def load_quantizable_moe(model_cls: type[PreTrainedModel] = AutoModelForCausalLM):
     """
     Context manager for loading MoE models with linearized experts for
     efficient calibration and quantization.
@@ -167,7 +166,7 @@ def linearize_moe(model: PreTrainedModel):
             )
         if str(offload_kwargs["offload_device"]) != "meta":
             subgraph_offload_modules(dict(target.named_modules()), {"": offload_kwargs})
-        model = replace_module(model, module, target)
+        model = replace_module_references(model, module, target)
     return model
 
 
@@ -178,7 +177,7 @@ class MoELinearizationRestructure(ModuleRestructure):
     tree on both the meta model and the onloaded real source.
     """
 
-    def apply(
+    def restructure_targets(
         self,
         model: torch.nn.Module,
         mapping: dict[torch.nn.Module, dict],
@@ -192,19 +191,19 @@ class MoELinearizationRestructure(ModuleRestructure):
             for old in module.modules():
                 mapping.pop(old, None)
             mapping[target] = entry
-            model = replace_module(model, module, target)
+            model = replace_module_references(model, module, target)
         return model
 
-    def restructure_sources(self, targets, device, offload_kwargs):
+    def restructure_and_transfer_sources(self, targets, device, offload_kwargs):
         for target, entry in targets.items():
             source = entry["source"]
             converted = self._linearize(source, self.config)
             for name, module in converted.named_modules():
-                transfer_module_state(target.get_submodule(name), module, device)
-            entry["materialized"] = True
+                transfer_module_state(target.get_submodule(name), module)
             for child in source.modules():
                 child._parameters.clear()
                 child._buffers.clear()
+            del entry["source"]
 
     @staticmethod
     def _linearize(source, config):

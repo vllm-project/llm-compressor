@@ -1,12 +1,13 @@
 from typing import TYPE_CHECKING, Optional
 
 import torch
+from compressed_tensors.offload.cache import OffloadCache
 from torch.utils.data.dataloader import DataLoader
 
 from llmcompressor.core.session_functions import LifecycleCallbacks
 from llmcompressor.pipelines.registry import CalibrationPipeline
 from llmcompressor.pipelines.sequential.offload import (
-    materialize_modules,
+    onload_and_restructure_modules,
     subgraph_offload_modules,
 )
 from llmcompressor.utils.dev import get_main_device
@@ -42,7 +43,7 @@ class DataFreePipeline(CalibrationPipeline):
         # Materialize through the regular onload path. Callbacks can then stream
         # real weights from their offload caches instead of holding them all on GPU.
         modules = dict(model.named_modules())
-        offload_kwargs = materialize_modules(
+        offload_kwargs = onload_and_restructure_modules(
             modules, restructure_handler, onload_device
         )
         subgraph_offload_modules(modules, offload_kwargs)
@@ -51,11 +52,14 @@ class DataFreePipeline(CalibrationPipeline):
         LifecycleCallbacks.sequential_epoch_end(dict(model.named_modules()))
         LifecycleCallbacks.calibration_end()
 
-        # Restoration can onload retained sources; offload the restored modules again.
-        modules = {
-            name: module
-            for name, module in model.named_modules()
-            if module in restructure_handler.mapping
-        }
-        restructure_handler.restore_restructured_modules(modules)
-        subgraph_offload_modules(modules, offload_kwargs)
+        # Restore temporary conversions, then offload the restored modules again.
+        modules = dict(model.named_modules())
+        restructure_handler.restore_modules(modules)
+        subgraph_offload_modules(
+            {
+                name: module
+                for name, module in modules.items()
+                if not isinstance(module._parameters, OffloadCache)
+            },
+            offload_kwargs,
+        )

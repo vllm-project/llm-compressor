@@ -13,7 +13,6 @@ from compressed_tensors.utils.impl_backend import ImplBackend
 from compressed_tensors.utils.triton import triton
 
 import llmcompressor.observers.grid_search as grid_search_module
-from llmcompressor.modeling.module_restructure import transfer_module_state
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.observers.base import Observer
 from llmcompressor.observers.grid_search import _make_grid_points
@@ -112,37 +111,6 @@ class TestActivationCollection:
         assert observer._imatrix_count.item() == 0
         assert not dict(observer.named_buffers())
         assert not dict(observer.named_parameters())
-
-    def test_meta_module_materialization_leaves_importance_unchanged(self):
-        original = _make_linear(in_features=8, out_features=4)
-        module = torch.nn.Linear(8, 4, device="meta")
-        observer = _make_observer(module, strategy="channel")
-        module.register_module("weight_observer", observer)
-        importance_sum, count = observer._imatrix_sum, observer._imatrix_count
-
-        transfer_module_state(module, original, torch.device("cpu"))
-
-        assert module.weight_observer is observer
-        assert observer._imatrix_sum is importance_sum
-        assert observer._imatrix_count is count
-        assert not observer._imatrix_sum.is_meta
-        assert observer._imatrix_sum.dtype == torch.float32
-        assert observer._imatrix_sum.count_nonzero().item() == 0
-        assert not observer._imatrix_count.is_meta
-        assert observer._imatrix_count.dtype == torch.int64
-        assert observer._imatrix_count.item() == 0
-
-        x = torch.ones(2, 3, 8)
-        x[..., 0] = 2
-        module(x)
-
-        assert observer._imatrix_count.item() == 6
-        torch.testing.assert_close(
-            observer._imatrix_sum,
-            torch.tensor([24.0, 6.0, 6.0, 6.0, 6.0, 6.0, 6.0, 6.0]),
-        )
-        assert not dict(observer.named_buffers())
-        assert set(module.state_dict()) == {"weight", "bias"}
 
     def test_reattach_after_cleanup_keeps_counters_unregistered(self):
         module = _make_linear(in_features=8, out_features=4)

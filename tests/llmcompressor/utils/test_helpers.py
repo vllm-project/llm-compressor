@@ -8,7 +8,7 @@ from transformers import (
 )
 
 from llmcompressor.pipelines.sequential.offload import (
-    materialize_modules,
+    onload_and_restructure_modules,
     subgraph_offload_modules,
     subgraph_stage_modules,
 )
@@ -157,7 +157,9 @@ def test_disable_lm_head_survives_subgraph_onload(stage):
     with disable_lm_head(model):
         if stage:
             subgraph_stage_modules(modules, handler)
-        offload_kwargs = materialize_modules(modules, handler, torch.device("cpu"))
+        offload_kwargs = onload_and_restructure_modules(
+            modules, handler, torch.device("cpu")
+        )
         assert model.lm_head(hidden_states).device == torch.device("meta")
 
         subgraph_offload_modules(modules, offload_kwargs)

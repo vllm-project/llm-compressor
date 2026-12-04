@@ -9,6 +9,7 @@ with various pipeline configurations for efficient model optimization.
 
 from __future__ import annotations
 
+import copy
 import os
 from contextlib import ExitStack, suppress
 from datetime import datetime
@@ -36,11 +37,7 @@ from transformers import (
 from llmcompressor.args import parse_args
 from llmcompressor.core.session_functions import active_session
 from llmcompressor.datasets import get_calibration_dataloader
-from llmcompressor.entrypoints.utils import (
-    has_sequential_targets_across_moes,
-    post_process,
-    pre_process,
-)
+from llmcompressor.entrypoints.utils import post_process, pre_process
 from llmcompressor.modeling.moe.context import moe_calibration_context
 from llmcompressor.modeling.moe.linearize import get_non_linearized_moes, linearize_moe
 from llmcompressor.modifiers.quantization.quantization.mixin import QuantizationMixin
@@ -351,17 +348,6 @@ class Oneshot:
         restructure_handler.convert_model_to_meta()
         restructure_handler.apply_restructuring()
 
-        if has_sequential_targets_across_moes(
-            self.model,
-            self.dataset_args.sequential_targets,
-            restructure_handler.mapping,
-        ):
-            raise ValueError(
-                "Sequential targets split a lazily linearized experts block. "
-                "Set lazy_linearization=False to linearize upfront, or select "
-                "the entire experts block or an enclosing layer."
-            )
-
         # (Helen INFERENG-661): validate recipe modifiers before initialization
         # Apply calibration contexts for the entire calibration process
         with ExitStack() as stack:
@@ -370,6 +356,14 @@ class Oneshot:
             if self.use_eager_attention:
                 stack.enter_context(use_eager_attention(self.model))
 
+            # Modifiers may adjust dataset arguments in place during calibration
+            # (e.g. AutoRoundModifier forces propagate_error=False). State holds a
+            # copy, and the pipelines below are run with that same copy, so such
+            # adjustments take effect without mutating the user's arguments
+            session.state.dataset_args = copy.copy(self.dataset_args)
+            session.state.layerwise_decompression = (
+                self.dataset_args.layerwise_decompression
+            )
             session.state.layerwise_compression = (
                 self.dataset_args.layerwise_compression
             )
@@ -405,7 +399,7 @@ class Oneshot:
             pipeline(
                 self.model,
                 calibration_dataloader,
-                self.dataset_args,
+                session.state.dataset_args,
                 restructure_handler=restructure_handler,
             )
 

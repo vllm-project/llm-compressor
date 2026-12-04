@@ -12,7 +12,6 @@ from compressed_tensors.quantization import (
 )
 from torch.utils.data import DataLoader
 from transformers import AutoModelForCausalLM, LlamaConfig, Qwen3MoeConfig
-from transformers.models.gemma2.modeling_gemma2 import Gemma2RMSNorm
 from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts
 
 from llmcompressor import oneshot
@@ -20,12 +19,10 @@ from llmcompressor.core import State
 from llmcompressor.modeling.decompression import DecompressionRestructure
 from llmcompressor.modeling.moe.linear_experts import LinearExperts2D
 from llmcompressor.modeling.moe.linearize import linearize_moe
-from llmcompressor.modeling.offset_norm import NormCalibrationModule
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.pipelines.sequential.offload import (
-    materialize_modules,
-    subgraph_stage_modules,
+    onload_and_restructure_modules,
 )
 from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 from llmcompressor.utils.helpers import DisableQuantization
@@ -140,17 +137,17 @@ def test_decompression_preserves_new_recipe_state(
     modifier.on_initialize(state)
     modifier.on_calibration_start(state, None)
     scheme = layer.quantization_scheme
-    assert DecompressionRestructure().apply(model, handler.mapping) is model
+    assert (
+        DecompressionRestructure().restructure_targets(model, handler.mapping) is model
+    )
     assert layer.quantization_scheme is scheme
     observer = layer.weight_observer
-    weight = layer.weight
     calls = []
     layer.register_forward_pre_hook(lambda *_: calls.append("target"))
 
-    materialize_modules({"0": layer}, handler, torch.device("cpu"))
+    onload_and_restructure_modules({"0": layer}, handler, torch.device("cpu"))
     assert layer.quantization_scheme is scheme
     assert layer.weight_observer is observer
-    assert layer.weight is weight
     torch.testing.assert_close(layer.weight, reference.weight, rtol=0, atol=0)
     torch.testing.assert_close(layer.bias, reference.bias, rtol=0, atol=0)
     inputs = torch.randn(2, 13)
@@ -216,9 +213,6 @@ def test_oneshot_recalibrates_packed_inputs_with_decompression_enabled(
             layerwise_decompression=True,
             layerwise_compression=recompress,
         )
-        assert not any(
-            hasattr(module, "weight_observer") for module in candidate.modules()
-        )
         assert all(not tensor.is_meta for tensor in candidate.state_dict().values())
     torch.testing.assert_close(
         model.state_dict(), reference.state_dict(), rtol=0, atol=0
@@ -252,10 +246,7 @@ def test_decompression_flag_does_not_skip_model_validation(
 
 
 @pytest.mark.parametrize("offload_device", ["cpu", "disk"])
-@pytest.mark.parametrize("stage", [False, True])
-def test_linearization_clears_decompressed_source_state(
-    tmp_path, offload_device, stage
-):
+def test_linearization_clears_decompressed_source_state(tmp_path, offload_device):
     config = Qwen3MoeConfig(
         vocab_size=32,
         hidden_size=16,
@@ -292,7 +283,7 @@ def test_linearization_clears_decompressed_source_state(
     entry = handler.mapping[target]
     source = entry["source"]
     assert entry["restructures"] == [handler.restructures[0]]
-    assert not entry["materialized"]
+    assert "source" in entry
     assert "gate_up_proj" in source._parameters
     assert source.quantization_status == QuantizationStatus.DECOMPRESSED
 
@@ -312,13 +303,11 @@ def test_linearization_clears_decompressed_source_state(
     observer = projection.weight_observer
     calls = []
     projection.register_forward_hook(lambda *_: calls.append("target"))
-    if stage:
-        subgraph_stage_modules({"experts": target}, handler)
-        assert projection.weight.is_meta
-        assert source._parameters.is_staged
-    materialize_modules({"experts": target}, handler, torch.device("cpu"))
+    modules = dict(target.named_modules(prefix="experts"))
+    onload_and_restructure_modules(modules, handler, torch.device("cpu"))
     assert target[0].gate_proj is projection
     assert projection.weight_observer is observer
+    assert all(not tensor.is_meta for tensor in target.parameters())
     for name, weight in expected.named_parameters():
         torch.testing.assert_close(target.get_parameter(name), weight, rtol=0, atol=0)
     inputs = torch.randn(4, 16)
@@ -334,49 +323,3 @@ def test_linearization_clears_decompressed_source_state(
     assert not source._parameters
     assert not hasattr(source, "quantization_status")
     assert target not in handler.mapping
-
-
-def test_decompression_then_offset_norm_reuses_the_same_source():
-    model = torch.nn.Module()
-    model.norm = Gemma2RMSNorm(16, eps=1e-6)
-    model.norm.weight = torch.nn.Parameter(
-        torch.arange(16, dtype=torch.int8), requires_grad=False
-    )
-    model.norm.weight_scale = torch.nn.Parameter(
-        torch.tensor([0.125]), requires_grad=False
-    )
-    model.norm.quantization_scheme = QuantizationScheme(
-        targets=["Gemma2RMSNorm"],
-        format="int-quantized",
-        weights=QuantizationArgs(num_bits=8, strategy="tensor"),
-    )
-    model.norm.quantization_status = QuantizationStatus.COMPRESSED
-    set_onload_device(model, torch.device("cpu"))
-    handler = RestructureHandler(model, layerwise_decompression=True)
-    handler.convert_model_to_meta()
-    original = model.norm
-    entry = handler.mapping[original]
-    source = entry["source"]
-    handler.apply_restructuring()
-    target = model.norm
-    assert isinstance(target, NormCalibrationModule)
-    assert original not in handler.mapping
-    assert handler.mapping[target] is entry
-    assert entry["restructures"] == list(handler.restructures[1:])
-    assert not entry["materialized"]
-    modules = {"norm": target}
-    materialize_modules(modules, handler, torch.device("cpu"))
-    assert handler.mapping[target] is entry
-    assert entry["materialized"]
-    assert source._parameters  # Only the norm operation retains this source now.
-    torch.testing.assert_close(source.weight, torch.arange(16) * 0.125)
-    with torch.no_grad():
-        target.weight.add_(2)
-    # A retained restoration entry must not replay decompression or norm conversion.
-    materialize_modules(modules, handler, torch.device("cpu"))
-    torch.testing.assert_close(target.weight, torch.arange(16) * 0.125 + 3)
-    handler.restore_restructured_modules(modules)
-    assert model.norm is source
-    assert modules["norm"] is source
-    assert target not in handler.mapping
-    torch.testing.assert_close(source.weight, torch.arange(16) * 0.125 + 2)

@@ -1,17 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
-"""Stage, materialize, and offload the modules owned by a calibration subgraph."""
+"""Stage, onload, restructure, and offload modules owned by a calibration subgraph."""
 
 from __future__ import annotations
 
-import contextlib
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 import torch
 from compressed_tensors.offload import (
-    AsyncWriter,
+    disable_offloading,
     get_cache_init_kwargs,
     offload_module,
 )
@@ -24,13 +23,14 @@ from compressed_tensors.offload.module import (
 from torch.nn import Module
 
 from llmcompressor.modeling.module_restructure import transfer_module_state
+from llmcompressor.modifiers.quantization.calibration import materialize_qparams
 
 if TYPE_CHECKING:
     from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 
 __all__ = [
     "subgraph_stage_modules",
-    "materialize_modules",
+    "onload_and_restructure_modules",
     "subgraph_offload_modules",
 ]
 
@@ -38,19 +38,11 @@ __all__ = [
 def _source_modules(
     modules: dict[str, Module], restructure_handler: RestructureHandler
 ) -> dict[str, Module]:
-    """Resolve direct sources, expanding only trees owned by a restructure."""
+    """Resolve each live module to its pending source, or itself after transfer."""
     sources = {}
-    # Ordinary containers may be persistent while their children belong to later
-    # subgraphs. Only a restructure (such as MoE linearization) consumes a full
-    # source tree whose descendants differ from those in the live module dict.
     for name, module in modules.items():
         entry = restructure_handler.mapping.get(module)
-        if entry is None or entry["materialized"]:
-            sources[name] = module
-        elif entry["restructures"]:
-            sources.update(entry["source"].named_modules(prefix=name))
-        else:
-            sources[name] = entry["source"]
+        sources[name] = entry["source"] if entry is not None else module
     return sources
 
 
@@ -58,14 +50,8 @@ def subgraph_stage_modules(
     modules: dict[str, Module],
     restructure_handler: RestructureHandler,
     pin_memory: bool = False,
-    async_writer: AsyncWriter | None = None,
-    distributed_group=None,
 ) -> None:
     """Stage retained sources or previously materialized modules in CPU memory."""
-    if distributed_group is not None:
-        if async_writer is None:
-            raise ValueError("Distributed staging requires an async disk writer")
-        async_writer.flush_distributed(distributed_group)
     with disk_load_context():
         for module in _source_modules(modules, restructure_handler).values():
             cache = module._parameters
@@ -79,8 +65,6 @@ def _submit_subgraph_staging(
     current_modules: dict[str, Module],
     restructure_handler: RestructureHandler,
     pin_memory: bool,
-    async_writer: AsyncWriter | None = None,
-    distributed_group=None,
 ) -> tuple[dict[str, Module], Future] | None:
     """Prefetch only when both live modules and retained sources are disjoint."""
     if set(modules.values()) & set(current_modules.values()):
@@ -95,13 +79,11 @@ def _submit_subgraph_staging(
         modules,
         restructure_handler,
         pin_memory=pin_memory,
-        async_writer=async_writer,
-        distributed_group=distributed_group,
     )
     return modules, future
 
 
-def materialize_modules(
+def onload_and_restructure_modules(
     modules: dict[str, Module],
     restructure_handler: RestructureHandler,
     device: torch.device,
@@ -111,44 +93,47 @@ def materialize_modules(
     ``modules`` includes the live descendants owned by the subgraph, as returned by
     ``Subgraph.submodule_dict``. Retained source trees can have a different structure.
     """
-    # get metadata for non materialized modules on current subgraph
     pending = {
         module: restructure_handler.mapping[module]
         for module in modules.values()
         if module in restructure_handler.mapping
-        and not restructure_handler.mapping[module]["materialized"]
     }
 
-    # 1. Onload the source modules
-    sources = _source_modules(modules, restructure_handler)
+    # 1. Onload the source modules, use offload cache implementation for shared tensors
     offload_kwargs = {}
-    with disk_load_context():
-        for name, source in sources.items():
+    with disk_load_context(), disable_offloading():
+        for name, source in _source_modules(modules, restructure_handler).items():
             if isinstance(source._parameters, OffloadCache):
                 offload_kwargs[name] = get_cache_init_kwargs(source)
-                remove_module_offload(source, onload_tensors=True)
+                # Read through the caches so shared sources reuse one onloaded tensor.
+                parameters = dict(source._parameters)
+                buffers = dict(source._buffers)
+                remove_module_offload(source, onload_tensors=False)
+                source._parameters = parameters
+                source._buffers = buffers
 
-    # 2. Restructure the source modules (same as what we did with
-    # target modules before init). These ones are real weights.
+    # 2. Apply restructures in order; the final restructure transfers the weights.
+    # Offset norm retains its source locally for restoration.
     for restructure in restructure_handler.restructures:
         selected = {
             target: entry
             for target, entry in pending.items()
             if restructure in entry["restructures"]
         }
-        restructure.restructure_sources(selected, device, offload_kwargs)
+        restructure.restructure_and_transfer_sources(selected, device, offload_kwargs)
 
-    # 3. Move the weights from the restructured source to the
-    # target module on the model. Delete metadata if no restore needed.
+    # 3. Transfer unchanged modules and remove all pending entries from the handler.
     for target, entry in pending.items():
-        # Replacements were transferred by the restructure that owns them.
-        if not entry["materialized"]:
-            transfer_module_state(target, entry["source"], device)
-            entry["materialized"] = True
-        if not any(
-            restructure.requires_restore for restructure in entry["restructures"]
-        ):
-            del restructure_handler.mapping[target]
+        # Unchanged modules have no restructure hook to transfer their weights.
+        if not entry["restructures"]:
+            transfer_module_state(target, entry["source"])
+            del entry["source"]
+        del restructure_handler.mapping[target]
+
+    # 4. qparams are initialized as meta and don't exist on source modules,
+    # make these real
+    for module in modules.values():
+        materialize_qparams(module, device)
     return offload_kwargs
 
 
@@ -156,7 +141,6 @@ def subgraph_offload_modules(
     modules: dict[str, Module],
     offload_kwargs: dict[str, dict],
     default: dict | None = None,
-    async_writer: AsyncWriter | None = None,
 ) -> None:
     """Offload exactly the supplied modules using saved or inherited settings.
 
@@ -170,30 +154,11 @@ def subgraph_offload_modules(
             offload_name = offload_name.rpartition(".")[0]
 
         if offload_name in offload_kwargs:
-            module_kwargs = offload_kwargs[offload_name].copy()
-        else:
-            module_kwargs = get_cache_init_kwargs(module)
-            if default is not None:
-                module_kwargs.update(default)
-        if async_writer is not None and async_writer.streaming_save:
-            module_kwargs["offload_device"] = "disk"
-            if module_kwargs.get("offload_dir") is None:
-                output_dir = async_writer.output_dir
-                if output_dir is None:
-                    raise ValueError("Streaming save requires an output directory")
-                cache_dir = output_dir.parent / f".{output_dir.name}-offload"
-                cache_dir.mkdir(parents=True, exist_ok=True)
-                module_kwargs["offload_dir"] = str(cache_dir)
-            module_kwargs["module_name"] = name
-        if (
-            async_writer is not None
-            and str(module_kwargs.get("offload_device")) == "disk"
-        ):
-            module_kwargs["async_writer"] = async_writer
+            return offload_kwargs[offload_name]
+        module_kwargs = get_cache_init_kwargs(module)
+        if default is not None:
+            module_kwargs.update(default)
         return module_kwargs
 
-    with contextlib.ExitStack() as stack:
-        if async_writer is not None:
-            stack.enter_context(async_writer.batch())
-        for name, module in modules.items():
-            offload_module(module, **get_offload_kwargs(name, module))
+    for name, module in modules.items():
+        offload_module(module, **get_offload_kwargs(name, module))

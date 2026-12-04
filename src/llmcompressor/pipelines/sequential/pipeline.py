@@ -29,10 +29,11 @@ from llmcompressor.pipelines.sequential.helpers import (
     partition_subgraphs,
     trace_graph,
     validate_streaming_checkpoint,
+    validate_subgraphs,
 )
 from llmcompressor.pipelines.sequential.offload import (
     _submit_subgraph_staging,
-    materialize_modules,
+    onload_and_restructure_modules,
     subgraph_offload_modules,
     subgraph_stage_modules,
 )
@@ -134,12 +135,7 @@ class SequentialPipeline(CalibrationPipeline):
         onload_device = get_main_device()
         offload_device = torch.device(dataset_args.sequential_offload_device)
 
-        # AutoRoundModifier optimizes each layer independently using its own
-        # forward passes, so quantization error should not be propagated between
-        # layers during the calibration stage
         modifiers = session.lifecycle.recipe.modifiers
-        if any(type(m).__name__ == "AutoRoundModifier" for m in modifiers):
-            dataset_args.propagate_error = False
 
         # prepare to trace subgraphs
         sequential_targets = infer_sequential_targets(
@@ -162,7 +158,8 @@ class SequentialPipeline(CalibrationPipeline):
         # Layerwise meta tracing leaves at least the root outside subgraphs; keep
         # its direct state and other persistent modules onloaded across calibration.
         # A whole-model subgraph already owns the root; empty mappings are a no-op.
-        persistent_offload_kwargs = materialize_modules(
+        # Onload before partitioning so the auto planner accounts for this memory.
+        persistent_offload_kwargs = onload_and_restructure_modules(
             persistent_modules, restructure_handler, onload_device
         )
 
@@ -179,6 +176,7 @@ class SequentialPipeline(CalibrationPipeline):
             modifiers,
             dataset_args,
         )
+        validate_subgraphs(model, subgraphs, restructure_handler)
         num_subgraphs = len(subgraphs)
 
         with contextlib.ExitStack() as stack:
@@ -189,16 +187,7 @@ class SequentialPipeline(CalibrationPipeline):
                 dataloader, onload_device, offload_device
             )
             activations = session.state.sequential_activations
-            # When propagate_error=True or log_sequential_error=True, the
-            # activations cache does NOT hold the current subgraph's outputs at
-            # sequential_epoch_end time (pass 1 defers or skips the update), so
-            # AutoRound must fall back to collect_reference in both cases.
-            session.state.sequential_propagate_error = (
-                dataset_args.propagate_error
-                or getattr(dataset_args, "log_sequential_error", False)
-            )
             stack.callback(setattr, session.state, "sequential_activations", None)
-            stack.callback(setattr, session.state, "sequential_propagate_error", True)
 
             # prepare error-logging cache (separate from activations so that
             # log_sequential_error does not force propagate_error=True)
@@ -311,7 +300,7 @@ class SequentialPipeline(CalibrationPipeline):
                 #######################
                 ### START OF ONLOAD ###
                 #######################
-                offload_kwargs = materialize_modules(
+                offload_kwargs = onload_and_restructure_modules(
                     subgraph_modules, restructure_handler, onload_device
                 )
 
@@ -382,7 +371,7 @@ class SequentialPipeline(CalibrationPipeline):
                 if dataset_args.layerwise_compression:
                     compress_subgraph_modules(subgraph_modules)
 
-                restructure_handler.restore_restructured_modules(subgraph_modules)
+                restructure_handler.restore_modules(subgraph_modules)
                 subgraph_offload_modules(
                     subgraph_modules,
                     offload_kwargs,
@@ -394,7 +383,7 @@ class SequentialPipeline(CalibrationPipeline):
 
             # Restore temporary conversions that weren't part of a traced subgraph,
             # such as persistent modules.
-            restructure_handler.restore_restructured_modules(persistent_modules)
+            restructure_handler.restore_modules(persistent_modules)
             subgraph_offload_modules(
                 persistent_modules,
                 persistent_offload_kwargs,

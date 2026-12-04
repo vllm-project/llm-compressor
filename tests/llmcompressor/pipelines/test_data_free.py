@@ -95,10 +95,11 @@ def test_datafree_restores_norm_after_calibration_before_offload(
         session.finalize()
 
     assert calls == ["calibration_end"]
-    assert isinstance(source, Gemma2RMSNorm)
-    assert isinstance(source._parameters, OffloadCache)
-    assert str(source._parameters.offload_device) == offload_device
-    assert source._parameters.onload_device == device
+    restored = model[0]
+    assert isinstance(restored, Gemma2RMSNorm)
+    assert isinstance(restored._parameters, OffloadCache)
+    assert str(restored._parameters.offload_device) == offload_device
+    assert restored._parameters.onload_device == device
     if offload_device == "disk":
-        assert source._parameters.offload_dir == tmp_path
-    torch.testing.assert_close(source.weight.cpu(), torch.arange(4.0) + 2)
+        assert restored._parameters.offload_dir == tmp_path
+    torch.testing.assert_close(restored.weight.cpu(), torch.arange(4.0) + 2)
