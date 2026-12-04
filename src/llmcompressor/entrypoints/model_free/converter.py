@@ -20,7 +20,6 @@ from llmcompressor.entrypoints.model_free.lifecycle import (
 )
 from llmcompressor.entrypoints.model_free.microscale import (
     get_fused_names,
-    get_job_fused_names,
     has_microscale_scheme,
     is_microscale_scheme,
 )
@@ -139,16 +138,11 @@ class ModelFreePtqConverter(Converter):
         """
         self.config = _merge_default_ignore(config)
 
-        # the checkpoint's weight names and fused groups, and the names of the
-        # fused partners that each group's primary weight loads
-        self._weight_names: set[str] | None = None
-        self._fused_groups: list[dict[str, str]] = []
+        # primary weight name -> names of the fused partners it loads
         self._fused_partners: dict[str, set[str]] | None = None
         if weight_names is not None:
-            self._weight_names = set(weight_names)
-            self._fused_groups = get_fused_names(self._weight_names)
             self._fused_partners = {}
-            for fused_group in self._fused_groups:
+            for fused_group in get_fused_names(weight_names):
                 primary, *partners = fused_group.values()
                 self._fused_partners[primary] = set(partners)
 
@@ -264,13 +258,7 @@ class ModelFreePtqConverter(Converter):
     ) -> dict[str, torch.Tensor]:
         device = _infer_device(tensors)
 
-        matched = list(_match_tensors_to_schemes(tensors, self.config))
-        fused_groups = get_job_fused_names(
-            tensors.keys(),
-            {name for _, name, _ in matched},
-            self._weight_names,
-            self._fused_groups,
-        )
+        fused_groups = get_fused_names(tensors.keys())
         fused_name_to_fused_index: dict[str, int] = {
             name: index
             for index, fused_group in enumerate(fused_groups)
@@ -278,7 +266,9 @@ class ModelFreePtqConverter(Converter):
         }
         fused_modules: dict[int, dict[str, torch.nn.Module]] = defaultdict(dict)
 
-        for module_name, name, scheme in matched:
+        for module_name, name, scheme in _match_tensors_to_schemes(
+            tensors, self.config
+        ):
             validate_weight_for_quantization(tensors[name], scheme, name)
             module = initialize_quantized_linear(tensors[name], scheme, device)
 

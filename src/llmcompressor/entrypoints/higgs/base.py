@@ -42,7 +42,6 @@ from llmcompressor.entrypoints.higgs.utils import (
 from llmcompressor.entrypoints.model_free.converter import split_fused_moe_experts
 from llmcompressor.entrypoints.model_free.microscale import (
     get_fused_names,
-    get_job_fused_names,
     is_microscale_scheme,
 )
 
@@ -87,11 +86,6 @@ class HiggsMSECollectorConverter(Converter):
         self.ilp_solution: dict[str, str] = {}
         self.optimal_config: Optional[QuantizationConfig] = None
         self._fused_partners: Optional[dict[str, set[str]]] = None
-        # the checkpoint's weight names and fused groups, from set_weight_names
-        self._weight_names: Optional[set[str]] = None
-        self._checkpoint_groups: list[dict[str, str]] = []
-        # names of the tensors process() saw, ignored ones included
-        self._tensor_names: set[str] = set()
 
     def _resolve_schemes(
         self, schemes: list[Union[str, QuantizationScheme]]
@@ -170,13 +164,7 @@ class HiggsMSECollectorConverter(Converter):
             for tensor_name in tensor_to_module
             if tensors[tensor_name].ndim == 2
         }
-        fused_groups = get_job_fused_names(
-            tensors,
-            matrix_tensor_names,
-            self._weight_names,
-            self._checkpoint_groups,
-        )
-        self._tensor_names.update(tensors)
+        fused_groups = get_fused_names(matrix_tensor_names)
 
         for tensor_name in matrix_tensor_names:
             module_name = tensor_to_module[tensor_name]
@@ -231,16 +219,9 @@ class HiggsMSECollectorConverter(Converter):
             list(self.mse_matrix.keys()), self.layer_sizes
         )
 
-        # resolved over every shard, as a group's layers can be measured in
-        # different jobs when no candidate scheme is microscale
         fused_groups = [
             [tensor_name.removesuffix(".weight") for tensor_name in group.values()]
-            for group in get_job_fused_names(
-                self._tensor_names,
-                {f"{name}.weight" for name in self.mse_matrix},
-                self._weight_names,
-                self._checkpoint_groups,
-            )
+            for group in get_fused_names(f"{name}.weight" for name in self.mse_matrix)
         ]
 
         def _bitwidths(attr):
@@ -309,11 +290,9 @@ class HiggsMSECollectorConverter(Converter):
         return set(self._fused_partners.get(weight_name, ()))
 
     def set_weight_names(self, weight_names: set[str]) -> None:
-        """Precompute fused groups and dependencies from the checkpoint index."""
-        self._weight_names = set(weight_names)
-        self._checkpoint_groups = get_fused_names(self._weight_names)
+        """Precompute fused dependencies from the complete checkpoint index."""
         self._fused_partners = {}
-        for fused_group in self._checkpoint_groups:
+        for fused_group in get_fused_names(weight_names):
             primary, *partners = fused_group.values()
             self._fused_partners[primary] = set(partners)
 

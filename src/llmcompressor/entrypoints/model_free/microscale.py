@@ -1,5 +1,5 @@
 from collections import defaultdict
-from typing import Collection, Iterable, Mapping
+from typing import Iterable
 
 from compressed_tensors.quantization import (
     QuantizationConfig,
@@ -16,7 +16,6 @@ __all__ = [
     "has_microscale_scheme",
     "is_microscale_scheme",
     "get_fused_names",
-    "get_job_fused_names",
 ]
 
 
@@ -71,55 +70,3 @@ def get_fused_names(tensor_names: Iterable[str]) -> list[dict[str, str]]:
             fused_groups.append(fused_group)
 
     return fused_groups
-
-
-def get_job_fused_names(
-    tensor_names: Iterable[str],
-    quantized_names: Collection[str],
-    checkpoint_names: Collection[str] | None = None,
-    checkpoint_groups: Iterable[Mapping[str, str]] | None = None,
-) -> list[dict[str, str]]:
-    """
-    Find the fused groups among the weights one job quantizes. A group whose
-    weights are all in the checkpoint comes from `checkpoint_groups`, which are
-    resolved with every weight of the checkpoint, ignored ones and those of
-    other shards included, as vLLM packs them. A group with a weight the job
-    created, such as an expert split from a fused tensor or a weight an earlier
-    converter wrote, is resolved among the job's tensors, as is every group
-    without `checkpoint_names`, so it is complete only when the job holds all
-    of its members, as it always does for split experts. Each group keeps its
-    quantized members, which share one global scale
-
-    :param tensor_names: names of the job's tensors
-    :param quantized_names: names of the weights the job quantizes
-    :param checkpoint_names: names of all tensors in the checkpoint
-    :param checkpoint_groups: `get_fused_names` of `checkpoint_names`, resolved
-        here if not given
-    :return: the quantized members of each group that has at least two
-    """
-    fused_groups = get_fused_names(tensor_names)
-    if checkpoint_names is not None:
-        if checkpoint_groups is None:
-            checkpoint_groups = get_fused_names(checkpoint_names)
-        fused_groups = [
-            group
-            for group in fused_groups
-            if any(name not in checkpoint_names for name in group.values())
-        ]
-        job_grouped = {name for group in fused_groups for name in group.values()}
-        fused_groups += [
-            dict(group)
-            for group in checkpoint_groups
-            if job_grouped.isdisjoint(group.values())
-        ]
-
-    groups = []
-    for fused_group in fused_groups:
-        members = {
-            layer: name
-            for layer, name in fused_group.items()
-            if name in quantized_names
-        }
-        if len(members) > 1:
-            groups.append(members)
-    return groups

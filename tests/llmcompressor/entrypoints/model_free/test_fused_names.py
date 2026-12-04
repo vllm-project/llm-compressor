@@ -10,10 +10,7 @@ from safetensors.torch import load_file, save_file
 
 from llmcompressor import model_free_ptq
 from llmcompressor.entrypoints.model_free.converter import ModelFreePtqConverter
-from llmcompressor.entrypoints.model_free.microscale import (
-    get_fused_names,
-    get_job_fused_names,
-)
+from llmcompressor.entrypoints.model_free.microscale import get_fused_names
 
 KDA_ATTN = "model.layers.0.self_attn"
 KDA_TRANSFORMERS_ATTN = "model.layers.4.self_attn"
@@ -23,7 +20,6 @@ EXPERT = "model.layers.1.mlp.experts"
 V4_ATTN = "layers.3.attn"
 GDN = "model.language_model.layers.5.linear_attn"
 EXAONE_MLP = "transformer.h.6.mlp"
-BAILING_ATTN = "model.layers.7.attention"
 
 # fused groups of a checkpoint mixing the layer types that vLLM packs differently
 FUSED_GROUPS = [
@@ -48,8 +44,6 @@ FUSED_GROUPS = [
     [f"{V4_ATTN}.compressor.wkv", f"{V4_ATTN}.compressor.wgate"],
     # exaone 3 and 3.5 mlp
     [f"{EXAONE_MLP}.c_fc_0", f"{EXAONE_MLP}.c_fc_1"],
-    # bailing moe v3 delta attention
-    [f"{BAILING_ATTN}.{n}" for n in ("q_proj", "k_proj", "v_proj", "b_proj")],
 ]
 UNFUSED = [
     f"{KDA_ATTN}.f_b_proj",
@@ -60,9 +54,6 @@ UNFUSED = [
     f"{V4_ATTN}.wo_b",
     f"{GDN}.out_proj",
     f"{EXAONE_MLP}.c_proj",
-    f"{BAILING_ATTN}.g_proj",
-    f"{BAILING_ATTN}.f_proj",
-    f"{BAILING_ATTN}.dense",
 ]
 MODULE_NAMES = [name for group in FUSED_GROUPS for name in group] + UNFUSED
 
@@ -235,197 +226,3 @@ def test_get_fused_names_keeps_parent_modules_separate():
             "v_proj": "model.layers.1.self_attn.v_proj.weight",
         },
     ]
-
-
-def test_microscale_groups_see_ignored_context_without_weight_names():
-    """
-    Ignored tensors of the job are context too, so an OLMo-Hybrid q/k/v/g_proj
-    group with a_proj and b_proj ignored is fused without weight_names, as on
-    main
-    """
-    attn = "model.layers.0.linear_attn"
-    group = [f"{attn}.{n}.weight" for n in ("q_proj", "k_proj", "v_proj", "g_proj")]
-    context = [f"{attn}.a_proj", f"{attn}.b_proj"]
-    scheme = preset_name_to_scheme("NVFP4A16", ["Linear"])
-    converter = ModelFreePtqConverter(
-        QuantizationConfig(config_groups={"g": scheme}, ignore=context)
-    )
-
-    generator = torch.Generator().manual_seed(0)
-    tensors = {
-        name: torch.randn(32, 32, generator=generator) * (index + 1)
-        for index, name in enumerate(group + [f"{n}.weight" for n in context])
-    }
-    tensors = converter.process(tensors)
-
-    scales = [tensors[name + "_global_scale"] for name in group]
-    assert all(torch.equal(scales[0], scale) for scale in scales)
-
-
-def test_microscale_groups_see_context_in_other_shards():
-    """
-    A fused group is resolved on the whole checkpoint, so context layers that
-    decide it can be stored in another shard than the group
-    """
-    attn = "model.layers.0.linear_attn"
-    group = [f"{attn}.{n}.weight" for n in ("q_proj", "k_proj", "v_proj", "g_proj")]
-    context = [f"{attn}.a_proj.weight", f"{attn}.b_proj.weight"]
-    scheme = preset_name_to_scheme("NVFP4A16", ["Linear"])
-    converter = ModelFreePtqConverter(
-        QuantizationConfig(config_groups={"g": scheme}),
-        weight_names=group + context,
-    )
-
-    generator = torch.Generator().manual_seed(0)
-    tensors = {
-        name: torch.randn(32, 32, generator=generator) * (index + 1)
-        for index, name in enumerate(group)
-    }
-    tensors = converter.process(tensors)
-
-    scales = [tensors[name + "_global_scale"] for name in group]
-    assert all(torch.equal(scales[0], scale) for scale in scales)
-
-
-MLA_LAYERS = ("q_a_proj", "kv_a_proj_with_mqa", "g_proj", "q_b_proj", "dense")
-BAILING_KDA_LAYERS = ("q_proj", "k_proj", "v_proj", "b_proj", "g_proj", "f_proj")
-KIMI_KDA_LAYERS = ("q_proj", "k_proj", "v_proj", "b_proj", "f_a_proj", "f_b_proj")
-
-
-@pytest.mark.parametrize(
-    "checkpoint_layers, quantized_layers, expected",
-    [
-        # members that are not quantized, e.g. ignored ones, are left out
-        (
-            MLA_LAYERS,
-            ("q_a_proj", "kv_a_proj_with_mqa", "q_b_proj"),
-            [("q_a_proj", "kv_a_proj_with_mqa")],
-        ),
-        (
-            BAILING_KDA_LAYERS,
-            ("q_proj", "k_proj", "v_proj", "g_proj"),
-            [("q_proj", "k_proj", "v_proj")],
-        ),
-        # an ignored layer still decides which mapping applies
-        (
-            KIMI_KDA_LAYERS,
-            ("q_proj", "k_proj", "v_proj", "b_proj", "f_b_proj"),
-            [("q_proj", "k_proj", "v_proj", "b_proj")],
-        ),
-        # a group needs two quantized members
-        (MLA_LAYERS, ("kv_a_proj_with_mqa", "q_b_proj"), []),
-    ],
-)
-def test_get_job_fused_names(checkpoint_layers, quantized_layers, expected):
-    attn = "model.layers.0.attention"
-    names = [f"{attn}.{n}.weight" for n in checkpoint_layers]
-
-    groups = get_job_fused_names(
-        names,
-        {f"{attn}.{n}.weight" for n in quantized_layers},
-        set(names),
-        get_fused_names(names),
-    )
-
-    assert groups == [{n: f"{attn}.{n}.weight" for n in group} for group in expected]
-
-
-def test_get_job_fused_names_groups_weights_the_job_created():
-    """
-    Experts split from a fused tensor are not in the checkpoint's groups, so they
-    are grouped among the job's tensors
-    """
-    experts = "model.layers.0.mlp.experts"
-    checkpoint_names = {f"{experts}.gate_up_proj", f"{experts}.down_proj"}
-    names = [
-        f"{experts}.{index}.{layer}.weight"
-        for index in range(2)
-        for layer in ("gate_proj", "up_proj", "down_proj")
-    ]
-
-    groups = get_job_fused_names(
-        names, set(names), checkpoint_names, get_fused_names(checkpoint_names)
-    )
-
-    assert groups == [
-        {n: f"{experts}.{index}.{n}.weight" for n in ("gate_proj", "up_proj")}
-        for index in range(2)
-    ]
-    # the checkpoint's groups are resolved when not given
-    assert get_job_fused_names(names, set(names), checkpoint_names) == groups
-
-
-def test_get_job_fused_names_mixes_created_and_checkpoint_weights():
-    """
-    A group with a weight the job created, here v_proj written by an earlier
-    converter from a packed checkpoint tensor, is resolved among the job's
-    tensors and replaces the checkpoint's q/k_proj group
-    """
-    attn = "model.layers.0.self_attn"
-    checkpoint_names = {
-        f"{attn}.q_proj.weight",
-        f"{attn}.k_proj.weight",
-        f"{attn}.v_proj.qweight",
-    }
-    names = [f"{attn}.{n}.weight" for n in ("q_proj", "k_proj", "v_proj")]
-
-    groups = get_job_fused_names(names, set(names), checkpoint_names)
-
-    assert groups == [{n.split(".")[-2]: n for n in names}]
-
-
-def test_microscale_shares_split_expert_global_scales():
-    """
-    Experts split from a fused gate_up_proj tensor share a global scale between
-    their gate and up projections, with the checkpoint's weight names known
-    """
-    experts = "model.layers.0.mlp.experts"
-    generator = torch.Generator().manual_seed(0)
-    gate_up = torch.randn(2, 64, 32, generator=generator)
-    gate_up[:, 32:] *= 10
-    tensors = {
-        f"{experts}.gate_up_proj": gate_up,
-        f"{experts}.down_proj": torch.randn(2, 32, 32, generator=generator),
-    }
-    scheme = preset_name_to_scheme("NVFP4A16", ["Linear"])
-    config = QuantizationConfig(config_groups={"g": scheme})
-    converter = ModelFreePtqConverter(config, weight_names=list(tensors))
-
-    tensors = converter.process(tensors)
-
-    for index in range(2):
-        gate, up = (
-            tensors[f"{experts}.{index}.{n}.weight_global_scale"]
-            for n in ("gate_proj", "up_proj")
-        )
-        assert torch.equal(gate, up)
-
-
-def test_microscale_groups_keep_their_quantized_members():
-    """
-    Groups are resolved with the ignored layers, as vLLM packs them, and their
-    quantized members share a global scale, as on main. With Kimi f_a_proj
-    ignored, b_proj shares q/k/v_proj's. vLLM rejects a partly ignored packed
-    NVFP4 layer either way
-    """
-    attn = "model.layers.0.self_attn"
-    names = [f"{attn}.{n}.weight" for n in KIMI_KDA_LAYERS]
-    scheme = preset_name_to_scheme("NVFP4A16", ["Linear"])
-    config = QuantizationConfig(
-        config_groups={"g": scheme}, ignore=[f"{attn}.f_a_proj", f"{attn}.f_b_proj"]
-    )
-    converter = ModelFreePtqConverter(config, weight_names=names)
-
-    generator = torch.Generator().manual_seed(0)
-    tensors = {
-        name: torch.randn(32, 32, generator=generator) * (index + 1)
-        for index, name in enumerate(names)
-    }
-    tensors = converter.process(tensors)
-
-    scale = {
-        n: tensors[f"{attn}.{n}.weight_global_scale"] for n in ("q_proj", "v_proj")
-    }
-    b_scale = tensors[f"{attn}.b_proj.weight_global_scale"]
-    assert torch.equal(scale["q_proj"], scale["v_proj"])
-    assert torch.equal(scale["q_proj"], b_scale)

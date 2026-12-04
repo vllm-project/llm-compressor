@@ -27,9 +27,9 @@ def _key(packed: str, *names: str) -> tuple[str, frozenset[str]]:
     return packed, frozenset(names)
 
 
-# vLLM groups that a mapping fuses only when context layers are present. The
-# test adds these siblings before resolving the group
-COVERED_WITH_SIBLINGS = {
+# context layers that a model keeps beside a vLLM group, and that a mapping
+# can require. The test adds these siblings before resolving the group
+SIBLINGS = {
     _key("in_proj_qkvg", "q_proj", "k_proj", "v_proj", "g_proj"): (
         "a_proj",
         "b_proj",
@@ -110,6 +110,9 @@ CROSS_ATTENTION = (
 # vLLM groups that llm-compressor should fuse but does not yet
 NOT_YET_COVERED = {
     _key("kv_proj", "k_proj", "v_proj"): CROSS_ATTENTION,
+    _key("qkvb_proj", "q_proj", "k_proj", "v_proj", "b_proj"): (
+        "Bailing MoE V3 delta attention q/k/v/b_proj, beside an unpacked f_proj"
+    ),
     _key(
         "in_proj_qkvbfg_a",
         "q_proj",
@@ -227,10 +230,9 @@ def _param(packed: str, names: tuple[str, ...]):
 
 
 def test_tables_match_snapshot():
-    tables = (COVERED_WITH_SIBLINGS, OUT_OF_SCOPE, NOT_YET_COVERED)
-    keys = [key for table in tables for key in table]
+    keys = [*OUT_OF_SCOPE, *NOT_YET_COVERED]
     assert len(keys) == len(set(keys))
-    assert set(keys) <= {_key(packed, *names) for packed, names in GROUPS}
+    assert {*keys, *SIBLINGS} <= {_key(packed, *names) for packed, names in GROUPS}
 
     modules = [*MODULES_OUT_OF_SCOPE, *MODULES_NOT_YET_COVERED]
     assert len(modules) == len(set(modules))
@@ -241,11 +243,11 @@ def test_tables_match_snapshot():
 def test_vllm_packed_group_is_fused(packed, names):
     """
     The layers of a vLLM packed group, with no siblings other than those in
-    COVERED_WITH_SIBLINGS, resolve to exactly that group: a mapping's required
+    SIBLINGS, resolve to exactly that group: a mapping's required
     names are all in it, its optional names may join, and mappings whose
     context layers are absent do not apply
     """
-    siblings = COVERED_WITH_SIBLINGS.get(_key(packed, *names), ())
+    siblings = SIBLINGS.get(_key(packed, *names), ())
     groups = [set(group) for group in resolve_fused_names({*names, *siblings})]
     assert set(names) in groups, f"vLLM packs {names} into {packed}"
 
