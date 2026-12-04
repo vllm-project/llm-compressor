@@ -19,7 +19,8 @@ from llmcompressor.entrypoints.model_free.lifecycle import (
     validate_weight_for_quantization,
 )
 from llmcompressor.entrypoints.model_free.microscale import (
-    get_fused_names,
+    CheckpointFusedGroups,
+    get_job_fused_names,
     has_microscale_scheme,
     is_microscale_scheme,
 )
@@ -138,13 +139,9 @@ class ModelFreePtqConverter(Converter):
         """
         self.config = _merge_default_ignore(config)
 
-        # primary weight name -> names of the fused partners it loads
-        self._fused_partners: dict[str, set[str]] | None = None
+        self._checkpoint: CheckpointFusedGroups | None = None
         if weight_names is not None:
-            self._fused_partners = {}
-            for fused_group in get_fused_names(weight_names):
-                primary, *partners = fused_group.values()
-                self._fused_partners[primary] = set(partners)
+            self._checkpoint = CheckpointFusedGroups(weight_names)
 
     def get_dependencies(self, weight_name: str) -> set[str]:
         """
@@ -157,14 +154,14 @@ class ModelFreePtqConverter(Converter):
         if not has_microscale_scheme(self.config):
             return set()
 
-        if self._fused_partners is None:
+        if self._checkpoint is None:
             raise ValueError(
                 "Resolving fused weights for microscale schemes requires the "
                 "checkpoint's weight names. Please construct "
                 "ModelFreePtqConverter with `weight_names`"
             )
 
-        return set(self._fused_partners.get(weight_name, ()))
+        return set(self._checkpoint.partners.get(weight_name, ()))
 
     def process(self, tensors: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         """Quantize and compress all tensors. Device is inferred from the tensors."""
@@ -258,7 +255,12 @@ class ModelFreePtqConverter(Converter):
     ) -> dict[str, torch.Tensor]:
         device = _infer_device(tensors)
 
-        fused_groups = get_fused_names(tensors.keys())
+        matched = list(_match_tensors_to_schemes(tensors, self.config))
+        fused_groups = get_job_fused_names(
+            tensors.keys(),
+            {name for _, name, _ in matched},
+            self._checkpoint,
+        )
         fused_name_to_fused_index: dict[str, int] = {
             name: index
             for index, fused_group in enumerate(fused_groups)
@@ -266,9 +268,7 @@ class ModelFreePtqConverter(Converter):
         }
         fused_modules: dict[int, dict[str, torch.nn.Module]] = defaultdict(dict)
 
-        for module_name, name, scheme in _match_tensors_to_schemes(
-            tensors, self.config
-        ):
+        for module_name, name, scheme in matched:
             validate_weight_for_quantization(tensors[name], scheme, name)
             module = initialize_quantized_linear(tensors[name], scheme, device)
 

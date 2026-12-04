@@ -20,6 +20,7 @@ EXPERT = "model.layers.1.mlp.experts"
 V4_ATTN = "layers.3.attn"
 GDN = "model.language_model.layers.5.linear_attn"
 EXAONE_MLP = "transformer.h.6.mlp"
+OLMO_GDN = "model.layers.7.linear_attn"
 
 # fused groups of a checkpoint mixing the layer types that vLLM packs differently
 FUSED_GROUPS = [
@@ -44,6 +45,8 @@ FUSED_GROUPS = [
     [f"{V4_ATTN}.compressor.wkv", f"{V4_ATTN}.compressor.wgate"],
     # exaone 3 and 3.5 mlp
     [f"{EXAONE_MLP}.c_fc_0", f"{EXAONE_MLP}.c_fc_1"],
+    # olmo-hybrid gated delta net, fused only next to a_proj and b_proj
+    [f"{OLMO_GDN}.{n}" for n in ("q_proj", "k_proj", "v_proj", "g_proj")],
 ]
 UNFUSED = [
     f"{KDA_ATTN}.f_b_proj",
@@ -54,6 +57,9 @@ UNFUSED = [
     f"{V4_ATTN}.wo_b",
     f"{GDN}.out_proj",
     f"{EXAONE_MLP}.c_proj",
+    f"{OLMO_GDN}.o_proj",
+    f"{OLMO_GDN}.a_proj",
+    f"{OLMO_GDN}.b_proj",
 ]
 MODULE_NAMES = [name for group in FUSED_GROUPS for name in group] + UNFUSED
 
@@ -124,6 +130,9 @@ def test_model_free_ptq_shares_global_scale(tmp_path):
     for shard, tensors in shards.items():
         save_file(tensors, src / shard)
     weight_map = {name: shard for shard, ts in shards.items() for name in ts}
+    # the olmo-hybrid context layer a_proj is in another shard than the group
+    olmo_shards = {weight_map[f"{OLMO_GDN}.{n}.weight"] for n in ("q_proj", "a_proj")}
+    assert len(olmo_shards) == 2
     with open(src / "model.safetensors.index.json", "w") as file:
         json.dump({"metadata": {}, "weight_map": weight_map}, file)
     with open(src / "config.json", "w") as file:
@@ -226,3 +235,36 @@ def test_get_fused_names_keeps_parent_modules_separate():
             "v_proj": "model.layers.1.self_attn.v_proj.weight",
         },
     ]
+
+
+def test_microscale_shares_split_expert_global_scales():
+    """
+    Experts split from a fused gate_up_proj tensor share a global scale between
+    their gate and up projections, with the checkpoint's weight names known
+    """
+    experts = "model.layers.0.mlp.experts"
+    generator = torch.Generator().manual_seed(0)
+    gate_up = torch.randn(2, 64, 32, generator=generator)
+    gate_up[:, 32:] *= 10
+    tensors = {
+        f"{experts}.gate_up_proj": gate_up,
+        f"{experts}.down_proj": torch.randn(2, 32, 32, generator=generator),
+    }
+    scheme = preset_name_to_scheme("NVFP4A16", ["Linear"])
+    config = QuantizationConfig(config_groups={"g": scheme})
+    converter = ModelFreePtqConverter(config, weight_names=list(tensors))
+
+    tensors = converter.process(tensors)
+
+    for index in range(2):
+        gate, up = (
+            tensors[f"{experts}.{index}.{n}.weight_global_scale"]
+            for n in ("gate_proj", "up_proj")
+        )
+        assert torch.equal(gate, up)
+    # each expert has its own global scale
+    expert_scales = [
+        tensors[f"{experts}.{index}.gate_proj.weight_global_scale"]
+        for index in range(2)
+    ]
+    assert not torch.equal(*expert_scales)
