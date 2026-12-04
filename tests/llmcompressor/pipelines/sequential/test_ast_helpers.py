@@ -143,3 +143,49 @@ def test_get_unwrapped_forward_functools_wraps_decorator():
 
     assert isinstance(forward, FunctionType)
     assert forward.__name__ == "forward"
+
+
+_FUTURE_ANNOTATIONS_MODULE = """
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import torch
+
+if TYPE_CHECKING:
+    from collections import OrderedDict as TypeCheckingOnly
+
+
+class FutureAnnotationsModule(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.linear = torch.nn.Linear(4, 4)
+
+    def forward(self, x, cache: TypeCheckingOnly | None = None):
+        return self.linear(x)
+"""
+
+
+@pytest.mark.regression
+def test_autowrap_forward_keeps_future_annotations(tmp_path, monkeypatch):
+    """autowrap_forward must compile with the ``__future__`` flags of the module
+    that defines ``forward``.
+
+    Regression test: ``transformers.modeling_layers`` uses ``from __future__
+    import annotations`` and annotates ``MtpModel.forward`` with ``MtpCache``,
+    which is only imported under ``TYPE_CHECKING``. Recompiling that source
+    without the flag evaluates the annotation eagerly and raises
+    ``NameError: name 'MtpCache' is not defined`` when the sequential pipeline
+    autowraps an MTP module.
+    """
+    (tmp_path / "_future_annotations_mod.py").write_text(_FUTURE_ANNOTATIONS_MODULE)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    mod = __import__("_future_annotations_mod")
+    module = mod.FutureAnnotationsModule()
+
+    with autowrap_forward(module, ignore=[]):
+        x = torch.randn(2, 4)
+        expected = module.linear(x)
+        with torch.no_grad():
+            out = module(x)
+    assert torch.allclose(out, expected)
