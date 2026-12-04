@@ -601,8 +601,7 @@ def test_masked_statistics_match_the_kept_tokens_alone(
     # the reference sees only the masked-in tokens, in every layer
     kept = token_mask.reshape(-1).to(torch.bool)
     kept_inputs = {
-        idx: [hidden[kept] for hidden in inputs]
-        for idx, inputs in layer_inputs.items()
+        idx: [hidden[kept] for hidden in inputs] for idx, inputs in layer_inputs.items()
     }
     expected = _expected_saliency(model, kept_inputs, criterion, config)
     for layer_idx, (layer_name, expected_saliency) in enumerate(expected.items()):
