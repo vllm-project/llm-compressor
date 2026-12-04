@@ -15,7 +15,7 @@ from compressed_tensors.distributed import (
     is_distributed,
     replace_module_parallel,
 )
-from compressed_tensors.offload import AsyncWriter, disable_onloading
+from compressed_tensors.offload import disable_onloading
 from compressed_tensors.quantization.lifecycle.initialize import _is_attention_module
 from compressed_tensors.quantization.utils import is_module_quantized
 from compressed_tensors.utils import patch_attr
@@ -31,6 +31,7 @@ from transformers.configuration_utils import PretrainedConfig
 
 from llmcompressor.modeling.moe.linearize import MoELinearizationRestructure
 from llmcompressor.modifiers.utils.hooks import HooksMixin
+from llmcompressor.pipelines.sequential.async_writer import AsyncWriter
 from llmcompressor.pipelines.sequential.grouping import (
     log_partitions,
     plan_subgraph_memory,

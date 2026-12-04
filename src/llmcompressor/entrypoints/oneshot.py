@@ -23,7 +23,7 @@ from compressed_tensors.base import (
     QUANTIZATION_METHOD_NAME,
 )
 from compressed_tensors.distributed import is_distributed
-from compressed_tensors.offload import AsyncWriter, set_onload_device
+from compressed_tensors.offload import set_onload_device
 from compressed_tensors.utils import getattr_chain, match_named_modules
 from loguru import logger
 from torch.utils.data import DataLoader
@@ -42,6 +42,8 @@ from llmcompressor.modeling.moe.context import moe_calibration_context
 from llmcompressor.modeling.moe.linearize import get_non_linearized_moes, linearize_moe
 from llmcompressor.modifiers.quantization.quantization.mixin import QuantizationMixin
 from llmcompressor.pipelines import CalibrationPipeline
+from llmcompressor.pipelines.sequential.async_cache import detach_async_writer
+from llmcompressor.pipelines.sequential.async_writer import AsyncWriter
 from llmcompressor.pipelines.sequential.restructure import (
     RestructureHandler,
 )
@@ -295,6 +297,9 @@ class Oneshot:
             if self.async_writer is not None:
                 self.async_writer.abort()
             raise
+        finally:
+            if self.async_writer is not None and not self.async_writer.streaming_save:
+                detach_async_writer(self.model, self.async_writer)
 
     def _remove_log_handler(self):
         """
@@ -384,15 +389,15 @@ class Oneshot:
                 session.lifecycle.recipe.modifiers, user=user_pipeline
             )
 
-            if self.model_args.streaming_save:
-                if pipeline.__class__.__name__ != "SequentialPipeline":
-                    raise ValueError(
-                        "streaming_save requires the sequential calibration pipeline"
-                    )
-                assert self.output_dir is not None
+            is_sequential = pipeline.__class__.__name__ == "SequentialPipeline"
+            if self.model_args.streaming_save and not is_sequential:
+                raise ValueError(
+                    "streaming_save requires the sequential calibration pipeline"
+                )
+            if is_sequential:
                 self.async_writer = AsyncWriter(
                     output_dir=self.output_dir,
-                    streaming_save=True,
+                    streaming_save=self.model_args.streaming_save,
                 )
                 session.state.async_writer = self.async_writer
 

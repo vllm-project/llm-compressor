@@ -2,10 +2,11 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 import json
+from importlib import import_module
 
 import pytest
 import torch
-from compressed_tensors.offload import AsyncWriter, offload_module
+from compressed_tensors.offload import offload_module
 from safetensors.torch import load_file
 from torch.utils.data import DataLoader
 from transformers import (
@@ -17,6 +18,8 @@ from transformers import (
 
 from llmcompressor.entrypoints.oneshot import Oneshot
 from llmcompressor.modifiers.gptq import GPTQModifier
+from llmcompressor.modifiers.quantization import QuantizationModifier
+from llmcompressor.pipelines.sequential.async_writer import AsyncWriter
 
 
 @pytest.mark.parametrize("config_cls", [LlamaConfig, Gemma2Config, Qwen3MoeConfig])
@@ -45,6 +48,7 @@ def test_restructured_checkpoint_matches_calibrated_model(
     model = AutoModelForCausalLM.from_config(config, attn_implementation="eager")
     model.config.name_or_path = str(source_dir)
     if disk_offload:
+        (tmp_path / "offload").mkdir()
         for module in list(model.modules()):
             if not module._parameters:
                 continue
@@ -89,6 +93,8 @@ def test_restructured_checkpoint_matches_calibrated_model(
     data = DataLoader([{"input_ids": torch.tensor([[1, 2, 3, 4]])}], batch_size=None)
     try:
         run.apply_recipe_modifiers(data)
+        assert isinstance(run.async_writer, AsyncWriter)
+        assert run.async_writer.streaming_save is streaming_save
         expected = {
             name: tensor.detach().clone() for name, tensor in model.state_dict().items()
         }
@@ -110,3 +116,64 @@ def test_restructured_checkpoint_matches_calibrated_model(
     finally:
         if run.async_writer is not None:
             run.async_writer.abort()
+
+
+@pytest.mark.parametrize("fail_save", [False, True])
+def test_regular_writer_stays_open_through_save_and_detaches_on_exit(
+    tmp_path, monkeypatch, fail_save
+):
+    config = LlamaConfig(
+        vocab_size=32,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        head_dim=8,
+    )
+    config.save_pretrained(tmp_path)
+    model = AutoModelForCausalLM.from_config(config, attn_implementation="eager")
+    model.config.name_or_path = str(tmp_path)
+    (tmp_path / "offload").mkdir()
+    for module in model.modules():
+        if module._parameters:
+            offload_module(
+                module,
+                onload_device="cpu",
+                offload_device="disk",
+                offload_dir=tmp_path / "offload",
+            )
+    run = Oneshot(
+        model=model,
+        processor=object(),
+        recipe=QuantizationModifier(
+            targets="Linear", scheme="W8A8", ignore=["lm_head"]
+        ),
+        pipeline="sequential",
+        dataset=DataLoader(
+            [{"input_ids": torch.tensor([[1, 2, 3, 4]])}], batch_size=None
+        ),
+    )
+    observed = []
+
+    def save(*, async_writer, **kwargs):
+        observed.append(async_writer)
+        assert async_writer._thread.is_alive()
+        assert not async_writer.streaming_save
+        if fail_save:
+            raise RuntimeError("injected save failure")
+
+    monkeypatch.setattr(
+        import_module("llmcompressor.entrypoints.oneshot"), "post_process", save
+    )
+    if fail_save:
+        with pytest.raises(RuntimeError, match="injected save failure"):
+            run()
+    else:
+        run()
+    assert observed == [run.async_writer]
+    assert not run.async_writer._thread.is_alive()
+    for module in model.modules():
+        for cache in (module._parameters, module._buffers):
+            assert getattr(cache, "async_writer", None) is None
+    assert all(not tensor.is_meta for tensor in model.state_dict().values())

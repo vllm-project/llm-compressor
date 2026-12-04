@@ -12,7 +12,7 @@ def test_submit_subgraph_staging_runs_for_disjoint_modules(monkeypatch):
     handler = RestructureHandler(torch.nn.Module())
     calls = []
 
-    def fake_stage(modules, restructure_handler, pin_memory=False):
+    def fake_stage(modules, restructure_handler, pin_memory=False, **kwargs):
         calls.append((modules, restructure_handler, pin_memory))
 
     monkeypatch.setattr(offload, "subgraph_stage_modules", fake_stage)

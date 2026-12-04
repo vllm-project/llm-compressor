@@ -6,8 +6,6 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Iterator
 
 import torch
-from compressed_tensors.offload import AsyncWriter
-from compressed_tensors.offload.cache import DiskCache
 from loguru import logger
 from torch.utils.data.dataloader import DataLoader
 from tqdm import tqdm
@@ -16,6 +14,8 @@ from llmcompressor.core import LifecycleCallbacks, active_session
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.pipelines.cache import IntermediatesCache
 from llmcompressor.pipelines.registry import CalibrationPipeline
+from llmcompressor.pipelines.sequential.async_cache import detach_async_writer
+from llmcompressor.pipelines.sequential.async_writer import AsyncWriter
 from llmcompressor.pipelines.sequential.error_logging import (
     compute_subgraph_sqnr,
     process_batch_error,
@@ -48,30 +48,6 @@ if TYPE_CHECKING:
     from llmcompressor.args.dataset_arguments import DatasetArguments
 
 __all__ = ["SequentialPipeline"]
-
-
-def _detach_async_writer(model: torch.nn.Module, writer: AsyncWriter):
-    """Remove a completed pipeline writer from caches retained by the model."""
-    for module in model.modules():
-        for name in ("_parameters", "_buffers"):
-            cache = getattr(module, name, None)
-            if getattr(cache, "async_writer", None) is writer:
-                cache.async_writer = None
-
-
-def _has_disk_cache(
-    model: torch.nn.Module, restructure_handler: RestructureHandler
-) -> bool:
-    # Meta targets no longer own the original offload caches. Retained sources
-    # still do, until their weights are materialized into those targets.
-    modules = list(model.modules()) + [
-        entry["source"] for entry in restructure_handler.mapping.values()
-    ]
-    return any(
-        isinstance(cache, DiskCache)
-        for module in modules
-        for cache in (module._parameters, module._buffers)
-    )
 
 
 def _get_batches(
@@ -129,7 +105,6 @@ class SequentialPipeline(CalibrationPipeline):
 
         session = active_session()
         async_writer = getattr(session.state, "async_writer", None)
-        has_disk_cache = _has_disk_cache(model, restructure_handler)
 
         # prepare model for sequential onloading
         onload_device = get_main_device()
@@ -221,18 +196,12 @@ class SequentialPipeline(CalibrationPipeline):
                 dataset_args, "stage_weights_in_pinned_memory", False
             )
 
-            # Keep disk serialization off the calibration thread when this model
-            # has disk-backed weights or streaming checkpoint output is enabled.
-            if async_writer is not None or has_disk_cache:
-                distributed_writeback_group = create_distributed_writeback_group(stack)
-                if async_writer is None:
-                    async_writer = AsyncWriter(
-                        defer_errors=distributed_writeback_group is not None
-                    )
-                    stack.enter_context(async_writer)
-                    stack.callback(_detach_async_writer, model, async_writer)
-            else:
-                distributed_writeback_group = None
+            # Oneshot owns the writer through finalization and saving. Direct
+            # pipeline callers receive the same writer for this pipeline's lifetime.
+            if async_writer is None:
+                async_writer = stack.enter_context(AsyncWriter())
+                stack.callback(detach_async_writer, model, async_writer)
+            distributed_writeback_group = create_distributed_writeback_group(stack)
             # A single worker preserves staging order and bounds staged memory.
             stage_executor = stack.enter_context(ThreadPoolExecutor(max_workers=1))
 
@@ -391,11 +360,9 @@ class SequentialPipeline(CalibrationPipeline):
             )
             # Finalization may read/update disk-backed parameters directly, so
             # submit the final partial checkpoint shard before running callbacks.
-            if async_writer is not None:
-                flush_async_writer(async_writer, distributed_writeback_group)
+            flush_async_writer(async_writer, distributed_writeback_group)
 
             # Check coverage without materializing disk-offloaded parameters.
-            if async_writer is not None:
-                validate_streaming_checkpoint(model, async_writer)
+            validate_streaming_checkpoint(model, async_writer)
 
             LifecycleCallbacks.calibration_end()
