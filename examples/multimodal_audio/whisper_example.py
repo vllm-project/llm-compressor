@@ -9,11 +9,13 @@ from transformers import (
 
 from llmcompressor import oneshot
 from llmcompressor.modifiers.gptq import GPTQModifier
+from llmcompressor.utils import load_context
 
 # Select model and load it.
 MODEL_ID = "openai/whisper-large-v3"
 
-model = WhisperForConditionalGeneration.from_pretrained(MODEL_ID)
+with load_context(WhisperForConditionalGeneration):
+    model = WhisperForConditionalGeneration.from_pretrained(MODEL_ID)
 model.config.forced_decoder_ids = None
 processor = WhisperProcessor.from_pretrained(MODEL_ID)
 
