@@ -121,7 +121,10 @@ def autowrap_forward(module: torch.nn.Module, ignore: list[str]):
     filename = f"<Autowrapped {module.__class__.__name__} {id(module)}>"
     # keep the source module's `from __future__ import annotations`: without it,
     # annotations naming TYPE_CHECKING-only imports raise NameError on exec
-    future_flags = forward_fn.__code__.co_flags & __future__.annotations.compiler_flag
+    code_obj = getattr(forward_fn, "__code__", None)
+    future_flags = (
+        code_obj.co_flags & __future__.annotations.compiler_flag if code_obj else 0
+    )
     code = compile(
         source, filename=filename, mode="exec", flags=future_flags, dont_inherit=True
     )
