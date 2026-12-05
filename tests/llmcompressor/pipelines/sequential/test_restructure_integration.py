@@ -358,7 +358,7 @@ def test_all_restructures_with_real_sequential_prefetch(
             overlapped.append(True)
         return onload(modules, restructure_handler, device)
 
-    def offload_current(modules, kwargs):
+    def offload_current(modules, kwargs, **writer_kwargs):
         for layer in model.model.layers:
             if layer in modules.values():
                 assert any(layer in epoch for epoch in calibration._epochs)
@@ -372,7 +372,7 @@ def test_all_restructures_with_real_sequential_prefetch(
                         == QuantizationStatus.COMPRESSED
                     )
                 restored_layers.append(layer)
-        return offload_modules(modules, kwargs)
+        return offload_modules(modules, kwargs, **writer_kwargs)
 
     monkeypatch.setattr(offload, "stage_module_offload", stage_source)
     monkeypatch.setattr(sequential, "onload_and_restructure_modules", onload_current)

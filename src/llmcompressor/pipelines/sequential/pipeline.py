@@ -14,16 +14,21 @@ from llmcompressor.core import LifecycleCallbacks, active_session
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.pipelines.cache import IntermediatesCache
 from llmcompressor.pipelines.registry import CalibrationPipeline
+from llmcompressor.pipelines.sequential.async_cache import detach_async_writer
+from llmcompressor.pipelines.sequential.async_writer import AsyncWriter
 from llmcompressor.pipelines.sequential.error_logging import (
     compute_subgraph_sqnr,
     process_batch_error,
 )
 from llmcompressor.pipelines.sequential.helpers import (
     compress_subgraph_modules,
+    create_distributed_writeback_group,
     find_modules_outside_graph,
+    flush_async_writer,
     handle_sequential_oom,
     partition_subgraphs,
     trace_graph,
+    validate_streaming_checkpoint,
     validate_subgraphs,
 )
 from llmcompressor.pipelines.sequential.offload import (
@@ -99,6 +104,7 @@ class SequentialPipeline(CalibrationPipeline):
         _logger = logger.patch(lambda r: r.update(function="SequentialPipeline"))
 
         session = active_session()
+        async_writer = getattr(session.state, "async_writer", None)
 
         # prepare model for sequential onloading
         onload_device = get_main_device()
@@ -190,6 +196,12 @@ class SequentialPipeline(CalibrationPipeline):
                 dataset_args, "stage_weights_in_pinned_memory", False
             )
 
+            # Oneshot owns the writer through finalization and saving. Direct
+            # pipeline callers receive the same writer for this pipeline's lifetime.
+            if async_writer is None:
+                async_writer = stack.enter_context(AsyncWriter())
+                stack.callback(detach_async_writer, model, async_writer)
+            distributed_writeback_group = create_distributed_writeback_group(stack)
             # A single worker preserves staging order and bounds staged memory.
             stage_executor = stack.enter_context(ThreadPoolExecutor(max_workers=1))
 
@@ -201,6 +213,8 @@ class SequentialPipeline(CalibrationPipeline):
                 {},
                 restructure_handler,
                 stage_weights_in_pinned_memory,
+                async_writer,
+                distributed_writeback_group,
             )
 
             for subgraph_index, subgraph in enumerate(subgraphs):
@@ -210,6 +224,8 @@ class SequentialPipeline(CalibrationPipeline):
                         subgraph_modules,
                         restructure_handler,
                         pin_memory=stage_weights_in_pinned_memory,
+                        async_writer=async_writer,
+                        distributed_group=distributed_writeback_group,
                     )
                     warnings.warn(
                         "Subgraph prefetching failed for subgraphs "
@@ -246,6 +262,8 @@ class SequentialPipeline(CalibrationPipeline):
                         subgraph_modules,
                         restructure_handler,
                         stage_weights_in_pinned_memory,
+                        async_writer,
+                        distributed_writeback_group,
                     )
 
                 #######################
@@ -323,7 +341,11 @@ class SequentialPipeline(CalibrationPipeline):
                     compress_subgraph_modules(subgraph_modules)
 
                 restructure_handler.restore_modules(subgraph_modules)
-                subgraph_offload_modules(subgraph_modules, offload_kwargs)
+                subgraph_offload_modules(
+                    subgraph_modules,
+                    offload_kwargs,
+                    async_writer=async_writer,
+                )
                 #######################
                 #### END OF ONLOAD ####
                 #######################
@@ -331,7 +353,16 @@ class SequentialPipeline(CalibrationPipeline):
             # Restore temporary conversions that weren't part of a traced subgraph,
             # such as persistent modules.
             restructure_handler.restore_modules(persistent_modules)
-            subgraph_offload_modules(persistent_modules, persistent_offload_kwargs)
+            subgraph_offload_modules(
+                persistent_modules,
+                persistent_offload_kwargs,
+                async_writer=async_writer,
+            )
+            # Finalization may read/update disk-backed parameters directly, so
+            # submit the final partial checkpoint shard before running callbacks.
+            flush_async_writer(async_writer, distributed_writeback_group)
 
-            # redundant, finish any remaining compression
+            # Check coverage without materializing disk-offloaded parameters.
+            validate_streaming_checkpoint(model, async_writer)
+
             LifecycleCallbacks.calibration_end()

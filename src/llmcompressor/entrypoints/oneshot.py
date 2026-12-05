@@ -42,6 +42,8 @@ from llmcompressor.modeling.moe.context import moe_calibration_context
 from llmcompressor.modeling.moe.linearize import get_non_linearized_moes, linearize_moe
 from llmcompressor.modifiers.quantization.quantization.mixin import QuantizationMixin
 from llmcompressor.pipelines import CalibrationPipeline
+from llmcompressor.pipelines.sequential.async_cache import detach_async_writer
+from llmcompressor.pipelines.sequential.async_writer import AsyncWriter
 from llmcompressor.pipelines.sequential.restructure import (
     RestructureHandler,
 )
@@ -226,6 +228,26 @@ class Oneshot:
         self.model_args = model_args
         self.dataset_args = dataset_args
         self.recipe_args = recipe_args
+        self.async_writer: AsyncWriter | None = None
+
+        if model_args.streaming_save:
+            if output_dir is None:
+                raise ValueError("streaming_save requires output_dir")
+            if not dataset_args.layerwise_compression:
+                raise ValueError("streaming_save requires layerwise_compression=True")
+            if not dataset_args.pipeline == "sequential":
+                raise ValueError("streaming_save requires pipeline=sequential")
+            if not model_args.save_compressed:
+                raise ValueError("streaming_save requires save_compressed=True")
+
+        # Stage runs save to a stage-specific subdirectory. Resolve this once so
+        # streaming shard writes and post-processing metadata share the same path.
+        if output_dir is not None and recipe_args.stage is not None:
+            output_dir = os.path.join(output_dir, recipe_args.stage)
+            logger.info(
+                f"Oneshot output_dir resolved to {output_dir} for stage "
+                f"{recipe_args.stage}"
+            )
         self.output_dir = output_dir
 
         # initialize the model and processor
@@ -235,6 +257,11 @@ class Oneshot:
         self.model = self.model_args.model
         self.processor = self.model_args.processor
         self.recipe = self.recipe_args.recipe
+
+        if model_args.streaming_save and getattr(
+            self.model, "_hf_peft_config_loaded", False
+        ):
+            raise ValueError("streaming_save does not support PEFT adapter checkpoints")
 
         self.validate_model(self.model)
 
@@ -250,19 +277,32 @@ class Oneshot:
 
         """
 
-        calibration_dataloader = get_calibration_dataloader(
-            self.dataset_args, self.processor
-        )
-        self.apply_recipe_modifiers(
-            calibration_dataloader=calibration_dataloader,
-            recipe_stage=self.recipe_args.stage,
-        )
-        post_process(
-            model_args=self.model_args,
-            recipe_args=self.recipe_args,
-            output_dir=self.output_dir,
-        )
-        self._remove_log_handler()
+        try:
+            calibration_dataloader = get_calibration_dataloader(
+                self.dataset_args, self.processor
+            )
+            self.apply_recipe_modifiers(
+                calibration_dataloader=calibration_dataloader,
+                recipe_stage=self.recipe_args.stage,
+            )
+            post_process(
+                model_args=self.model_args,
+                recipe_args=self.recipe_args,
+                output_dir=self.output_dir,
+                async_writer=self.async_writer,
+            )
+            if self.async_writer is not None:
+                # The source rank closes during publish; other ranks only use the
+                # shared worker for their local offload-cache writes.
+                self.async_writer.close()
+            self._remove_log_handler()
+        except BaseException:
+            if self.async_writer is not None:
+                self.async_writer.abort()
+            raise
+        finally:
+            if self.async_writer is not None and not self.async_writer.streaming_save:
+                detach_async_writer(self.model, self.async_writer)
 
     def _remove_log_handler(self):
         """
@@ -294,6 +334,7 @@ class Oneshot:
 
         session = active_session()
         session.reset()
+        session.state.async_writer = None
 
         # disable any hf hub kernels applied at load time (the
         # transformers>=5.25.0 default) before the model is touched by
@@ -357,6 +398,18 @@ class Oneshot:
             pipeline = CalibrationPipeline.from_modifiers(
                 session.lifecycle.recipe.modifiers, user=user_pipeline
             )
+
+            is_sequential = pipeline.__class__.__name__ == "SequentialPipeline"
+            if self.model_args.streaming_save and not is_sequential:
+                raise ValueError(
+                    "streaming_save requires the sequential calibration pipeline"
+                )
+            if is_sequential:
+                self.async_writer = AsyncWriter(
+                    output_dir=self.output_dir,
+                    streaming_save=self.model_args.streaming_save,
+                )
+                session.state.async_writer = self.async_writer
 
             pipeline(
                 self.model,
