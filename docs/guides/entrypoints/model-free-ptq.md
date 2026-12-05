@@ -179,11 +179,13 @@ Model-based quantization already excludes routers and embeddings implicitly (the
 | `re:.*block_sparse_moe\.gate$` | MoE routers | Mixtral, Kimi K3, dbrx, Phi, ... |
 | `re:.*moe\.gate$` | MoE routers | Step3.5, Grok |
 | `re:.*mixer\.gate$` | MoE routers | Nemotron |
-| `re:.*router$` | MoE routers | Llama 4, gpt-oss, Trinity |
+| `re:.*router$` | MoE routers | Llama 4, gpt-oss |
+| `re:.*router\.(gate\|layer\|classifier)$` | MoE routers | Trinity, Granite, JetMoE, LongCat-Flash |
+| `re:.*mlp\.gate\.wg$` | MoE routers | Hunyuan |
 | `re:.*lm_head$` | lm_head | most architectures, at any depth |
 | `re:.*embed_tokens$` | token embeddings | most architectures, including MTP layers |
 
-The router patterns only match a bare `gate`/`router` submodule, so gate projections (`gate_proj`, `gate_up_proj`), shared expert gates (`shared_expert_gate`), and attention gates (`forget_gate`) remain quantizable. All patterns are merged into the config's ignore list (entries you pass yourself are kept and not duplicated), so they are also recorded in the saved `quantization_config` and respected when the checkpoint is loaded. They are defined in `DEFAULT_IGNORE` (`llmcompressor.entrypoints.model_free.converter`).
+The router patterns only match a bare `gate`/`router` submodule, or the single linear layer a router module wraps, so gate projections (`gate_proj`, `gate_up_proj`), shared expert gates (`shared_expert_gate`), and attention gates (`forget_gate`) remain quantizable. All patterns are merged into the config's ignore list (entries you pass yourself are kept and not duplicated), so they are also recorded in the saved `quantization_config` and respected when the checkpoint is loaded. They are defined in `DEFAULT_IGNORE` (`llmcompressor.entrypoints.model_free.converter`).
 
 ## Supported Schemes
 

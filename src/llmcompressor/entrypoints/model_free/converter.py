@@ -52,16 +52,20 @@ __all__ = ["ModelFreePtqConverter", "DEFAULT_IGNORE"]
 # explicitly here.
 #
 # Patterns are matched against module names (see match_quantizable_tensors)
-# and only match a bare `gate`/`router` submodule, so similarly named gate
-# projections (`gate_proj`, `gate_up_proj`, `shared_expert_gate`,
-# `forget_gate`) remain quantizable
+# and only match a bare `gate`/`router` submodule, or the single linear
+# layer a router module wraps, so similarly named gate projections
+# (`gate_proj`, `gate_up_proj`, `shared_expert_gate`, `forget_gate`) remain
+# quantizable
 DEFAULT_IGNORE = (
     # MoE routers
     r"re:.*mlp\.gate$",  # Qwen, DeepSeek, GLM, Kimi, Cohere, OLMoE, ...
     r"re:.*block_sparse_moe\.gate$",  # Mixtral, Kimi K3, dbrx, Phi, ...
     r"re:.*moe\.gate$",  # Step3.5, Grok
     r"re:.*mixer\.gate$",  # Nemotron
-    r"re:.*router$",  # Llama 4 (feed_forward.router), gpt-oss, Trinity
+    r"re:.*router$",  # Llama 4 (feed_forward.router), gpt-oss
+    # linear layers nested inside a router module
+    r"re:.*router\.(gate|layer|classifier)$",  # Trinity, Granite, JetMoE, LongCat
+    r"re:.*mlp\.gate\.wg$",  # Hunyuan
     # lm_head and token embeddings, at any depth
     r"re:.*lm_head$",  # lm_head (also nested, e.g. model.lm_head)
     r"re:.*embed_tokens$",  # model/backbone embed_tokens, MTP embed_tokens
