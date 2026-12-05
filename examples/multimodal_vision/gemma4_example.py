@@ -8,11 +8,13 @@ from transformers import AutoProcessor, Gemma4ForConditionalGeneration, Processo
 
 from llmcompressor import oneshot
 from llmcompressor.modifiers.quantization import QuantizationModifier
+from llmcompressor.utils import load_context
 
 # Load model.
 model_id = "google/gemma-4-31B-it"
-model = Gemma4ForConditionalGeneration.from_pretrained(model_id)
-processor = AutoProcessor.from_pretrained(model_id)
+with load_context(Gemma4ForConditionalGeneration):
+    model = Gemma4ForConditionalGeneration.from_pretrained(model_id)
+    processor = AutoProcessor.from_pretrained(model_id)
 
 # Oneshot arguments
 BATCH_SIZE = 1

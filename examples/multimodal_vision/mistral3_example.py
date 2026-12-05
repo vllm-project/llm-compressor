@@ -13,11 +13,13 @@ from transformers import (
 
 from llmcompressor import oneshot
 from llmcompressor.modifiers.gptq import GPTQModifier
+from llmcompressor.utils import load_context
 
 # Load model.
 model_id = "mistralai/Mistral-Small-3.1-24B-Instruct-2503"
-model = Mistral3ForConditionalGeneration.from_pretrained(model_id)
-processor = AutoProcessor.from_pretrained(model_id)
+with load_context(Mistral3ForConditionalGeneration):
+    model = Mistral3ForConditionalGeneration.from_pretrained(model_id)
+    processor = AutoProcessor.from_pretrained(model_id)
 
 # Use a custom calibration chat template, rather than the overly-verbose default
 file_path = os.path.join(os.path.dirname(__file__), "mistral3_chat_template.json")

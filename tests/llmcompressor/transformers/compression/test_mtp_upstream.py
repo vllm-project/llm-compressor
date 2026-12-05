@@ -38,6 +38,7 @@ from llmcompressor.transformers.compression.mtp import (
     validate_mtp_copy_source,
 )
 from llmcompressor.utils import load_context
+from tests.testing_utils import match_target_names
 
 MtpModel = getattr(
     pytest.importorskip("transformers.modeling_layers"), "MtpModel", None
@@ -378,12 +379,29 @@ def test_named_mtp_quantization_saves_checkpoint_weights(
             targets.append(backbone_target)
         recipe = QuantizationModifier(scheme="FP8_DYNAMIC", targets=targets)
     oneshot(model=model, recipe=recipe)
+
+    def to_checkpoint_name(name: str) -> str:
+        # These are the checkpoint names written by the source fixtures above.
+        if not name.startswith("mtp.layers.0."):
+            return name
+        name = name.removeprefix("mtp.layers.0.")
+        if model_cls is InklingForCausalLM:
+            name = name.replace("mtp_block.", "transformer_block.").replace(
+                "eh_proj", "input_proj"
+            )
+        else:
+            name = name.removeprefix("mtp_block.")
+        return f"{projection.rpartition('.')[0]}.{name}"
+
     expected = {}
     original_targets = {}
     original_schemes = {}
+    checkpoint_names = set()
     for name, module in model.named_modules():
         if not isinstance(module, torch.nn.Linear):
             continue
+        checkpoint_name = to_checkpoint_name(name)
+        checkpoint_names.add(checkpoint_name)
         if name.startswith("mtp."):
             bits = mtp_bits if target_backbone in ("int4", "fp8") else 8
         elif name.startswith("model.layers.") and target_backbone in ("int4", "fp8"):
@@ -396,17 +414,7 @@ def test_named_mtp_quantization_saves_checkpoint_weights(
         assert module.quantization_scheme.weights.num_bits == bits, name
         original_targets[name] = list(module.quantization_scheme.targets)
         original_schemes[tuple(original_targets[name])] = bits
-        # These are the checkpoint names written by the source fixtures above.
-        if name.startswith("mtp.layers.0."):
-            name = name.removeprefix("mtp.layers.0.")
-            if model_cls is InklingForCausalLM:
-                name = name.replace("mtp_block.", "transformer_block.").replace(
-                    "eh_proj", "input_proj"
-                )
-            else:
-                name = name.removeprefix("mtp_block.")
-            name = f"{projection.rpartition('.')[0]}.{name}"
-        expected[name] = bits
+        expected[checkpoint_name] = bits
 
     for name in ("first", "second"):
         destination = tmp_path / name
@@ -430,12 +438,23 @@ def test_named_mtp_quantization_saves_checkpoint_weights(
             assert tensors[weight_name].dtype == dtype, name
         config = json.loads((destination / "config.json").read_text())
         quantization = config["quantization_config"]
-        # Target remapping is deferred: config targets retain the HF names even
-        # when the tensors above are saved under different checkpoint names.
-        assert {
-            tuple(group["targets"]): group["weights"]["num_bits"]
-            for group in quantization["config_groups"].values()
-        } == original_schemes
+        # Older compressed-tensors keeps the config targets as written (HF
+        # module names, whose remapping to checkpoint names is deferred).
+        # Newer versions instead save the checkpoint names of the quantized
+        # modules, folded into exact regexes. Either way, each group's
+        # targets must cover exactly the modules quantized to that group's
+        # bit width.
+        assert len(quantization["config_groups"]) == len(original_schemes)
+        for group in quantization["config_groups"].values():
+            bits = group["weights"]["num_bits"]
+            covered = match_target_names(group["targets"], checkpoint_names)
+            expected_names = {
+                name for name, num_bits in expected.items() if num_bits == bits
+            }
+            assert (
+                covered == expected_names
+                or original_schemes.get(tuple(group["targets"])) == bits
+            )
         for group in quantization["config_groups"].values():
             expected_format = (
                 "pack-quantized"

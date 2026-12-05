@@ -11,12 +11,13 @@ from compressed_tensors.quantization import (
     QuantizationScheme,
 )
 from compressed_tensors.utils.match import match_name
+from safetensors import safe_open
 from safetensors.torch import load_file
 
 import llmcompressor.entrypoints.model_free as _MODEL_FREE_MODULE
 from llmcompressor import model_free_ptq, oneshot
 from llmcompressor.modifiers.quantization import QuantizationModifier
-from tests.testing_utils import requires_gpu
+from tests.testing_utils import match_target_names, requires_gpu
 
 
 @pytest.mark.parametrize("max_workers", (1, 4, "auto"))
@@ -245,6 +246,23 @@ def _assert_safetensors_equal(a_path: str, b_path: str) -> bool:
         assert value_equal and dtype_equal, (key, value_equal, dtype_equal)
 
 
+def _module_names_from_checkpoint(dir_path: Path) -> set[str]:
+    """
+    Module names of a saved checkpoint, derived from its tensor names by
+    stripping the parameter each tensor belongs to (``weight``,
+    ``weight_scale``, ``weight_packed``, ...)
+    """
+    index_path = dir_path / "model.safetensors.index.json"
+    if index_path.exists():
+        with open(index_path, "r") as f:
+            tensor_names = json.load(f)["weight_map"].keys()
+    else:
+        with safe_open(dir_path / "model.safetensors", framework="pt") as f:
+            tensor_names = list(f.keys())
+
+    return {name.rsplit(".", 1)[0] for name in tensor_names}
+
+
 def _assert_qconfig_equal(a_path: str, b_path: str):
     with open(a_path, "r") as f:
         config_a: dict = json.load(f)
@@ -268,15 +286,33 @@ def _assert_qconfig_equal(a_path: str, b_path: str):
     a_schemes = list(a_config_groups.values())
     b_schemes = list(b_config_groups.values())
 
+    # both checkpoints describe the same modules (their safetensors indices
+    # were already compared), so both target lists can be resolved against
+    # the same module names
+    module_names = _module_names_from_checkpoint(Path(a_path).parent)
+
     for a_scheme, b_scheme in zip(a_schemes, b_schemes):
         # TODO: remove this pop after
         # https://github.com/vllm-project/compressed-tensors/pull/489 lands and
-        # src/llmcompressor/entrypoints/weights_ptq/helpers.py:34 is removed
+        # src/llmcompressor/entrypoints/model_free/validate.py stops
+        # writing observer fields
         a_scheme["weights"].pop("observer", None)
         b_scheme["weights"].pop("observer", None)
 
+        a_targets = a_scheme.pop("targets")
+        b_targets = b_scheme.pop("targets")
+
         assert a_scheme == b_scheme
 
+        if a_targets != b_targets:
+            # oneshot saves through compressed-tensors, which folds the
+            # targeted module names into exact regexes, while model_free_ptq
+            # keeps the targets as written. Either way, both lists must
+            # cover the same modules
+            assert match_target_names(a_targets, module_names) == match_target_names(
+                b_targets, module_names
+            )
+
         for ignore in all_ignores:
-            for target in a_scheme["targets"]:
+            for target in a_targets + b_targets:
                 assert not match_name(ignore, target)
