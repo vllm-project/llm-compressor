@@ -1,5 +1,5 @@
 from collections import defaultdict
-from typing import Iterable
+from typing import Collection, Iterable
 
 from compressed_tensors.quantization import (
     QuantizationConfig,
@@ -16,6 +16,8 @@ __all__ = [
     "has_microscale_scheme",
     "is_microscale_scheme",
     "get_fused_names",
+    "CheckpointFusedGroups",
+    "get_job_fused_names",
 ]
 
 
@@ -70,3 +72,68 @@ def get_fused_names(tensor_names: Iterable[str]) -> list[dict[str, str]]:
             fused_groups.append(fused_group)
 
     return fused_groups
+
+
+class CheckpointFusedGroups:
+    """
+    The fused groups of a checkpoint, resolved once on all of its weight names,
+    ignored ones and those of other shards included, as vLLM packs them
+
+    :param weight_names: names of all tensors in the checkpoint
+    """
+
+    def __init__(self, weight_names: Iterable[str]):
+        self.names = set(weight_names)
+        self.groups = get_fused_names(self.names)
+        # primary weight name -> names of the fused partners it loads
+        self.partners: dict[str, set[str]] = {}
+        for group in self.groups:
+            primary, *partners = group.values()
+            self.partners[primary] = set(partners)
+
+
+def get_job_fused_names(
+    tensor_names: Iterable[str],
+    quantized_names: Collection[str],
+    checkpoint: CheckpointFusedGroups | None,
+) -> list[dict[str, str]]:
+    """
+    Find the fused groups among the weights one job quantizes. A group whose
+    weights are all in the checkpoint comes from `checkpoint`. A group with a
+    weight the job created, such as an expert split from a fused tensor or a
+    weight an earlier converter wrote, is resolved among the job's tensors, as
+    is every group when `checkpoint` is None. Such a group is complete only
+    when the job holds all of its members and context layers, as it does for
+    split experts
+
+    :param tensor_names: names of the job's tensors
+    :param quantized_names: names of the weights the job quantizes
+    :param checkpoint: the checkpoint's fused groups, or None when its weight
+        names are not known
+    :return: for each group with at least two members the job quantizes, those
+        members
+    """
+    fused_groups = get_fused_names(tensor_names)
+    if checkpoint is not None:
+        fused_groups = [
+            group
+            for group in fused_groups
+            if any(name not in checkpoint.names for name in group.values())
+        ]
+        job_grouped = {name for group in fused_groups for name in group.values()}
+        fused_groups += [
+            group
+            for group in checkpoint.groups
+            if job_grouped.isdisjoint(group.values())
+        ]
+
+    groups = []
+    for fused_group in fused_groups:
+        members = {
+            layer: name
+            for layer, name in fused_group.items()
+            if name in quantized_names
+        }
+        if len(members) > 1:
+            groups.append(members)
+    return groups

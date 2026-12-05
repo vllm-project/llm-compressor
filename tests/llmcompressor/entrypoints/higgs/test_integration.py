@@ -9,7 +9,9 @@ from compressed_tensors.quantization import (
     QuantizationScheme,
     preset_name_to_scheme,
 )
+from loguru import logger
 
+import llmcompressor.entrypoints.higgs.base as higgs_base
 from llmcompressor.entrypoints.higgs import (
     HiggsMSECollectorConverter,
     compute_fused_layer_mse,
@@ -18,6 +20,14 @@ from llmcompressor.entrypoints.higgs import (
 )
 from llmcompressor.entrypoints.higgs.utils import UNQUANTIZED_SCHEME
 from llmcompressor.entrypoints.model_free.validate import validate_config
+
+OLMO_ATTN = "model.layers.0.linear_attn"
+OLMO_GROUP = [f"{OLMO_ATTN}.{n}" for n in ("q_proj", "k_proj", "v_proj", "g_proj")]
+OLMO_CONTEXT = [f"{OLMO_ATTN}.a_proj", f"{OLMO_ATTN}.b_proj"]
+MLA = "model.layers.0.attention"
+MLA_LAYERS = [f"{MLA}.{n}" for n in ("q_a_proj", "kv_a_proj_with_mqa", "g_proj")]
+KDA = "model.layers.1.attention"
+KDA_LAYERS = [f"{KDA}.{n}" for n in ("q_proj", "k_proj", "v_proj", "b_proj")]
 
 
 @pytest.fixture
@@ -240,3 +250,148 @@ def test_alpha_heuristic_layer_types():
     attn_alpha = alphas["model.layers.0.self_attn.q_proj"]
     # Embedding should be highest
     assert embed_alpha > attn_alpha
+
+
+def _decreasing_tensors(names):
+    """Weights whose scale decreases by 10x per name, so the first name of a
+    fused group sets its global scale"""
+    generator = torch.Generator().manual_seed(0)
+    return {
+        f"{name}.weight": torch.randn(32, 32, generator=generator) * 10**-index
+        for index, name in enumerate(names)
+    }
+
+
+@pytest.fixture
+def solved_groups(monkeypatch):
+    """The fused groups that create_config passes to the ILP"""
+    groups = []
+
+    def solve_ilp(mse_matrix, fused_groups, candidate_schemes, **kwargs):
+        groups.extend(fused_groups)
+        return {name: candidate_schemes[0] for name in mse_matrix}
+
+    monkeypatch.setattr(higgs_base, "solve_ilp_mixed_precision", solve_ilp)
+    return groups
+
+
+def test_mse_collector_sees_fused_context_in_other_shards():
+    """
+    OLMo-Hybrid q/k/v/g_proj are fused only next to a_proj and b_proj, which
+    can be stored in another shard
+    """
+    collector = HiggsMSECollectorConverter(candidate_schemes=["NVFP4A16"], ignore=[])
+    collector.set_weight_names({f"{name}.weight" for name in OLMO_GROUP + OLMO_CONTEXT})
+
+    tensors = _decreasing_tensors(OLMO_GROUP)
+    collector.process(tensors)
+
+    # g_proj is measured with the global scale of the whole group
+    scheme = collector.candidate_schemes["NVFP4A16"]
+    group_mse = compute_fused_layer_mse(tensors, scheme)
+    for name in OLMO_GROUP:
+        assert collector.mse_matrix[name]["NVFP4A16"] == pytest.approx(
+            group_mse[f"{name}.weight"]
+        )
+
+
+def test_mse_collector_sees_ignored_fused_context_in_the_shard(solved_groups):
+    """
+    Without set_weight_names, ignored layers of the shard are context too, in
+    process() and in the ILP groups of create_config()
+    """
+    collector = HiggsMSECollectorConverter(
+        candidate_schemes=["NVFP4A16"], ignore=OLMO_CONTEXT
+    )
+    tensors = _decreasing_tensors(OLMO_GROUP + OLMO_CONTEXT)
+    messages = []
+    handler_id = logger.add(messages.append, level="WARNING", format="{message}")
+    try:
+        collector.process(tensors)
+    finally:
+        logger.remove(handler_id)
+    collector.create_config()
+
+    scheme = collector.candidate_schemes["NVFP4A16"]
+    group_mse = compute_fused_layer_mse(
+        {f"{name}.weight": tensors[f"{name}.weight"] for name in OLMO_GROUP}, scheme
+    )
+    for name in OLMO_GROUP:
+        assert collector.mse_matrix[name]["NVFP4A16"] == pytest.approx(
+            group_mse[f"{name}.weight"]
+        )
+    assert solved_groups == [OLMO_GROUP]
+    # the shard's tensors can miss context layers stored in other shards
+    assert any("set_weight_names" in message for message in messages)
+
+
+def test_mse_collector_solves_groups_across_shards(solved_groups):
+    """
+    Without a microscale candidate, fused partners are not loaded into one job,
+    and the ILP still gets the whole group
+    """
+    attn = "model.layers.0.self_attn"
+    collector = HiggsMSECollectorConverter(
+        candidate_schemes=["W4A16", "W8A16"], ignore=[]
+    )
+    q_proj = _decreasing_tensors([f"{attn}.q_proj"])
+    k_v_proj = _decreasing_tensors([f"{attn}.k_proj", f"{attn}.v_proj"])
+    collector.set_weight_names(set(q_proj) | set(k_v_proj))
+    collector.process(q_proj)
+    collector.process(k_v_proj)
+    collector.create_config()
+
+    assert solved_groups == [[f"{attn}.{n}" for n in ("q_proj", "k_proj", "v_proj")]]
+
+
+def test_mse_collector_sees_ignored_fused_context(solved_groups):
+    """The ILP keeps a fused group whose context layers are ignored"""
+    collector = HiggsMSECollectorConverter(
+        candidate_schemes=["NVFP4A16"], ignore=OLMO_CONTEXT
+    )
+    tensors = _decreasing_tensors(OLMO_GROUP + OLMO_CONTEXT)
+    collector.set_weight_names(set(tensors))
+    collector.process(tensors)
+    collector.create_config()
+
+    assert solved_groups == [OLMO_GROUP]
+
+
+@pytest.mark.parametrize(
+    "layers, ignore, expected",
+    [
+        # an ignored layer leaves the other members of its group fused
+        (MLA_LAYERS, [MLA_LAYERS[0]], [MLA_LAYERS[1:]]),
+        # Kimi delta attention with f_a_proj ignored still packs b_proj with
+        # q/k/v, as model_free_ptq does. vLLM's compressed-tensors loader
+        # rejects a packed layer with some shards ignored (should_ignore_layer)
+        (KDA_LAYERS + [f"{KDA}.f_a_proj"], [f"{KDA}.f_a_proj"], [KDA_LAYERS]),
+    ],
+)
+def test_mse_collector_ignored_fused_member(solved_groups, layers, ignore, expected):
+    """
+    Groups are resolved with the ignored layers, as vLLM packs them, and only
+    their quantized members are fused
+    """
+    collector = HiggsMSECollectorConverter(
+        candidate_schemes=["NVFP4A16"], ignore=ignore
+    )
+    tensors = _decreasing_tensors(layers)
+    collector.set_weight_names(set(tensors))
+    collector.process(tensors)
+    collector.create_config()
+    assert solved_groups == expected
+
+    # each layer is measured with the global scale of its group, or its own
+    scheme = collector.candidate_schemes["NVFP4A16"]
+    groups = expected + [
+        [name] for name in collector.mse_matrix if not any(name in g for g in expected)
+    ]
+    for group in groups:
+        group_mse = compute_fused_layer_mse(
+            {name: tensors[f"{name}.weight"] for name in group}, scheme
+        )
+        for name in group:
+            assert collector.mse_matrix[name]["NVFP4A16"] == pytest.approx(
+                group_mse[name]
+            ), name

@@ -132,7 +132,10 @@ related weight groups (e.g. qkv projections, gate/up projections).
 `model_free_ptq` handles this fusion directly, so no preprocessing step is
 required — run it just like the non-microscale schemes above. The fused groups
 are defined by `FUSED_MODULE_MAPPINGS` in `llmcompressor.observers.fused_mappings`,
-which `oneshot` uses as well.
+which `oneshot` uses as well. They are resolved on all weight names of the
+checkpoint, so a layer that decides a group, such as OLMo-Hybrid `a_proj` and
+`b_proj` next to `q_proj`/`k_proj`/`v_proj`/`g_proj`, counts even when it is
+ignored or stored in another shard.
 
 ```python
 from llmcompressor import model_free_ptq

@@ -41,7 +41,8 @@ from llmcompressor.entrypoints.higgs.utils import (
 )
 from llmcompressor.entrypoints.model_free.converter import split_fused_moe_experts
 from llmcompressor.entrypoints.model_free.microscale import (
-    get_fused_names,
+    CheckpointFusedGroups,
+    get_job_fused_names,
     is_microscale_scheme,
 )
 
@@ -85,7 +86,10 @@ class HiggsMSECollectorConverter(Converter):
         self.layer_sizes: dict[str, int] = {}
         self.ilp_solution: dict[str, str] = {}
         self.optimal_config: Optional[QuantizationConfig] = None
-        self._fused_partners: Optional[dict[str, set[str]]] = None
+        # the checkpoint's fused groups, from set_weight_names
+        self._checkpoint: Optional[CheckpointFusedGroups] = None
+        # names of the tensors process() saw, ignored ones included
+        self._tensor_names: set[str] = set()
 
     def _resolve_schemes(
         self, schemes: list[Union[str, QuantizationScheme]]
@@ -164,7 +168,18 @@ class HiggsMSECollectorConverter(Converter):
             for tensor_name in tensor_to_module
             if tensors[tensor_name].ndim == 2
         }
-        fused_groups = get_fused_names(matrix_tensor_names)
+        if self._checkpoint is None and any(
+            is_microscale_scheme(scheme) for scheme in self.candidate_schemes.values()
+        ):
+            logger.warning(
+                "Fused groups are resolved among this shard's tensors, which can "
+                "miss layers stored in other shards. Call set_weight_names with "
+                "the checkpoint's weight names first, as get_higgs_config() does"
+            )
+        fused_groups = get_job_fused_names(
+            tensors, matrix_tensor_names, self._checkpoint
+        )
+        self._tensor_names.update(tensors)
 
         for tensor_name in matrix_tensor_names:
             module_name = tensor_to_module[tensor_name]
@@ -219,9 +234,15 @@ class HiggsMSECollectorConverter(Converter):
             list(self.mse_matrix.keys()), self.layer_sizes
         )
 
+        # resolved over every shard, as a group's layers can be measured in
+        # different jobs when no candidate scheme is microscale
         fused_groups = [
             [tensor_name.removesuffix(".weight") for tensor_name in group.values()]
-            for group in get_fused_names(f"{name}.weight" for name in self.mse_matrix)
+            for group in get_job_fused_names(
+                self._tensor_names,
+                {f"{name}.weight" for name in self.mse_matrix},
+                self._checkpoint,
+            )
         ]
 
         def _bitwidths(attr):
@@ -280,21 +301,18 @@ class HiggsMSECollectorConverter(Converter):
         ):
             return set()
 
-        if self._fused_partners is None:
+        if self._checkpoint is None:
             raise ValueError(
                 "HIGGS fused dependency resolution requires the complete "
                 "checkpoint weight map for microscale schemes. This is supplied "
                 "automatically by get_higgs_config(); direct collector use must "
                 "provide checkpoint names before building inverse weight maps."
             )
-        return set(self._fused_partners.get(weight_name, ()))
+        return set(self._checkpoint.partners.get(weight_name, ()))
 
     def set_weight_names(self, weight_names: set[str]) -> None:
-        """Precompute fused dependencies from the complete checkpoint index."""
-        self._fused_partners = {}
-        for fused_group in get_fused_names(weight_names):
-            primary, *partners = fused_group.values()
-            self._fused_partners[primary] = set(partners)
+        """Precompute fused groups and dependencies from the checkpoint index."""
+        self._checkpoint = CheckpointFusedGroups(weight_names)
 
 
 # ---------------------------------------------------------------------------
