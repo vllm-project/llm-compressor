@@ -9,6 +9,10 @@ from torch.utils.data import DataLoader
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import active_session
+from llmcompressor.modeling.moe.context import (
+    get_calibrate_all_experts_flag,
+    moe_calibration_context,
+)
 from llmcompressor.pipelines.sequential.pipeline import SequentialPipeline
 
 # known signal and noise for predictable SQNR
@@ -184,3 +188,45 @@ def test_disabled_propagate_false(
     )
 
     assert _sqnr_values(messages) == []
+
+
+@pytest.mark.parametrize(
+    ("propagate_error", "log_sequential_error"),
+    [(True, False), (False, True)],
+)
+def test_propagation_uses_router_without_changing_calibration(
+    monkeypatch,
+    fake_pipeline,
+    fake_subgraphs,
+    fake_dataloader,
+    propagate_error,
+    log_sequential_error,
+):
+    model, _ = fake_pipeline
+    calls = {id(subgraph): [] for subgraph in fake_subgraphs}
+    original_forward = FakeSubgraph.forward
+
+    def record_moe_context(self, model, **kwargs):
+        calls[id(self)].append(get_calibrate_all_experts_flag())
+        return original_forward(self, model, **kwargs)
+
+    monkeypatch.setattr(FakeSubgraph, "forward", record_moe_context)
+    with (
+        patch(f"{_PIPELINE}.infer_sequential_targets", return_value=["Linear"]),
+        patch(f"{_PIPELINE}.partition_subgraphs", return_value=fake_subgraphs),
+        moe_calibration_context(),
+    ):
+        SequentialPipeline()(
+            model,
+            fake_dataloader,
+            DatasetArguments(
+                propagate_error=propagate_error,
+                log_sequential_error=log_sequential_error,
+            ),
+        )
+        assert get_calibrate_all_experts_flag()
+
+    expected = [True] * NUM_BATCHES + [False] * NUM_BATCHES
+    for subgraph in fake_subgraphs[:-1]:
+        assert calls[id(subgraph)] == expected
+    assert calls[id(fake_subgraphs[-1])][:NUM_BATCHES] == [True] * NUM_BATCHES

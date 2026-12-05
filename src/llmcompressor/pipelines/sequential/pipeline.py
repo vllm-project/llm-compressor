@@ -17,6 +17,7 @@ from torch.utils.data.dataloader import DataLoader
 from tqdm import tqdm
 
 from llmcompressor.core import LifecycleCallbacks, active_session
+from llmcompressor.modeling.moe.context import moe_calibration_context
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.pipelines.cache import IntermediatesCache
 from llmcompressor.pipelines.registry import CalibrationPipeline
@@ -298,7 +299,12 @@ class SequentialPipeline(CalibrationPipeline):
                     # per-batch signal/noise power for SQNR (for
                     # log_sequential_error)
                     batch_powers: list[tuple[float, float]] = []
-                    with HooksMixin.disable_hooks():
+                    # Without calibration hooks, experts outside the router's selection
+                    # contribute nothing to the propagated output.
+                    with (
+                        HooksMixin.disable_hooks(),
+                        moe_calibration_context(enabled=False),
+                    ):
                         for batch_idx, inputs in _get_batches(
                             activations, num_batches, subgraph.input_names, prop_desc
                         ):
