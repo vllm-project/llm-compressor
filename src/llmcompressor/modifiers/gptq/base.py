@@ -399,9 +399,12 @@ class GPTQModifier(Modifier, QuantizationMixin):
                     blocksize=self.block_size,
                     percdamp=self.dampening_frac,
                 )
+                # Read each batch result back once to avoid per-module device syncs.
+                batch_losses = losses.tolist()
+                batch_rtn_fallbacks = used_rtn_fallback.tolist()
                 for index, comp_logger in enumerate(comp_loggers):
-                    comp_logger.set_results(name="GPTQ", loss=losses[index].item())
-                    if used_rtn_fallback[index].item():
+                    comp_logger.set_results(name="GPTQ", loss=batch_losses[index])
+                    if batch_rtn_fallbacks[index]:
                         self._rtn_fallback_module_names.append(names[index])
 
                 ctx_stack.close()
