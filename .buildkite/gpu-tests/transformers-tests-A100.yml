@@ -1,9 +1,9 @@
 steps:
-  - group: ":test_tube: Transformers Tests (L4)"
+  - group: ":test_tube: Transformers Tests (A100)"
     steps:
       - label: ":python: Transformers Tests py{{matrix.python}}"
         agents:
-          queue: RedHat-L4-GCP
+          queue: RedHat-A100-WDC
 
         retry:
           automatic:
@@ -17,8 +17,13 @@ steps:
         plugins:
           - kubernetes:
               podSpec:
+                serviceAccountName: buildkite-anyuid
+                securityContext:
+                  fsGroup: 0
+                  runAsUser: 0
+                  runAsGroup: 0
                 nodeSelector:
-                  pool: L4solo
+                  vllm.ci/gpu-pool: upstream-ci-h100
 
                 containers:
                   - name: tests
@@ -32,7 +37,7 @@ steps:
                         nvidia.com/gpu: 1
 
                     volumeMounts:
-                      - name: model-cache
+                      - name: ci-cache
                         mountPath: /model-cache
                         readOnly: false
                       - name: devshm
@@ -41,11 +46,17 @@ steps:
                     env:
                       - name: PYTHON_VERSION
                         value: "{{matrix.python}}"
+                      - name: HF_TOKEN
+                        valueFrom:
+                          secretKeyRef:
+                            name: hf-token-secret
+                            key: token
 
                 volumes:
-                  - name: model-cache
-                    persistentVolumeClaim:
-                      claimName: buildkite-podpvc-ssd-blue
+                  - name: ci-cache
+                    hostPath:
+                      path: /var/mnt/ci-cache
+                      type: DirectoryOrCreate
                   - name: devshm
                     emptyDir:
                       medium: Memory
