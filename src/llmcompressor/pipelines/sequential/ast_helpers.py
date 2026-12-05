@@ -1,3 +1,5 @@
+import __future__
+
 import ast
 import contextlib
 import inspect
@@ -117,7 +119,15 @@ def autowrap_forward(module: torch.nn.Module, ignore: list[str]):
 
     # compile new forward function from autowrapped code
     filename = f"<Autowrapped {module.__class__.__name__} {id(module)}>"
-    code = compile(source, filename=filename, mode="exec")
+    # keep the source module's `from __future__ import annotations`: without it,
+    # annotations naming TYPE_CHECKING-only imports raise NameError on exec
+    code_obj = getattr(forward_fn, "__code__", None)
+    future_flags = (
+        code_obj.co_flags & __future__.annotations.compiler_flag if code_obj else 0
+    )
+    code = compile(
+        source, filename=filename, mode="exec", flags=future_flags, dont_inherit=True
+    )
     with append_autowrap_source_on_fail():
         exec(code, namespace)  # ensure ns of functions is the same ns as torch.fx.wrap
 
