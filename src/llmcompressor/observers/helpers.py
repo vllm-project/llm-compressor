@@ -7,6 +7,10 @@ effects and understanding model behavior during quantization and
 pruning operations.
 """
 
+import contextlib
+from collections.abc import Iterator
+from contextvars import ContextVar
+
 import torch
 from compressed_tensors.quantization import QuantizationArgs, QuantizationStrategy
 from compressed_tensors.quantization.utils import (
@@ -20,10 +24,60 @@ from llmcompressor.observers.fused_mappings import get_fused_layers
 __all__ = [
     "flatten_for_calibration",
     "fuse_weight_observers",
+    "get_calibration_batch",
+    "calibration_batch",
+    "sample_lengths_from_position_ids",
     "ACTIVATION_OBS",
 ]
 
 ACTIVATION_OBS = ("input", "output", "q", "k", "v")
+
+_CALIBRATION_BATCH: ContextVar[tuple[int | None, list[int] | None]] = ContextVar(
+    "calibration_batch", default=(None, None)
+)
+
+
+@contextlib.contextmanager
+def calibration_batch(
+    batch_size: int | None, packed_lengths: list[int] | None = None
+) -> Iterator[None]:
+    """Provide observers with the input row count and any packed sequence lengths."""
+    token = _CALIBRATION_BATCH.set((batch_size, packed_lengths))
+    try:
+        yield
+    finally:
+        _CALIBRATION_BATCH.reset(token)
+
+
+def get_calibration_batch() -> tuple[int | None, list[int] | None]:
+    """Return the known text batch size and optional lengths of packed samples."""
+    return _CALIBRATION_BATCH.get()
+
+
+def sample_lengths_from_position_ids(
+    position_ids: torch.Tensor | None,
+) -> list[int] | None:
+    """
+    Read the lengths of the samples packed into one row from its position ids, which
+    restart at 0 at the start of every sample
+
+    :param position_ids: position ids of a batch, of shape (1, seq_len)
+    :return: lengths of the samples in order, or None if the batch is not one row
+        holding more than one sample
+    """
+    if (
+        not isinstance(position_ids, torch.Tensor)
+        or position_ids.dim() != 2
+        or position_ids.size(0) != 1
+    ):
+        return None
+
+    starts = (position_ids[0] == 0).nonzero().flatten().tolist()
+    if len(starts) < 2 or starts[0] != 0:
+        return None
+
+    ends = starts[1:] + [position_ids.size(1)]
+    return [end - start for start, end in zip(starts, ends)]
 
 
 def flatten_for_calibration(
