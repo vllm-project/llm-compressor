@@ -87,6 +87,58 @@ class Model:
 PACKED_PAIR_VALUES = """
 packed_modules_mapping = {"gate_up_proj": ("gate_proj", "up_proj")}
 """
+# the following are cut from vLLM main (f8d351340), where they made false groups
+# Inkling 2 DSpark lists its stacked params in (sub, packed, shard) order
+STACKED_REVERSED = """
+class Inkling2DSpark:
+    _stacked = (
+        (".q_proj.", ".qkv_proj.", "q"),
+        (".k_proj.", ".qkv_proj.", "k"),
+        (".v_proj.", ".qkv_proj.", "v"),
+        (".k_proj_ctx.", ".kv_proj_ctx.", 0),
+        (".v_proj_ctx.", ".kv_proj_ctx.", 1),
+        (".gate_proj.", ".gate_up_proj.", 0),
+        (".up_proj.", ".gate_up_proj.", 1),
+    )
+"""
+# Mistral Large 4 renames w2 to down_proj with shard -1
+STACKED_RENAME = """
+_STACKED_PARAMS: list[tuple[str, str, int]] = [
+    (".gate_up_proj.", ".w1.", 0),
+    (".gate_up_proj.", ".w3.", 1),
+    (".down_proj.", ".w2.", -1),
+]
+"""
+# Inkling 2 stacks its q/k/v input norms beside the attention projections
+STACKED_NORMS = """
+class Inkling2ForCausalLM:
+    _shards = {
+        ".attn.wq_du.": (".attn.qkvr.", 0),
+        ".attn.wr_du.": (".attn.qkvr.", 1),
+        ".q_input_norm.": (".attn_norm.", 0),
+        ".k_input_norm.": (".attn_norm.", 1),
+        ".v_input_norm.": (".attn_norm.", 2),
+    }
+"""
+# rename tables whose entries look like stacked params
+RENAME_TABLES = """
+weights_mapping = {".a_proj.": (".b_proj.", 0)}
+prefix_mapping = [("model.", "language_model.", 0)]
+"""
+# Step5 packs q/k/v into several groups, and Kimi K3 and Qwen3.5 use a variable
+# and a tuple of indices as shard ids
+STACKED_SHARED_SUBS = """
+_STEP5_WEIGHT_SHARDS = (
+    ("qkvg_proj", "q_proj", 0),
+    ("qkvg_proj", "k_proj", 1),
+    ("qkv_proj", "q_proj", "q"),
+    ("qkv_proj", "k_proj", "k"),
+)
+
+def load_weights(self, weights):
+    stacked_params_mapping = [(".in_proj_qkvgfab", ".b_proj", beta_shard_id)]
+    load(orig_to_new_stacked={".in_proj_qkv": (".in_proj_qkvz", (0, 1, 2))})
+"""
 
 
 @pytest.mark.parametrize(
@@ -146,6 +198,29 @@ packed_modules_mapping = {"gate_up_proj": ("gate_proj", "up_proj")}
             [],
             id="packed-pair-values",
         ),
+        pytest.param(STACKED_REVERSED, [], [], id="stacked-reversed"),
+        pytest.param(
+            STACKED_RENAME, [], [("gate_up_proj", ["w1", "w3"])], id="stacked-rename"
+        ),
+        pytest.param(
+            STACKED_NORMS,
+            [],
+            [("attn.qkvr", ["attn.wq_du", "attn.wr_du"])],
+            id="stacked-norms",
+        ),
+        pytest.param(RENAME_TABLES, [], [], id="rename-tables"),
+        pytest.param(
+            STACKED_SHARED_SUBS,
+            [],
+            [
+                ("qkvg_proj", ["q_proj", "k_proj"]),
+                ("qkv_proj", ["q_proj", "k_proj"]),
+                ("in_proj_qkvgfab", ["b_proj"]),
+                ("in_proj_qkvz", ["in_proj_qkv"]),
+            ],
+            id="stacked-shared-subs",
+        ),
+        pytest.param("", [], [], id="empty"),
     ],
 )
 def test_collect_file(source, packed, stacked):
@@ -163,6 +238,11 @@ class CrossAttention(nn.Module):
         self.attn: Attention
         self.attn_proj = make_layer(1, 1)
         other.k_proj = ColumnParallelLinear(1, 1)
+        # documented limits: tuple targets, setattr() and variables are not seen
+        self.a_proj, self.b_proj = ColumnParallelLinear(1, 1), RowParallelLinear(1, 1)
+        setattr(self, "c_proj", ColumnParallelLinear(1, 1))
+        layer = ColumnParallelLinear(1, 1)
+        self.d_proj = layer
 
     class Gate(nn.Module):
         def __init__(self):
@@ -173,6 +253,10 @@ class MLP(nn.Module):
         self.down_proj = RowParallelLinear(1, 1)
         self.experts = nn.ModuleList([RowParallelLinear(1, 1) for _ in range(2)])
 
+class InheritedMLP(MLP):
+    # documented limit: inherited layers are not seen
+    pass
+
 class Model(nn.Module):
     packed_modules_mapping = {"kv_proj": ["k_proj", "v_proj"]}
 """
@@ -180,8 +264,8 @@ class Model(nn.Module):
 
 def test_collect_modules():
     """
-    The linear layers each class assigns to self, not those of a nested class
-    or of a container of linear layers
+    The linear layers each class assigns to self, not those of a nested class,
+    of a container of linear layers or of a base class
     """
     assert collect_modules(MODULE_LAYERS) == [
         ("CrossAttention", ["g_proj", "kv_proj", "out_proj", "q_proj"]),
@@ -191,7 +275,11 @@ def test_collect_modules():
 
 
 def test_snapshot_keeps_the_modules_that_pack_layers():
-    snapshot = build_snapshot("abc123", {"m.py": MODULE_LAYERS})
+    # documented limit: a class of a file that declares no packed group is not
+    # kept, even when it builds a layer that another file packs
+    other = "class Other:\n    def __init__(self):\n"
+    other += "        self.kv_proj = MergedColumnParallelLinear(1, [1, 1])\n"
+    snapshot = build_snapshot("abc123", {"m.py": MODULE_LAYERS, "n.py": other})
     assert snapshot["modules"] == [
         {
             "file": "m.py",
@@ -229,6 +317,14 @@ packed_modules_mapping = {"qkv_proj": ["q_proj", "k_proj"]}
                 "files": ["a.py", "b.py"],
             },
         ],
+        "modules": [],
+    }
+
+
+def test_empty_snapshot():
+    assert build_snapshot("abc123", {}) == {
+        "vllm_commit": "abc123",
+        "groups": [],
         "modules": [],
     }
 
@@ -291,6 +387,22 @@ def test_reads_model_files_from_git_not_the_worktree(tmp_path):
 
     assert len(commit) == 40
     assert sources == {"vllm/models/llama.py": "x = 1\n"}
+
+
+def test_reads_the_one_model_directory_present(tmp_path):
+    repo = _repo(tmp_path, {"vllm/model_executor/models/llama.py": "x = 1\n"})
+
+    _, sources = read_model_files(repo, "HEAD")
+
+    assert sources == {"vllm/model_executor/models/llama.py": "x = 1\n"}
+
+
+@pytest.mark.parametrize("rev", ["missing", "--output=x"])
+def test_a_bad_rev_stops_with_an_error(tmp_path, rev):
+    repo = _repo(tmp_path, {"vllm/models/llama.py": "x = 1\n"})
+
+    with pytest.raises(SystemExit, match=f"{rev} is not a commit in"):
+        read_model_files(repo, rev)
 
 
 def test_missing_model_directories_stop_with_an_error(tmp_path):

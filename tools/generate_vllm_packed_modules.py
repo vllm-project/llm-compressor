@@ -3,25 +3,39 @@
 Collect the linear-layer groups that vLLM packs into one weight, for the
 FUSED_MODULE_MAPPINGS contract test.
 
-Reads the model definitions of a vLLM git checkout at one commit and writes
-every group declared by a literal `packed_modules_mapping` dict (also one
-merged into another mapping with `|`), a literal
-`stacked_params_mapping` style list of (packed, sub, shard) tuples, or a
-literal `orig_to_new_stacked` dict (both of kind "stacked_params_mapping").
-Stacked tuples are merged per function or class body, so tuples appended under
-a condition join the group they extend. Groups are keyed by packed name and set
-of sub names, relative to their common parent, and each one lists the files
-that declare it.
+Reads the Python files under vllm/model_executor/models and vllm/models of
+a vLLM git checkout at one commit, and writes every group that one of them
+declares in a literal:
+- a `packed_modules_mapping` dict, also one merged into another mapping with
+  `|` (kind "packed_modules_mapping")
+- a list of (packed, sub, shard) tuples assigned to a name such as
+  `stacked_params_mapping`, `mla_params_mapping` or `_STEP5_WEIGHT_SHARDS`, or
+  an `orig_to_new_stacked` dict of {sub: (packed, shard)} entries (kind
+  "stacked_params_mapping"). The shard must be an id that vLLM weight loaders
+  take: a non-negative index, a name such as "q", a tuple of indices or a
+  variable. Entries with a negative shard (renames), entries that name a norm,
+  and lists in (sub, packed, shard) order are skipped
+Stacked entries are merged per function or class body, so entries appended
+under a condition join the group they extend. Groups are keyed by packed name
+and set of sub names, relative to their common parent, and each one lists the
+files that declare it.
 
 It also writes the linear layers that each class of those files assigns to
 `self`, e.g. `self.kv_proj = MergedColumnParallelLinear(...)`, for the classes
 that construct one of their file's packed layers. They tell which layers sit
-next to each other in a module, which the packed groups alone do not. Limits:
-layers that a class builds under mutually exclusive conditions are merged
-into one set (e.g. Bailing MoE V3 qkv_proj and b_proj, or qkvb_proj), layers
-assigned through a tuple, walrus or setattr() target, built by a helper call
-or inherited from a base class are not seen, and only classes of the file that
-declares the packed groups are scanned.
+next to each other in a module, which the packed groups alone do not.
+
+Limits:
+- Only literals are read. Packing that vLLM derives at run time, such as the
+  fusers of its Transformers backend (vllm/model_executor/models/transformers),
+  is not seen, and neither are groups a file builds from variables.
+- Layers built outside the model directories, e.g. the delta attention modules
+  under vllm/model_executor/layers, are not scanned, and only the classes of a
+  file that declares packed groups are.
+- A class's layers are merged over all its branches, so layers built under
+  mutually exclusive conditions land in one set. Layers assigned through a
+  tuple target or setattr(), built by a helper call or from a variable, or
+  inherited from a base class are not seen.
 
 Usage:
     python tools/generate_vllm_packed_modules.py /path/to/vllm --rev <commit>
@@ -33,7 +47,9 @@ import io
 import json
 import subprocess
 import tarfile
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 MODEL_DIRS = ("vllm/model_executor/models", "vllm/models")
 DEFAULT_OUTPUT = (
@@ -56,9 +72,12 @@ def _is_packed_name(name: str) -> bool:
 
 
 def _is_stacked_name(name: str) -> bool:
-    # stacked_params_mapping, mla_params_mapping, _STEP5_WEIGHT_SHARDS, ...
+    # stacked_params_mapping, mla_params_mapping, indexer_fused_mapping,
+    # _STEP5_WEIGHT_SHARDS, ..., but not a rename table such as weights_mapping
     name = name.lower()
-    return "stacked" in name or name.endswith(("mapping", "mappings", "shards"))
+    return "stacked" in name or name.endswith(
+        ("params_mapping", "fused_mapping", "shards")
+    )
 
 
 def _str(node: ast.AST) -> str | None:
@@ -83,22 +102,43 @@ def _packed_groups(node: ast.AST) -> list[tuple[str, list[str]]]:
     return groups
 
 
-def _pair(packed: ast.AST, sub: ast.AST) -> list[tuple[str, str]]:
+def _is_shard_id(node: ast.AST) -> bool:
+    """A shard id that vLLM weight loaders take: a non-negative index, a name
+    such as "q", a tuple of indices or a variable. A negative id, e.g. in
+    `(".down_proj.", ".w2.", -1)`, marks a rename"""
+    if isinstance(node, ast.Tuple):
+        return bool(node.elts) and all(map(_is_shard_id, node.elts))
+    if isinstance(node, ast.Constant):
+        value = node.value
+        if isinstance(value, str):
+            return bool(value)
+        return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    return isinstance(node, ast.Name)
+
+
+def _is_norm(name: str) -> bool:
+    # q_input_norm, kv_a_layernorm: norms, which vLLM may stack but not quantize
+    return any(part.endswith("norm") for part in name.split("."))
+
+
+def _pair(packed: ast.AST, sub: ast.AST, shard: ast.AST) -> list[tuple[str, str]]:
     packed, sub = _str(packed), _str(sub)
-    return [(packed, sub)] if packed and sub else []
+    if packed and sub and _is_shard_id(shard) and not _is_norm(packed + "." + sub):
+        return [(packed, sub)]
+    return []
 
 
 def _shard_pair(node: ast.AST) -> list[tuple[str, str]]:
     """(packed, sub) of a `(packed, sub, shard)` tuple"""
     if isinstance(node, ast.Tuple) and len(node.elts) == 3:
-        return _pair(node.elts[0], node.elts[1])
+        return _pair(*node.elts)
     return []
 
 
 def _dict_pair(sub: ast.AST, value: ast.AST) -> list[tuple[str, str]]:
     """(packed, sub) of a `{sub: (packed, shard)}` dict entry"""
     if isinstance(value, ast.Tuple) and len(value.elts) == 2:
-        return _pair(value.elts[0], sub)
+        return _pair(value.elts[0], sub, value.elts[1])
     return []
 
 
@@ -117,7 +157,7 @@ def _stacked_pairs(node: ast.AST) -> list[tuple[str, str]]:
     return []
 
 
-def _scopes(node: ast.AST):
+def _scopes(node: ast.AST) -> Iterator[list[ast.AST]]:
     """Yield the nodes of each scope (module, class or function body), in
     source order"""
     owned, nested = [], []
@@ -142,7 +182,9 @@ def _targets(node: ast.AST) -> list[ast.AST]:
     return []
 
 
-def _method_args(node: ast.AST, methods: tuple[str, ...], is_name) -> list[ast.AST]:
+def _method_args(
+    node: ast.AST, methods: tuple[str, ...], is_name: Callable[[str], bool]
+) -> list[ast.AST]:
     """Arguments of a `name.method(...)` call whose name passes `is_name`"""
     if (
         isinstance(node, ast.Call)
@@ -180,9 +222,20 @@ def _stacked_values(node: ast.AST) -> list[ast.AST]:
 
 
 def _merge_pairs(pairs: list[tuple[str, str]]) -> list[tuple[str, list[str]]]:
-    """One group per packed name, with its sub names in first-seen order"""
+    """One group per packed name, with its sub names in first-seen order.
+    A list in (sub, packed, shard) order, e.g. `(".q_proj.", ".qkv_proj.",
+    "q")`, reads as packed names of one sub each, whose sub is shared by
+    several of them; those pairs are dropped"""
+    packed_by_sub: dict[str, set[str]] = {}
+    subs_by_packed: dict[str, set[str]] = {}
+    for packed, sub in pairs:
+        packed_by_sub.setdefault(sub, set()).add(packed)
+        subs_by_packed.setdefault(packed, set()).add(sub)
+
     groups: dict[str, list[str]] = {}
     for packed, sub in pairs:
+        if len(subs_by_packed[packed]) == 1 and len(packed_by_sub[sub]) > 1:
+            continue
         subs = groups.setdefault(packed, [])
         if sub not in subs:
             subs.append(sub)
@@ -210,7 +263,7 @@ def _is_linear(node: ast.AST) -> bool:
     return isinstance(node, ast.Call) and _name(node.func).endswith("Linear")
 
 
-def _own_nodes(node: ast.AST):
+def _own_nodes(node: ast.AST) -> Iterator[ast.AST]:
     """Nodes under `node`, without those of nested classes"""
     for child in ast.iter_child_nodes(node):
         if not isinstance(child, ast.ClassDef):
@@ -239,7 +292,13 @@ def collect_modules(source: str) -> list[tuple[str, list[str]]]:
 def read_model_files(vllm_path: Path, rev: str) -> tuple[str, dict[str, str]]:
     """Commit SHA and model sources of `rev`, read from git, not the worktree"""
     git = ["git", "-C", str(vllm_path)]
-    commit = subprocess.check_output([*git, "rev-parse", f"{rev}^{{commit}}"])
+    try:
+        commit = subprocess.check_output(
+            [*git, "rev-parse", "--verify", "--end-of-options", f"{rev}^{{commit}}"],
+            stderr=subprocess.DEVNULL,
+        )
+    except subprocess.CalledProcessError:
+        raise SystemExit(f"{rev} is not a commit in {vllm_path}")
     commit = commit.decode().strip()
     # git archive fails on a path that does not exist at that commit
     dirs = [
@@ -280,7 +339,7 @@ def _relative(packed: str, names: list[str]) -> tuple[str, list[str]]:
     return packed, names
 
 
-def build_snapshot(commit: str, sources: dict[str, str]) -> dict:
+def build_snapshot(commit: str, sources: dict[str, str]) -> dict[str, Any]:
     groups: dict[tuple[str, frozenset[str]], dict] = {}
     modules = []
     for path in sorted(sources):
@@ -317,7 +376,7 @@ def build_snapshot(commit: str, sources: dict[str, str]) -> dict:
     }
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("vllm_path", type=Path, help="vLLM git checkout")
     parser.add_argument("--rev", default="HEAD", help="vLLM commit to read")
