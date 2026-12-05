@@ -13,6 +13,8 @@ from compressed_tensors.quantization import (
     QuantizationScheme,
 )
 from compressed_tensors.utils.match import match_name
+from safetensors import safe_open
+from transformers import AfmoeConfig, AutoModelForCausalLM
 
 import llmcompressor.entrypoints.model_free as _MODEL_FREE_MODULE
 from llmcompressor import model_free_ptq
@@ -27,9 +29,16 @@ ROUTER_WEIGHTS = {
     "model.layers.1.block_sparse_moe.gate.weight": "Mixtral, Kimi K3, dbrx, ...",
     "model.layers.2.moe.gate.weight": "Step3.5, Grok",
     "backbone.layers.3.mixer.gate.weight": "Nemotron",
-    "model.layers.4.mlp.router.weight": "gpt-oss, Trinity",
+    "model.layers.4.mlp.router.weight": "gpt-oss",
     "model.layers.5.feed_forward.router.weight": "Llama 4",
     "model.language_model.layers.6.mlp.gate.weight": "multimodal language model",
+    # linear layers nested inside a router module
+    "model.layers.7.mlp.router.gate.weight": "Trinity (AFMoE)",
+    "model.layers.8.block_sparse_moe.router.layer.weight": "Granite MoE",
+    "model.layers.9.mlp.router.layer.weight": "JetMoE MLP",
+    "model.layers.9.self_attention.experts.router.layer.weight": "JetMoE MoA",
+    "model.layers.10.mlp.router.classifier.weight": "LongCat-Flash",
+    "model.layers.11.mlp.gate.wg.weight": "Hunyuan",
 }
 
 # lm_head and embedding weight tensors, at several nesting depths
@@ -51,6 +60,8 @@ LINEAR_WEIGHTS = {
     "model.layers.3.self_attn.forget_gate.f_a_proj.weight": "Kimi KDA forget gate",
     "model.layers.3.self_attn.q_proj.weight": "attention projection",
     "model.layers.3.mlp.down_proj.weight": "MLP down projection",
+    "model.layers.4.self_attn.gate_proj.weight": "Trinity attention output gate",
+    "model.layers.4.mlp.shared_experts.gate_proj.weight": "Trinity shared experts",
 }
 
 
@@ -152,3 +163,36 @@ def test_model_free_ptq_applies_default_ignore(tmp_path):
     mfptq = converters[-1]
     assert isinstance(mfptq, ModelFreePtqConverter)
     assert set(DEFAULT_IGNORE) <= set(mfptq.config.ignore)
+
+
+def test_model_free_ptq_keeps_nested_router_unquantized(tmp_path):
+    """A Trinity (AFMoE) checkpoint stores its router as the `gate` linear of
+    an `mlp.router` module. It must be saved unquantized while the experts
+    around it are quantized"""
+    config = AfmoeConfig(
+        vocab_size=64,
+        hidden_size=64,
+        intermediate_size=64,
+        moe_intermediate_size=64,
+        num_hidden_layers=2,
+        num_dense_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        head_dim=16,
+        num_experts=4,
+        num_experts_per_tok=2,
+        num_shared_experts=1,
+    )
+    source, output = tmp_path / "source", tmp_path / "output"
+    AutoModelForCausalLM.from_config(config).to(torch.bfloat16).save_pretrained(source)
+
+    model_free_ptq(source, output, scheme="FP8_DYNAMIC", device="cpu", max_workers=1)
+
+    with safe_open(output / "model.safetensors", "pt") as file:
+        dtypes = {name: file.get_slice(name).get_dtype() for name in file.keys()}
+
+    router = "model.layers.1.mlp.router.gate"
+    assert dtypes[f"{router}.weight"] == "BF16"
+    assert f"{router}.weight_scale" not in dtypes
+    assert dtypes["model.layers.1.mlp.experts.0.gate_proj.weight"] == "F8_E4M3"
+    assert "model.layers.1.mlp.experts.0.gate_proj.weight_scale" in dtypes
