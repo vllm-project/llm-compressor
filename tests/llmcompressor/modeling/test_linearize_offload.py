@@ -23,6 +23,9 @@ def test_load_quantizable_moe():
             device_map="auto_offload",
             max_memory={"cpu": 2e9},
             offload_folder=OFFLOAD_DIR,
+            # hub kernels are unsupported on the meta devices used by
+            # non-source ranks
+            use_kernels=False,
         )
 
     device_map = {

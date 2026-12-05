@@ -63,10 +63,11 @@ def main(num_gpus: int):
                 device_map="auto_offload",
             )
     else:
-        model = AutoModelForCausalLM.from_pretrained(
-            MODEL_ID,
-            device_map="auto",
-        )
+        with load_context():
+            model = AutoModelForCausalLM.from_pretrained(
+                MODEL_ID,
+                device_map="auto",
+            )
 
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
