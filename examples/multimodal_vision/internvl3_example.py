@@ -6,11 +6,13 @@ from transformers import AutoProcessor, InternVLForConditionalGeneration
 
 from llmcompressor import oneshot
 from llmcompressor.modifiers.gptq import GPTQModifier
+from llmcompressor.utils import load_context
 
 # Load model.
 model_id = "OpenGVLab/InternVL3-8B-hf"
-model = InternVLForConditionalGeneration.from_pretrained(model_id)
-processor = AutoProcessor.from_pretrained(model_id)
+with load_context(InternVLForConditionalGeneration):
+    model = InternVLForConditionalGeneration.from_pretrained(model_id)
+    processor = AutoProcessor.from_pretrained(model_id)
 
 # Oneshot arguments
 DATASET_ID = "lmms-lab/flickr30k"

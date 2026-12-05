@@ -20,7 +20,8 @@ EXPERT = "model.layers.1.mlp.experts"
 V4_ATTN = "layers.3.attn"
 GDN = "model.language_model.layers.5.linear_attn"
 EXAONE_MLP = "transformer.h.6.mlp"
-OLMO_GDN = "model.layers.7.linear_attn"
+BAILING_ATTN = "model.layers.7.attention"
+OLMO_GDN = "model.layers.8.linear_attn"
 
 # fused groups of a checkpoint mixing the layer types that vLLM packs differently
 FUSED_GROUPS = [
@@ -45,6 +46,8 @@ FUSED_GROUPS = [
     [f"{V4_ATTN}.compressor.wkv", f"{V4_ATTN}.compressor.wgate"],
     # exaone 3 and 3.5 mlp
     [f"{EXAONE_MLP}.c_fc_0", f"{EXAONE_MLP}.c_fc_1"],
+    # bailing moe v3 delta attention
+    [f"{BAILING_ATTN}.{n}" for n in ("q_proj", "k_proj", "v_proj", "b_proj")],
     # olmo-hybrid gated delta net, fused only next to a_proj and b_proj
     [f"{OLMO_GDN}.{n}" for n in ("q_proj", "k_proj", "v_proj", "g_proj")],
 ]
@@ -57,8 +60,11 @@ UNFUSED = [
     f"{V4_ATTN}.wo_b",
     f"{GDN}.out_proj",
     f"{EXAONE_MLP}.c_proj",
-    f"{OLMO_GDN}.o_proj",
+    f"{BAILING_ATTN}.f_proj",
+    f"{BAILING_ATTN}.g_proj",
+    f"{BAILING_ATTN}.o_proj",
     f"{OLMO_GDN}.a_proj",
+    f"{OLMO_GDN}.o_proj",
     f"{OLMO_GDN}.b_proj",
 ]
 MODULE_NAMES = [name for group in FUSED_GROUPS for name in group] + UNFUSED
@@ -130,6 +136,11 @@ def test_model_free_ptq_shares_global_scale(tmp_path):
     for shard, tensors in shards.items():
         save_file(tensors, src / shard)
     weight_map = {name: shard for shard, ts in shards.items() for name in ts}
+    # Bailing MoE V3 f_proj shares q_proj's shard, as in Ling-3.0-flash
+    bailing_shards = {
+        weight_map[f"{BAILING_ATTN}.{n}.weight"] for n in ("q_proj", "f_proj")
+    }
+    assert len(bailing_shards) == 1
     # the olmo-hybrid context layer a_proj is in another shard than the group
     olmo_shards = {weight_map[f"{OLMO_GDN}.{n}.weight"] for n in ("q_proj", "a_proj")}
     assert len(olmo_shards) == 2
