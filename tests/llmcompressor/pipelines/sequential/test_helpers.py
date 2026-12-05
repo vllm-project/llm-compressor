@@ -583,11 +583,18 @@ def test_submodules_includes_modules_invoked_inside_wrapped_nodes():
     with skip_weights_initialize():
         model = DummyModel()
 
-    subgraph = _subgraph_with_invoked_meta(model, ["seq"])
+    model.alias = model.seq
+    subgraph = _subgraph_with_invoked_meta(model, ["seq", "alias"])
 
     assert subgraph.submodules(model) == [model.seq, model.seq[0], model.seq[1]]
     assert subgraph.submodules(model, recurse=False) == [model.seq]
     assert model.fc not in subgraph.submodules(model)
+    assert list(subgraph.submodule_dict(model)) == ["seq", "seq.0", "seq.1"]
+
+    # Restoration can replace a module after tracing; discovery must see it.
+    replacement = torch.nn.Identity()
+    model.seq[0] = replacement
+    assert subgraph.submodule_dict(model)["seq.0"] is replacement
 
 
 def test_subgraph_module_names_fail_loud_on_unknown_name():
@@ -598,6 +605,19 @@ def test_subgraph_module_names_fail_loud_on_unknown_name():
 
     with pytest.raises(AttributeError):
         subgraph.submodules(model)
+
+
+def test_unowned_root_is_collected_without_claiming_subgraph_children():
+    model = DummyModel()
+    subgraphs = [_subgraph_with_invoked_meta(model, ["seq", "fc"])]
+
+    assert find_modules_outside_subgraphs(model, subgraphs) == {"": model}
+    assert set(collect_subgraph_modules(model, subgraphs)) == {
+        "seq",
+        "seq.0",
+        "seq.1",
+        "fc",
+    }
 
 
 @pytest.mark.parametrize("targets_per_subgraph", [1, 2])
