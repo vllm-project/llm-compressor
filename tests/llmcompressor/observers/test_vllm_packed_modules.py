@@ -141,10 +141,6 @@ CROSS_ATTENTION = (
 # vLLM groups that llm-compressor should fuse but does not yet
 NOT_YET_COVERED = {
     _key("kv_proj", "k_proj", "v_proj"): CROSS_ATTENTION,
-    _key("qkvb_proj", "q_proj", "k_proj", "v_proj", "b_proj"): (
-        "Bailing MoE V3 delta attention q/k/v/b_proj, beside an unpacked f_proj "
-        "(model_executor/models/bailing_moe_v3.py:1424, 721)"
-    ),
     _key(
         "in_proj_qkvbfg_a",
         "q_proj",
