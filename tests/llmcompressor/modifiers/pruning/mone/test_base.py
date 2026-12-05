@@ -7,7 +7,7 @@ MoNe's own behavior: the fusion saliency metric
 ``S_j = ||std_tokens(f_j)||_2 * E_tokens[g_j * 1(j in top-k)]``, the novice
 vectors collapsed experts are replaced with, the structural collapse
 (retained experts left-shifted, router kept at full width), novice serving
-and checkpoint serialization, and distributed calibration.
+and checkpoint serialization, token masking, and distributed calibration.
 """
 
 import glob
@@ -20,7 +20,7 @@ import torch.nn as nn
 from safetensors import safe_open
 from torch import distributed as dist
 
-from llmcompressor.core import Event, EventType
+from llmcompressor.core import Event, EventType, active_session, reset_session
 from llmcompressor.modeling.moe import context as moe_context
 from llmcompressor.modeling.moe.helpers import MoEConfig
 from llmcompressor.modeling.moe.linear_experts import ExpertMLP
@@ -260,6 +260,203 @@ def test_collapse_forward_preserves_retained_experts():
     # after collapse, retained experts occupy rows 0..3 unchanged
     out = layer.experts(hidden, top_k_index, top_k_weights)
     torch.testing.assert_close(out, baseline, atol=1e-5, rtol=1e-5)
+
+
+# ---------------------------------------------------------------------------
+# Tests: token masking
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("calibrate_all", [False, True])
+def test_masked_statistics_match_the_kept_tokens_alone(calibrate_all, monkeypatch):
+    """Masked-out tokens contribute nothing to the statistics.
+
+    This test reuses the routing of ``test_fusion_saliency_metric`` and
+    masks out token 0. Token 1 alone must then produce the statistics. The
+    routing score averages gate weights over the kept tokens only. Each
+    expert's output sums and counts include only the kept routed rows."""
+    monkeypatch.setattr(moe_context, "_CALIBRATE_ALL_EXPERTS", calibrate_all)
+    modifier = _stats_modifier(num_experts=4, hidden_dim=2)
+
+    # token 0 routes to experts 0 and 1, token 1 to experts 1 and 2
+    topk_indices = torch.tensor([[0, 1], [1, 2]])
+    topk_weights = torch.tensor([[0.6, 0.4], [0.5, 0.5]])
+
+    if calibrate_all:
+        # dense execution: every expert runs on every token
+        outputs = {
+            0: torch.tensor([[1.0, 2.0], [3.0, 6.0]]),
+            1: torch.tensor([[10.0, 10.0], [12.0, 14.0]]),
+            2: torch.tensor([[9.0, 9.0], [5.0, 5.0]]),
+            3: torch.tensor([[7.0, 7.0], [8.0, 8.0]]),
+        }
+    else:
+        # sparse execution: experts run on their routed tokens only, laid
+        # out in the (slot, token) where-scan order of the block's gather;
+        # expert 1 serves token 1 (slot 0) before token 0 (slot 1), unlike
+        # the dense rows above where the order is irrelevant
+        outputs = {
+            0: torch.tensor([[1.0, 2.0]]),
+            1: torch.tensor([[12.0, 14.0], [10.0, 10.0]]),
+            2: torch.tensor([[5.0, 5.0]]),
+            3: torch.empty(0, 2),
+        }
+
+    # token 0 is masked out
+    token_mask = torch.tensor([0, 1], dtype=torch.long)
+    reset_session()
+    session_state = active_session().state
+    session_state.loss_masks = [token_mask]
+    session_state.current_batch_idx = 0
+    try:
+        _run_batch(modifier, outputs, topk_indices, topk_weights)
+    finally:
+        reset_session()
+
+    # the routing score of test_fusion_saliency_metric restricted to
+    # token 1: experts 1 and 2 each see one kept token of gate weight 0.5
+    torch.testing.assert_close(
+        modifier._routing_score("layer"),
+        torch.tensor([0.0, 0.5, 0.5, 0.0]),
+        rtol=1e-6,
+        atol=1e-6,
+    )
+    assert modifier._moe_stats["layer"]["token_count"].item() == 1
+
+    # expert 0 lost its only token; experts 1 and 2 keep exactly their
+    # token 1 rows
+    stats = modifier._moe_stats["layer"]
+    assert stats["count"].tolist() == [0.0, 1.0, 1.0, 0.0]
+    torch.testing.assert_close(stats["sum_output"][1], torch.tensor([12.0, 14.0]))
+    torch.testing.assert_close(stats["sum_output"][2], torch.tensor([5.0, 5.0]))
+
+
+@pytest.mark.unit
+def test_mone_masked_saliency_agrees_between_execution_paths(monkeypatch):
+    """This test runs calibration with a loss mask on both execution paths.
+    They must still produce the same per-expert fusion saliency. The dense
+    path filters dense rows positionally. The sparse path recovers each
+    row's token from the where-scan order. A row misalignment between the
+    two shows up here as a value difference."""
+    torch.manual_seed(42)
+    config = FakeMoEConfig(
+        num_experts=8, hidden_size=16, intermediate_size=32, num_hidden_layers=2
+    )
+    reference_model = FakeMoEModel(config)
+    reference_model.eval()
+    reference_state = reference_model.state_dict()
+
+    inputs = [torch.randn(2, 8, config.hidden_size) for _ in range(5)]
+    masks = [torch.ones(2, 8, dtype=torch.long) for _ in inputs]
+    for mask in masks:
+        mask[:, :4] = 0
+
+    saliency_by_mode = {}
+    for calibrate_all in (False, True):
+        reset_session()
+        monkeypatch.setattr(moe_context, "_CALIBRATE_ALL_EXPERTS", calibrate_all)
+        model = FakeMoEModel(config)
+        model.load_state_dict(reference_state)
+        model.eval()
+
+        modifier = MoNePruningModifier(sparsity=0.5)
+        state = make_state(model)
+        modifier.initialize(state)
+        modifier.update_event(state, Event(type_=EventType.CALIBRATION_START))
+
+        session_state = active_session().state
+        session_state.loss_masks = masks
+        with torch.no_grad():
+            for batch_idx, x in enumerate(inputs):
+                session_state.current_batch_idx = batch_idx
+                model(x)
+
+        saliency_by_mode[calibrate_all] = {
+            layer_name: modifier.saliency(layer_name).clone()
+            for layer_name in modifier._moe_stats
+        }
+        reset_session()
+
+    # the two paths sum the same contributions in a different order, so
+    # allow for float32 reduction-order noise
+    sparse_routing_saliency = saliency_by_mode[False]
+    calibrate_all_saliency = saliency_by_mode[True]
+    for layer_name in sparse_routing_saliency:
+        torch.testing.assert_close(
+            sparse_routing_saliency[layer_name],
+            calibrate_all_saliency[layer_name],
+            rtol=1e-5,
+            atol=1e-6,
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("calibrate_all", [False, True])
+def test_mone_loss_mask_read_from_state(tmp_path, calibrate_all, monkeypatch):
+    """The experts-block hook reads the current batch's loss mask from the
+    session state. Only unmasked tokens contribute to the statistics.
+
+    This test calibrates the same model and inputs twice, so both runs
+    route identically. The first run uses no masks. The second run masks
+    out the first half of each sequence. Every expert's selection count
+    can then only shrink."""
+    monkeypatch.setattr(moe_context, "_CALIBRATE_ALL_EXPERTS", calibrate_all)
+    torch.manual_seed(42)
+
+    config = FakeMoEConfig(
+        num_experts=8, hidden_size=16, intermediate_size=32, num_hidden_layers=2
+    )
+    model = FakeMoEModel(config)
+    model.eval()
+    inputs = [torch.randn(2, 8, config.hidden_size) for _ in range(5)]
+
+    def collect_report(loss_masks, report_path):
+        reset_session()
+        modifier = MoNePruningModifier(sparsity=0.0, report_path=str(report_path))
+        state = make_state(model)
+        modifier.initialize(state)
+        modifier.update_event(state, Event(type_=EventType.CALIBRATION_START))
+
+        session_state = active_session().state
+        session_state.loss_masks = loss_masks
+        with torch.no_grad():
+            for batch_idx, x in enumerate(inputs):
+                session_state.current_batch_idx = batch_idx
+                model(x)
+
+        modifier.update_event(state, Event(type_=EventType.SEQUENTIAL_EPOCH_END))
+        modifier.update_event(state, Event(type_=EventType.CALIBRATION_END))
+        modifier.finalize(state)
+        reset_session()
+
+        with open(report_path) as f:
+            return json.load(f)
+
+    # unmasked baseline; the same inputs are reused below, so routing
+    # decisions are identical across the masked runs
+    report_unmasked = collect_report(None, tmp_path / "unmasked.json")
+
+    # first half of each sequence masked out: with identical routing, every
+    # expert's count can only shrink, and the total strictly does
+    masks = [torch.ones(2, 8, dtype=torch.long) for _ in inputs]
+    for mask in masks:
+        mask[:, :4] = 0
+    report_masked = collect_report(masks, tmp_path / "masked.json")
+    for counts_unmasked, counts_masked in zip(
+        report_unmasked["count"], report_masked["count"]
+    ):
+        assert sum(counts_masked) < sum(counts_unmasked)
+        assert all(
+            c <= u for c, u in zip(counts_masked, counts_unmasked)
+        ), f"{counts_masked} vs {counts_unmasked}"
+
+    # an all-zero mask leaves every layer without samples: its statistics
+    # are recorded as None in the report
+    zero_masks = [torch.zeros(2, 8, dtype=torch.long) for _ in inputs]
+    report_zero = collect_report(zero_masks, tmp_path / "zero.json")
+    for counts in report_zero["count"]:
+        assert counts is None
 
 
 # ---------------------------------------------------------------------------
