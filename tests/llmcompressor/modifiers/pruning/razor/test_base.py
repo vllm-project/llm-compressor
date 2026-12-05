@@ -9,16 +9,19 @@ against an independent reference implementation (through real routing, in
 both sparse and calibrate-all execution, with and without a router score
 correction bias), the reduction of the refill criterion to the
 leave-one-out one when no unselected expert is available, score-function
-resolution, full-model pruning, and distributed calibration with unevenly
-distributed data.
+resolution, full-model pruning, token masking, which leaves masked-out
+tokens out of the damage statistics, and distributed calibration with
+unevenly distributed data.
 """
+
+import json
 
 import pytest
 import torch
 import torch.nn.functional as F
 from torch import distributed as dist
 
-from llmcompressor.core import Event, EventType
+from llmcompressor.core import Event, EventType, active_session, reset_session
 from llmcompressor.modeling.moe import context as moe_context
 from llmcompressor.modeling.moe.linear_experts import ExpertMLP
 from llmcompressor.modifiers.pruning.razor import RazorPruningModifier
@@ -548,6 +551,136 @@ def test_razor_full_lifecycle():
         out = model(torch.randn(2, 4, config.hidden_size))
     assert out.shape == (2, 4, config.hidden_size)
     assert not torch.isnan(out).any()
+
+
+# ---------------------------------------------------------------------------
+# Tests: token masking
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("criterion", ["rcs", "rcs_loo", "refill"])
+@pytest.mark.parametrize("calibrate_all", [False, True])
+def test_masked_statistics_match_the_kept_tokens_alone(
+    criterion, calibrate_all, monkeypatch
+):
+    """Masked-out tokens contribute nothing to the statistics.
+
+    Calibration runs once with a loss mask. The first half of each sequence
+    is masked out. This gives the saliency ``modifier.saliency`` of each
+    layer. Then the reference implementation computes its own saliency from
+    the kept tokens only. The two saliencies must be equal. Both execution
+    paths are tested, for every criterion.
+    """
+    monkeypatch.setattr(moe_context, "_CALIBRATE_ALL_EXPERTS", calibrate_all)
+    torch.manual_seed(42)
+    config = FakeMoEConfig(
+        num_experts=8, hidden_size=16, intermediate_size=32, num_hidden_layers=2
+    )
+    model = FakeMoEModel(config)
+    model.eval()
+
+    # one mask for every batch: the first half of each sequence is masked out
+    token_mask = torch.ones(2, 8, dtype=torch.long)
+    token_mask[:, :4] = 0
+
+    # every batch reads the same mask, at index 0 of the session state
+    reset_session()
+    session_state = active_session().state
+    session_state.loss_masks = [token_mask]
+    session_state.current_batch_idx = 0
+
+    modifier = RazorPruningModifier(sparsity=0.5, criterion=criterion)
+    try:
+        layer_inputs = _calibrate(
+            model, modifier, num_batches=4, batch_shape=(2, 8, 16)
+        )
+    finally:
+        reset_session()
+
+    # the reference sees only the masked-in tokens, in every layer
+    kept = token_mask.reshape(-1).to(torch.bool)
+    kept_inputs = {
+        idx: [hidden[kept] for hidden in inputs] for idx, inputs in layer_inputs.items()
+    }
+    expected = _expected_saliency(model, kept_inputs, criterion, config)
+    for layer_idx, (layer_name, expected_saliency) in enumerate(expected.items()):
+        # 4 batches x 2 sequences x 4 kept tokens x top-2 routing
+        assert modifier._moe_stats[layer_name]["count"].sum().item() == 4 * 2 * 4 * 2
+        torch.testing.assert_close(
+            modifier.saliency(layer_name),
+            expected_saliency,
+            rtol=1e-5,
+            atol=1e-6,
+            msg=lambda m, i=layer_idx: f"layer {i}: saliency differs\n{m}",
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("calibrate_all", [False, True])
+def test_razor_loss_mask_read_from_state(tmp_path, calibrate_all, monkeypatch):
+    """The experts-block hook reads the current batch's loss mask from the
+    session state; only unmasked tokens contribute to the statistics.
+
+    The same model and inputs are calibrated twice (identical routing): once
+    without masks and once with the first half of each sequence masked out.
+    Every expert's selection count can then only shrink."""
+    monkeypatch.setattr(moe_context, "_CALIBRATE_ALL_EXPERTS", calibrate_all)
+    torch.manual_seed(42)
+
+    config = FakeMoEConfig(
+        num_experts=8, hidden_size=16, intermediate_size=32, num_hidden_layers=2
+    )
+    model = FakeMoEModel(config)
+    model.eval()
+    inputs = [torch.randn(2, 8, config.hidden_size) for _ in range(5)]
+
+    def collect_report(loss_masks, report_path):
+        reset_session()
+        modifier = RazorPruningModifier(sparsity=0.0, report_path=str(report_path))
+        state = make_state(model)
+        modifier.initialize(state)
+        modifier.update_event(state, Event(type_=EventType.CALIBRATION_START))
+
+        session_state = active_session().state
+        session_state.loss_masks = loss_masks
+        with torch.no_grad():
+            for batch_idx, x in enumerate(inputs):
+                session_state.current_batch_idx = batch_idx
+                model(x)
+
+        modifier.update_event(state, Event(type_=EventType.SEQUENTIAL_EPOCH_END))
+        modifier.update_event(state, Event(type_=EventType.CALIBRATION_END))
+        modifier.finalize(state)
+        reset_session()
+
+        with open(report_path) as f:
+            return json.load(f)
+
+    # unmasked baseline; the same inputs are reused below, so routing
+    # decisions are identical across the masked runs
+    report_unmasked = collect_report(None, tmp_path / "unmasked.json")
+
+    # first half of each sequence masked out: with identical routing, every
+    # expert's count can only shrink, and the total strictly does
+    masks = [torch.ones(2, 8, dtype=torch.long) for _ in inputs]
+    for mask in masks:
+        mask[:, :4] = 0
+    report_masked = collect_report(masks, tmp_path / "masked.json")
+    for counts_unmasked, counts_masked in zip(
+        report_unmasked["count"], report_masked["count"]
+    ):
+        assert sum(counts_masked) < sum(counts_unmasked)
+        assert all(
+            c <= u for c, u in zip(counts_masked, counts_unmasked)
+        ), f"{counts_masked} vs {counts_unmasked}"
+
+    # an all-zero mask leaves every layer without samples: its statistics
+    # are recorded as None in the report
+    zero_masks = [torch.zeros(2, 8, dtype=torch.long) for _ in inputs]
+    report_zero = collect_report(zero_masks, tmp_path / "zero.json")
+    for counts in report_zero["count"]:
+        assert counts is None
 
 
 # ---------------------------------------------------------------------------

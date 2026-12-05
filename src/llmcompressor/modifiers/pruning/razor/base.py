@@ -28,6 +28,7 @@ from llmcompressor.modifiers.pruning.expert_sparsity.base import (
     ExpertPruningModifierBase,
 )
 from llmcompressor.modifiers.pruning.expert_sparsity.utils import get_experts_router
+from llmcompressor.modifiers.utils.pytorch_helpers import get_current_loss_mask
 
 __all__ = ["RazorPruningModifier"]
 
@@ -188,6 +189,14 @@ class RazorPruningModifier(ExpertPruningModifierBase):
         (ordered by layer). Use ``tools/plot_reap_report.py`` to generate a
         saliency visualization. Required when ``sparsity`` is ``0.0``, since the
         report is then the modifier's only output.
+
+    Token masking: when the calibration data is loaded with
+    ``use_loss_mask=True`` and provides a ``loss_mask`` field, only tokens
+    where the mask is nonzero contribute to the deletion-damage statistics
+    (e.g. only assistant responses). Masked-out tokens still flow through the
+    model; they are simply excluded from the accumulated statistics, exactly
+    like the masking applied to the AWQ activation statistics, the GPTQ
+    Hessian and the REAP saliency statistics.
 
     Example recipe::
 
@@ -461,6 +470,9 @@ class RazorPruningModifier(ExpertPruningModifierBase):
         pair's squared damage and count into the layer's statistics. Resets
         the per-batch output buffers afterwards.
 
+        Only tokens selected by the current batch's loss mask (if any)
+        contribute to the statistics.
+
         :param moe_name: Name of the MoE layer the block belongs to
         :param moe: The MoE layer the hooked experts block belongs to
         :param module: The experts block the hook is attached to
@@ -493,6 +505,19 @@ class RazorPruningModifier(ExpertPruningModifierBase):
         else:
             top_k = injected_k
         topk_indices = topk_indices_full[:, :top_k]
+
+        token_mask = get_current_loss_mask()
+        if token_mask is not None:
+            token_mask = token_mask.to(
+                device=topk_indices.device, dtype=torch.bool
+            ).reshape(-1)
+            if token_mask.numel() != num_tokens:
+                raise ValueError(
+                    f"Token mask of {token_mask.numel()} tokens cannot be aligned "
+                    f"with the {num_tokens} tokens seen by the MoE layer. Token "
+                    "masking requires a loss mask covering exactly the tokens of "
+                    "the batch"
+                )
 
         # -- routing context --------------------------------------------------
         # recompute the full score vector (unselected experts included) from
@@ -620,6 +645,11 @@ class RazorPruningModifier(ExpertPruningModifierBase):
                 expert_output = expert_output[is_routed]
             else:
                 slots, tokens = (topk_indices.T == expert_idx).nonzero(as_tuple=True)
+
+            if token_mask is not None:
+                keep = token_mask[tokens]
+                tokens, slots = tokens[keep], slots[keep]
+                expert_output = expert_output[keep]
 
             if expert_output.shape[0] == 0:
                 continue
