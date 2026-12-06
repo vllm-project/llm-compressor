@@ -1,9 +1,17 @@
 import pytest
 import torch
-from compressed_tensors.quantization import apply_quantization_config
+import transformers
+from compressed_tensors.quantization import (
+    QuantizationArgs,
+    QuantizationScheme,
+    QuantizationStrategy,
+    QuantizationType,
+    apply_quantization_config,
+)
 from compressed_tensors.utils import match_modules_set
 from torch.nn import Linear
 
+from llmcompressor.core import State
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.modifiers.transform.awq import AWQModifier
 from llmcompressor.modifiers.transform.awq.dynamic_mappings import (
@@ -17,6 +25,7 @@ from llmcompressor.modifiers.transform.awq.dynamic_mappings import (
 )
 from llmcompressor.modifiers.transform.awq.mappings import (
     AWQ_MAPPING_REGISTRY,
+    _exaone4_mappings,
     _qwen2_5_vl_mappings,
     default_mappings,
 )
@@ -819,3 +828,357 @@ class TestQwen2_5_VLMappings:
                         assert not re.search(
                             r"visual\.", name
                         ), f"vision module was included: {name}"
+
+
+QWEN4_ARCHITECTURES = (
+    "Qwen4ForCausalLM",
+    "Qwen4ForConditionalGeneration",
+    "Qwen4MoeForCausalLM",
+    "Qwen4MoeForConditionalGeneration",
+    "Qwen4ExpForCausalLM",
+    "Qwen4ExpForConditionalGeneration",
+)
+
+_QWEN4_ARCH_SPECS = {
+    "Qwen4ForCausalLM": ("Qwen4TextConfig", None, False),
+    "Qwen4ForConditionalGeneration": ("Qwen4TextConfig", "Qwen4Config", False),
+    "Qwen4MoeForCausalLM": ("Qwen4MoeTextConfig", None, True),
+    "Qwen4MoeForConditionalGeneration": ("Qwen4MoeTextConfig", "Qwen4MoeConfig", True),
+    "Qwen4ExpForCausalLM": ("Qwen4ExpTextConfig", None, True),
+    "Qwen4ExpForConditionalGeneration": ("Qwen4ExpTextConfig", "Qwen4ExpConfig", True),
+}
+
+_QWEN4_GROUP16_SCHEME = QuantizationScheme(
+    targets=["Linear"],
+    weights=QuantizationArgs(
+        num_bits=4,
+        type=QuantizationType.INT,
+        strategy=QuantizationStrategy.GROUP,
+        group_size=16,
+        symmetric=False,
+        dynamic=False,
+    ),
+)
+
+
+def _make_qwen4_stub():
+    """Minimal 2-layer hybrid MoE+VL Qwen4-shaped tree (no layernorms)."""
+    h, kv = 64, 32
+
+    def ffn():
+        return torch.nn.ModuleDict(
+            {
+                "gate_proj": Linear(h, h),
+                "up_proj": Linear(h, h),
+                "down_proj": Linear(h, h),
+            }
+        )
+
+    layers = [
+        torch.nn.ModuleDict(
+            {
+                "attn_hyper_connection": torch.nn.ModuleDict(
+                    {"input_mix_weight_down": Linear(h * 4, 16)}
+                ),
+                "linear_attn": torch.nn.ModuleDict(
+                    {"in_proj_qkv": Linear(h, h * 2), "out_proj": Linear(h, h)}
+                ),
+                "mlp": torch.nn.ModuleDict(
+                    {
+                        "experts": torch.nn.ModuleList([ffn(), ffn()]),
+                        "shared_expert": ffn(),
+                    }
+                ),
+            }
+        ),
+        torch.nn.ModuleDict(
+            {
+                "ple": torch.nn.ModuleDict(
+                    {"key_proj": Linear(h, h * 4), "value_proj": Linear(h, h)}
+                ),
+                "self_attn": torch.nn.ModuleDict(
+                    {
+                        "q_proj": Linear(h, h * 2),
+                        "k_proj": Linear(h, kv),
+                        "v_proj": Linear(h, kv),
+                        "o_proj": Linear(h, h),
+                    }
+                ),
+                "mlp": torch.nn.ModuleDict(
+                    {
+                        "experts": torch.nn.ModuleList([ffn(), ffn()]),
+                        "shared_expert": ffn(),
+                    }
+                ),
+            }
+        ),
+    ]
+    visual = torch.nn.ModuleDict(
+        {
+            "blocks": torch.nn.ModuleList(
+                [
+                    torch.nn.ModuleDict(
+                        {
+                            "attn": torch.nn.ModuleDict(
+                                {"qkv": Linear(32, 96), "proj": Linear(32, 32)}
+                            ),
+                            "mlp": torch.nn.ModuleDict(
+                                {
+                                    "linear_fc1": Linear(32, 64),
+                                    "linear_fc2": Linear(64, 32),
+                                }
+                            ),
+                        }
+                    )
+                ]
+            )
+        }
+    )
+    model = torch.nn.ModuleDict(
+        {
+            "model": torch.nn.ModuleDict(
+                {
+                    "language_model": torch.nn.ModuleDict(
+                        {"layers": torch.nn.ModuleList(layers)}
+                    ),
+                    "visual": visual,
+                }
+            )
+        }
+    )
+    text_cfg = type(
+        "Config",
+        (),
+        {"num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 16},
+    )()
+    model.config = type(
+        "Config",
+        (),
+        {"text_config": text_cfg, "get_text_config": lambda self: self.text_config},
+    )()
+    model.__class__ = type("Qwen4MoeForConditionalGeneration", (model.__class__,), {})
+    return model
+
+
+def _make_tiny_qwen4(arch: str, *, num_experts_per_tok: int = 1):
+    """Build a real tiny transformers Qwen4* model, skipping if absent."""
+    text_cfg_name, top_cfg_name, is_moe = _QWEN4_ARCH_SPECS[arch]
+    model_cls = getattr(transformers, arch, None)
+    text_cfg_cls = getattr(transformers, text_cfg_name, None)
+    top_cfg_cls = getattr(transformers, top_cfg_name, None) if top_cfg_name else None
+    if model_cls is None or text_cfg_cls is None or (top_cfg_name and not top_cfg_cls):
+        pytest.skip(f"installed transformers has no {arch} model definition")
+
+    text_kwargs = dict(
+        vocab_size=64,
+        pad_token_id=0,
+        bos_token_id=1,
+        eos_token_id=2,
+        hidden_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        linear_num_key_heads=2,
+        linear_num_value_heads=4,
+        linear_key_head_dim=16,
+        linear_value_head_dim=16,
+        linear_conv_kernel_dim=4,
+        layer_types=["linear_attention", "full_attention"],
+        max_position_embeddings=64,
+        hc_count=4,
+        hc_lowrank=16,
+        indexer_n_heads=2,
+        indexer_kv_heads=1,
+        indexer_head_dim=16,
+        indexer_budget=32,
+        indexer_compress_ratio=4,
+    )
+    if is_moe:
+        text_kwargs.update(
+            num_experts=2,
+            num_experts_per_tok=num_experts_per_tok,
+            moe_intermediate_size=64,
+            shared_expert_intermediate_size=64,
+            ple_layer_ids=[1],
+            ple_embed_dim=32,
+            ple_conv_kernel_size=4,
+            ngram_size=2,
+            heads_per_ngram=2,
+            ngram_vocab_size_base=64,
+            make_ngram_vocab_size_divisible_by=16,
+            split_ngram_parts=2,
+        )
+    else:
+        text_kwargs["intermediate_size"] = 128
+
+    text_cfg = text_cfg_cls(**text_kwargs)
+    if top_cfg_cls is not None:
+        config = top_cfg_cls(
+            text_config=text_cfg.to_dict(),
+            vision_config=dict(
+                depth=1,
+                hidden_size=32,
+                intermediate_size=64,
+                num_heads=2,
+                in_channels=3,
+                patch_size=14,
+                spatial_merge_size=2,
+                temporal_patch_size=2,
+                out_hidden_size=64,
+            ),
+        )
+    else:
+        config = text_cfg
+
+    model = model_cls(config)
+    if is_moe:
+        from llmcompressor.modeling.moe.linearize import linearize_moe
+
+        linearize_moe(model)
+    return model, is_moe
+
+
+@pytest.mark.unit
+class TestQwen4Mappings:
+    @pytest.mark.parametrize("arch", QWEN4_ARCHITECTURES)
+    def test_all_qwen4_architectures_registered(self, arch):
+        model = type(arch, (torch.nn.Module,), {})()
+        assert AWQ_MAPPING_REGISTRY[arch] is _exaone4_mappings
+        assert get_layer_mappings_from_model(model) is _exaone4_mappings
+
+    def test_default_mappings_crash_without_layernorms(self):
+        model = _make_qwen4_stub()
+
+        with pytest.raises(ValueError, match="input_layernorm"):
+            list(
+                match_modules_set(
+                    model,
+                    (
+                        default_mappings[0].smooth_layer,
+                        *default_mappings[0].balance_layers,
+                    ),
+                )
+            )
+
+        with pytest.raises(ValueError, match="post_attention_layernorm"):
+            list(
+                match_modules_set(
+                    model,
+                    (
+                        default_mappings[2].smooth_layer,
+                        *default_mappings[2].balance_layers,
+                    ),
+                )
+            )
+
+    def test_qwen4_mappings_resolve_without_collisions(self):
+        model = _make_qwen4_stub()
+        apply_quantization_config(
+            model,
+            config=QuantizationModifier(
+                config_groups={"group_0": _QWEN4_GROUP16_SCHEME},
+                ignore=["re:.*visual.*"],
+            ).resolve_quantization_config(),
+        )
+
+        awq_default = AWQModifier(grouped_query_smoothing=False)
+        awq_default.on_initialize(State(model=model))
+        assert awq_default.mappings is _exaone4_mappings
+        awq_default._set_resolved_mappings(model)
+        assert len(awq_default._resolved_mappings) == 6
+
+        awq_gqa = AWQModifier(grouped_query_smoothing=True)
+        awq_gqa.on_initialize(State(model=model))
+        awq_gqa._set_resolved_mappings(model)
+        assert len(awq_gqa._resolved_mappings) == 7
+        for rm in awq_gqa._resolved_mappings:
+            assert all(
+                bad not in rm.smooth_name
+                for bad in ("visual.", "linear_attn.", "hyper_connection", ".ple.")
+            )
+        gqa_resolved = [rm for rm in awq_gqa._resolved_mappings if rm.is_gqa]
+        assert len(gqa_resolved) == 1 and gqa_resolved[0].gqa_dim == 16
+
+    @pytest.mark.parametrize("arch", QWEN4_ARCHITECTURES)
+    def test_real_transformers_qwen4_models_resolve(self, arch):
+        model, is_moe = _make_tiny_qwen4(arch)
+        expected_v, expected_up = 1, 6 if is_moe else 2
+
+        with pytest.raises(ValueError, match="input_layernorm"):
+            list(
+                match_modules_set(
+                    model,
+                    (
+                        default_mappings[0].smooth_layer,
+                        *default_mappings[0].balance_layers,
+                    ),
+                )
+            )
+
+        apply_quantization_config(
+            model,
+            config=QuantizationModifier(
+                config_groups={"group_0": _QWEN4_GROUP16_SCHEME},
+                ignore=["lm_head", "re:.*visual.*"],
+            ).resolve_quantization_config(),
+        )
+
+        awq_default = AWQModifier(grouped_query_smoothing=False)
+        awq_default.on_initialize(State(model=model))
+        assert awq_default.mappings is _exaone4_mappings
+        awq_default._set_resolved_mappings(model)
+        assert len(awq_default._resolved_mappings) == expected_up
+
+        awq_gqa = AWQModifier(grouped_query_smoothing=True)
+        awq_gqa.on_initialize(State(model=model))
+        awq_gqa._set_resolved_mappings(model)
+        assert len(awq_gqa._resolved_mappings) == expected_v + expected_up
+        assert all("visual." not in rm.smooth_name for rm in awq_gqa._resolved_mappings)
+
+    @pytest.mark.parametrize("arch", ("Qwen4ForCausalLM", "Qwen4ExpForCausalLM"))
+    @torch.no_grad()
+    def test_real_transformers_qwen4_smoothing_invariance(self, arch):
+        """AWQ smoothing preserves FP logits across gated QSA and SwiGLU/MoE."""
+        torch.manual_seed(0)
+        model, is_moe = _make_tiny_qwen4(arch, num_experts_per_tok=2)
+        model.eval()
+
+        apply_quantization_config(
+            model,
+            config=QuantizationModifier(
+                config_groups={"group_0": _QWEN4_GROUP16_SCHEME},
+                ignore=["lm_head"],
+            ).resolve_quantization_config(),
+        )
+        for module in model.modules():
+            module.quantization_enabled = False
+
+        awq = AWQModifier(grouped_query_smoothing=True, offload_device=None)
+        awq.on_initialize(State(model=model))
+        awq._set_resolved_mappings(model)
+
+        qsa_o_proj = model.model.layers[1].self_attn.o_proj
+        down_proj = (
+            model.model.layers[0].mlp.experts[0].down_proj
+            if is_moe
+            else model.model.layers[0].mlp.down_proj
+        )
+        orig_o_weight = qsa_o_proj.weight.clone()
+        orig_down_weight = down_proj.weight.clone()
+
+        input_ids = torch.randint(0, 64, (2, 8))
+        awq._setup_activation_cache_hooks()
+        try:
+            expected_logits = model(input_ids=input_ids).logits
+        finally:
+            awq.remove_hooks()
+
+        awq._apply_smoothing(model)
+
+        assert not torch.allclose(qsa_o_proj.weight, orig_o_weight)
+        assert not torch.allclose(down_proj.weight, orig_down_weight)
+        actual_logits = model(input_ids=input_ids).logits
+        torch.testing.assert_close(actual_logits, expected_logits, atol=1e-5, rtol=1e-5)
+        assert not awq._parent_args_cache
+        assert not awq._smooth_activation_stats
