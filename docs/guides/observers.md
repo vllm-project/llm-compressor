@@ -168,6 +168,7 @@ The fused layer groups are defined in `FUSED_MODULE_MAPPINGS` (`llmcompressor.ob
 - `wq_a` / `wkv_a_with_mqa` (multi-latent attention, Mistral checkpoint names)
 - `q_a_proj` / `kv_proj` and `kv_proj` / `gate_proj` (DeepSeek V4 attention and compressors; checkpoint names `wq_a` / `wkv` and `wkv` / `wgate`)
 - `wk` / `weights_proj` (DeepSeek sparse attention indexer)
+- `key_proj` / `value_proj` (Qwen4 / Qwen4Exp per-layer embedding projections)
 
 ## DDP Synchronization
 
