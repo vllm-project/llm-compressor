@@ -1,4 +1,5 @@
 import math
+from collections.abc import Sequence
 
 import torch
 import transformers
@@ -152,16 +153,55 @@ def update_batch_qparams(
             update_offload_parameter(module, attr, val)
 
 
+def expert_projection_pairs(names: list[str]) -> list[tuple[int, int]]:
+    """Find gate/up pairs by their shared expert prefix."""
+    by_name = {name: index for index, name in enumerate(names)}
+    pairs = []
+    for index, name in enumerate(names):
+        if ".experts." not in name or not name.endswith(".gate_proj"):
+            continue
+        up = by_name.get(name.removesuffix("gate_proj") + "up_proj")
+        if up is not None:
+            pairs.append((index, up))
+    return pairs
+
+
+def group_expert_projections(
+    modules: list[torch.nn.Module], module_names: dict[torch.nn.Module, str]
+) -> list[tuple[torch.nn.Module, ...]]:
+    """Keep compatible gate/up projections of an expert in one scheduling item."""
+    partners = {}
+    for gate_index, up_index in expert_projection_pairs(
+        [module_names[module] for module in modules]
+    ):
+        gate, up = modules[gate_index], modules[up_index]
+        key = batch_key(gate)
+        if key is not None and key == batch_key(up):
+            partners[gate] = partners[up] = (gate, up)
+
+    groups = []
+    seen = set()
+    for module in modules:
+        if module not in seen:
+            group = partners.get(module, (module,))
+            groups.append(group)
+            seen.update(group)
+    return groups
+
+
 def assign_batches(
     module_list: list[torch.nn.Module],
     batched_quantization: str | int | None,
     block_size: int,
+    *,
+    module_names: dict[torch.nn.Module, str] | None = None,
 ) -> list[list[torch.nn.Module]]:
     """Partition modules into compatible GPTQ execution batches based on
     having the same batch_key.
 
     ``None`` produces singleton batches; an integer caps every compatible
-    batch; and ``"auto"`` derives a cap from the available CUDA memory.
+    batch; and ``"auto"`` derives a cap from the available CUDA memory. When
+    module names are provided, compatible expert pairs share a batch if it fits.
     """
     if batched_quantization is None:
         return [[module] for module in module_list]
@@ -177,8 +217,19 @@ def assign_batches(
 
     for members in pending.values():
         max_batch = max_batch_size(members[0], batched_quantization, block_size)
-        for start in range(0, len(members), max_batch):
-            batches.append(members[start : start + max_batch])
+        if module_names is None or max_batch == 1:
+            for start in range(0, len(members), max_batch):
+                batches.append(members[start : start + max_batch])
+            continue
+
+        batch = []
+        for group in group_expert_projections(members, module_names):
+            if len(batch) + len(group) > max_batch:
+                batches.append(batch)
+                batch = []
+            batch.extend(group)
+        if batch:
+            batches.append(batch)
     return batches
 
 
@@ -302,6 +353,7 @@ def factorize_hessian(
     hessians: torch.Tensor,
     percdamp: float,
     used_rtn_fallback: torch.Tensor,
+    hessian_pairs: Sequence[tuple[int, int]] = (),
 ) -> torch.Tensor:
     """Dampen and factorize Hessians in place into GPTQ update factors.
 
@@ -309,13 +361,48 @@ def factorize_hessian(
     replaced with identity factors and marked for RTN fallback. Small batches
     use per-item linear algebra because it is faster than batched CUDA calls.
     """
-    batch_size, _, num_columns = weights.shape
+    # Check equality before damping or replacing dead diagonals. Keep the
+    # regular path when compaction would switch to the per-item solver.
+    sources = None
+    if hessian_pairs and len(hessians) > MIN_BATCHED_CHOLESKY_SIZE:
+        matches = torch.stack(
+            [(hessians[i] == hessians[j]).all() for i, j in hessian_pairs]
+        )
+        source_by_index = list(range(len(hessians)))
+        for (i, j), equal in zip(hessian_pairs, matches.tolist(), strict=True):
+            if equal:
+                source_by_index[j] = i
+        unique = sorted(set(source_by_index))
+        if MIN_BATCHED_CHOLESKY_SIZE <= len(unique) < len(hessians):
+            sources = unique, source_by_index
+
     diag = torch.diagonal(hessians, dim1=-2, dim2=-1)
     dead = diag == 0
     if dead.any():
         diag.masked_fill_(dead, 1.0)
         weights.masked_fill_(dead.unsqueeze(1), 0)
 
+    if sources is None:
+        return _factorize_hessian_batch(hessians, percdamp, used_rtn_fallback)
+
+    unique, source_by_index = sources
+    positions = {source: index for index, source in enumerate(unique)}
+    selected = torch.tensor(unique, device=hessians.device)
+    inverse = torch.tensor(
+        [positions[source] for source in source_by_index], device=hessians.device
+    )
+    compact = hessians.index_select(0, selected)
+    compact_fallback = used_rtn_fallback.new_zeros((len(unique),))
+    factors = _factorize_hessian_batch(compact, percdamp, compact_fallback)
+    torch.index_select(factors, 0, inverse, out=hessians)
+    torch.index_select(compact_fallback, 0, inverse, out=used_rtn_fallback)
+    return hessians
+
+
+def _factorize_hessian_batch(
+    hessians: torch.Tensor, percdamp: float, used_rtn_fallback: torch.Tensor
+) -> torch.Tensor:
+    batch_size, _, num_columns = hessians.shape
     # For small batches its faster to do it per-item than to use the batched CUDA ops.
     if batch_size < MIN_BATCHED_CHOLESKY_SIZE:
         info = torch.empty((), dtype=torch.int32, device=hessians.device)
@@ -338,6 +425,7 @@ def factorize_hessian(
                 used_rtn_fallback[index] = True
         return hessians
 
+    diag = torch.diagonal(hessians, dim1=-2, dim2=-1)
     damp = percdamp * diag.mean(dim=-1)
     diag.add_(damp.unsqueeze(-1))
     info = torch.empty(batch_size, dtype=torch.int32, device=hessians.device)

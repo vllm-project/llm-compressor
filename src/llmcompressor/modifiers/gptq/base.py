@@ -3,7 +3,7 @@ from typing import Literal
 
 import torch
 from compressed_tensors.distributed import greedy_bin_packing, wait_for_comms
-from compressed_tensors.offload import disable_offloading
+from compressed_tensors.offload import disable_offloading, disable_onloading
 from compressed_tensors.offload.dist_utils import is_distributed
 from compressed_tensors.offload.dist_utils import is_source_process as is_src
 from compressed_tensors.quantization import (
@@ -29,6 +29,8 @@ from llmcompressor.modifiers.gptq.helpers import (
     GPTQ_PRECISION,
     accumulate_hessian,
     assign_batches,
+    expert_projection_pairs,
+    group_expert_projections,
     make_empty_hessian,
     prepare_batch,
     quantization_peak_bytes,
@@ -107,6 +109,9 @@ class GPTQModifier(Modifier, QuantizationMixin):
         linearized MoE experts). ``"auto"`` (the default) limits batches to 75% of
         available CUDA memory. A positive integer sets a maximum batch size without
         consulting available memory. ``None`` disables batching.
+    :param reuse_expert_hessian_factor: Place compatible gate/up projections of
+        an expert on the same solver rank and reuse their Hessian factor when
+        the matrices match in a batched CUDA solve.
 
     :param config_groups: dictionary specifying quantization schemes to apply to target
         modules. Modules not matching a scheme target will NOT be quantized.
@@ -139,6 +144,7 @@ class GPTQModifier(Modifier, QuantizationMixin):
     dampening_frac: float | None = 0.01
     actorder: ActivationOrdering | Sentinel | None = Sentinel("static")
     batched_quantization: Literal["auto"] | StrictInt | None = "auto"
+    reuse_expert_hessian_factor: bool = False
 
     # private variables
     _module_names: dict[torch.nn.Module, str] = PrivateAttr(default_factory=dict)
@@ -343,11 +349,8 @@ class GPTQModifier(Modifier, QuantizationMixin):
         rank = dist.get_rank()
         world_size = dist.get_world_size()
 
-        # Assign modules to ranks
-        module_list, rank_to_modules, module_to_rank = greedy_bin_packing(
-            list(self._hessians.keys()),
-            world_size,
-            item_weight_fn=lambda mod: self._hessians[mod].shape[0],
+        module_list, rank_to_modules, module_to_rank = self._assign_solver_ranks(
+            world_size
         )
 
         # send hessians to assigned ranks
@@ -358,9 +361,42 @@ class GPTQModifier(Modifier, QuantizationMixin):
         # broadcast compressed modules to each rank
         broadcast_qparams_and_cleanup(module_list, module_to_rank, _GPTQ_Q_PARAMS)
 
+    def _assign_solver_ranks(self, world_size: int):
+        modules = list(self._hessians)
+
+        def weight(module):
+            return self._hessians[module].shape[0]
+
+        if not self.reuse_expert_hessian_factor or self.batched_quantization in (
+            None,
+            1,
+        ):
+            return greedy_bin_packing(modules, world_size, item_weight_fn=weight)
+
+        with disable_onloading():
+            groups = group_expert_projections(modules, self._module_names)
+        ordered, bins, _ = greedy_bin_packing(
+            groups, world_size, item_weight_fn=lambda group: sum(map(weight, group))
+        )
+        module_list = [module for group in ordered for module in group]
+        rank_to_modules = [
+            [module for group in rank_groups for module in group]
+            for rank_groups in bins
+        ]
+        module_to_rank = {
+            module: rank
+            for rank, modules in enumerate(rank_to_modules)
+            for module in modules
+        }
+        return module_list, rank_to_modules, module_to_rank
+
     def compress_module_list(self, module_list):
+        module_names = self._module_names if self.reuse_expert_hessian_factor else None
         for batch in assign_batches(
-            module_list, self.batched_quantization, self.block_size
+            module_list,
+            self.batched_quantization,
+            self.block_size,
+            module_names=module_names,
         ):
             quant_args = getattr_chain(batch[0], "quantization_scheme.weights")
             batch_qparams = [module.weight_observer.get_qparams() for module in batch]
@@ -398,6 +434,11 @@ class GPTQModifier(Modifier, QuantizationMixin):
                     quant_args=quant_args,
                     blocksize=self.block_size,
                     percdamp=self.dampening_frac,
+                    hessian_pairs=(
+                        expert_projection_pairs(names)
+                        if self.reuse_expert_hessian_factor and weights.is_cuda
+                        else ()
+                    ),
                 )
                 for index, comp_logger in enumerate(comp_loggers):
                     comp_logger.set_results(name="GPTQ", loss=losses[index].item())
