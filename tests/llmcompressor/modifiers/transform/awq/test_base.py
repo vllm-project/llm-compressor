@@ -1,5 +1,6 @@
 from itertools import product
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -9,6 +10,7 @@ from compressed_tensors.quantization import (
     QuantizationStrategy,
     QuantizationType,
     apply_quantization_config,
+    forward_quantize,
 )
 from datasets import Dataset
 from pydantic import ValidationError
@@ -1010,3 +1012,254 @@ def test_grouped_query_smoothing(grouped_query_smoothing):
     assert_close(attention(hidden_states), expected_output, atol=1e-6, rtol=1e-5)
     assert not awq._parent_args_cache
     assert not awq._smooth_activation_stats
+
+
+class _TinyMixedPrecisionAttention(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.q_proj = Linear(8, 8, bias=False)
+        self.v_proj = Linear(8, 8, bias=False)
+
+    def forward(self, hidden_states):
+        return self.q_proj(hidden_states) + self.v_proj(hidden_states)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "q_weights,v_weights",
+    [
+        (
+            QuantizationArgs(
+                num_bits=4,
+                type=QuantizationType.INT,
+                strategy=QuantizationStrategy.GROUP,
+                group_size=4,
+                symmetric=False,
+                dynamic=False,
+            ),
+            QuantizationArgs(
+                num_bits=8,
+                type=QuantizationType.INT,
+                strategy=QuantizationStrategy.CHANNEL,
+                symmetric=True,
+                dynamic=False,
+            ),
+        ),
+        (
+            QuantizationArgs(
+                num_bits=8,
+                type=QuantizationType.INT,
+                strategy=QuantizationStrategy.GROUP,
+                group_size=4,
+                symmetric=True,
+                dynamic=False,
+            ),
+            QuantizationArgs(
+                num_bits=4,
+                type=QuantizationType.INT,
+                strategy=QuantizationStrategy.GROUP,
+                group_size=4,
+                symmetric=False,
+                dynamic=False,
+            ),
+        ),
+    ],
+    ids=["group-w4-and-channel-w8", "group-w8-and-group-w4"],
+)
+@torch.no_grad()
+def test_compute_best_scale_uses_per_layer_w_qscheme(q_weights, v_weights):
+    """Each balance layer must be quantized with its own weight scheme during search."""
+    torch.manual_seed(0)
+    attention = _TinyMixedPrecisionAttention()
+    model = torch.nn.ModuleDict(
+        {
+            "input_layernorm": torch.nn.LayerNorm(8),
+            "self_attn": attention,
+        }
+    )
+    apply_quantization_config(
+        model,
+        config=QuantizationModifier(
+            config_groups={
+                "q_group": QuantizationScheme(
+                    targets=["re:.*q_proj$"], weights=q_weights
+                ),
+                "v_group": QuantizationScheme(
+                    targets=["re:.*v_proj$"], weights=v_weights
+                ),
+            }
+        ).resolve_quantization_config(),
+    )
+    for module in model.modules():
+        module.quantization_enabled = False
+
+    awq = AWQModifier(
+        mappings=[
+            AWQMapping("input_layernorm", ["self_attn.q_proj", "self_attn.v_proj"])
+        ],
+        n_grid=3,
+        offload_device=None,
+    )
+    awq._set_resolved_mappings(model)
+
+    hidden_states = torch.randn(4, 16, 8)
+    awq._setup_activation_cache_hooks()
+    try:
+        expected_output = attention(model["input_layernorm"](hidden_states))
+    finally:
+        awq.remove_hooks()
+
+    recorded_calls = []
+
+    def spy_forward_quantize(module, value, base_name, args):
+        recorded_calls.append((module, args))
+        return forward_quantize(module, value, base_name, args)
+
+    with patch(
+        "llmcompressor.modifiers.transform.awq.base.forward_quantize",
+        side_effect=spy_forward_quantize,
+    ):
+        awq._apply_smoothing(model)
+
+    q_calls = [args for mod, args in recorded_calls if mod is attention.q_proj]
+    v_calls = [args for mod, args in recorded_calls if mod is attention.v_proj]
+    assert len(q_calls) == 3
+    assert len(v_calls) == 3
+    assert all(args is attention.q_proj.quantization_scheme.weights for args in q_calls)
+    assert all(args is attention.v_proj.quantization_scheme.weights for args in v_calls)
+    assert_close(
+        attention(model["input_layernorm"](hidden_states)),
+        expected_output,
+        atol=1e-5,
+        rtol=1e-5,
+    )
+
+
+class _TinyFusedQKVAttention(torch.nn.Module):
+    def __init__(self, bias: bool):
+        super().__init__()
+        self.qkv_proj = Linear(8, 24, bias=bias)
+        self.o_proj = Linear(8, 8, bias=bias)
+
+    def forward(self, hidden_states):
+        q, k, v = self.qkv_proj(hidden_states).chunk(3, dim=-1)
+        scores = torch.matmul(q, k.transpose(-2, -1)) / (q.size(-1) ** 0.5)
+        attn_out = torch.matmul(torch.softmax(scores, dim=-1), v)
+        return self.o_proj(attn_out)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bias", [True, False], ids=["with-bias", "without-bias"])
+@torch.no_grad()
+def test_apply_smoothing_fused_qkv_bias(bias):
+    """Fused qkv_proj smoothing scales only the trailing V slice of weight and bias."""
+    torch.manual_seed(0)
+    attention = _TinyFusedQKVAttention(bias=bias)
+    model = torch.nn.ModuleDict({"self_attn": attention})
+    apply_quantization_config(
+        model,
+        config=QuantizationModifier(
+            config_groups={"group_0": _GQA_QUANT_SCHEME}
+        ).resolve_quantization_config(),
+    )
+    for module in model.modules():
+        module.quantization_enabled = False
+
+    awq = AWQModifier(
+        mappings=[AWQMapping("self_attn.qkv_proj", ["self_attn.o_proj"])],
+        n_grid=5,
+        offload_device=None,
+    )
+    awq._set_resolved_mappings(model)
+    assert len(awq._resolved_mappings) == 1
+
+    hidden_states = torch.randn(4, 16, 8)
+    orig_qkv_weight = attention.qkv_proj.weight.clone()
+    orig_qkv_bias = attention.qkv_proj.bias.clone() if bias else None
+    orig_o_weight = attention.o_proj.weight.clone()
+
+    awq._setup_activation_cache_hooks()
+    try:
+        expected_output = attention(hidden_states)
+    finally:
+        awq.remove_hooks()
+
+    awq._apply_smoothing(model)
+
+    # Q and K slices (first 16 rows) must remain completely untouched
+    assert torch.equal(attention.qkv_proj.weight[:16], orig_qkv_weight[:16])
+    # V slice (last 8 rows) must be scaled
+    assert not torch.allclose(attention.qkv_proj.weight[16:], orig_qkv_weight[16:])
+
+    if bias:
+        assert torch.equal(attention.qkv_proj.bias[:16], orig_qkv_bias[:16])
+        applied_scales = attention.o_proj.weight[0] / orig_o_weight[0]
+        assert not torch.allclose(applied_scales, torch.ones_like(applied_scales))
+        assert_close(
+            attention.qkv_proj.bias[16:],
+            orig_qkv_bias[16:] / applied_scales,
+            atol=1e-6,
+            rtol=1e-5,
+        )
+    else:
+        assert attention.qkv_proj.bias is None
+
+    assert_close(attention(hidden_states), expected_output, atol=1e-5, rtol=1e-5)
+    assert not awq._parent_args_cache
+    assert not awq._smooth_activation_stats
+
+
+@pytest.mark.unit
+@torch.no_grad()
+def test_apply_smoothing_standard_bias():
+    """Standard smooth_layer with bias.size(0) == scales.size(0) scales full bias."""
+    torch.manual_seed(0)
+
+    class _TinyVOAttention(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.v_proj = Linear(8, 8, bias=True)
+            self.o_proj = Linear(8, 8, bias=True)
+
+        def forward(self, hidden_states):
+            return self.o_proj(self.v_proj(hidden_states))
+
+    attention = _TinyVOAttention()
+    model = torch.nn.ModuleDict({"self_attn": attention})
+    apply_quantization_config(
+        model,
+        config=QuantizationModifier(
+            config_groups={"group_0": _GQA_QUANT_SCHEME}
+        ).resolve_quantization_config(),
+    )
+    for module in model.modules():
+        module.quantization_enabled = False
+
+    awq = AWQModifier(
+        mappings=[AWQMapping("self_attn.v_proj", ["self_attn.o_proj"])],
+        n_grid=5,
+        offload_device=None,
+    )
+    awq._set_resolved_mappings(model)
+
+    hidden_states = torch.randn(4, 16, 8)
+    orig_v_bias = attention.v_proj.bias.clone()
+    orig_o_weight = attention.o_proj.weight.clone()
+
+    awq._setup_activation_cache_hooks()
+    try:
+        expected_output = attention(hidden_states)
+    finally:
+        awq.remove_hooks()
+
+    awq._apply_smoothing(model)
+
+    applied_scales = attention.o_proj.weight[0] / orig_o_weight[0]
+    assert not torch.allclose(applied_scales, torch.ones_like(applied_scales))
+    assert_close(
+        attention.v_proj.bias,
+        orig_v_bias / applied_scales,
+        atol=1e-6,
+        rtol=1e-5,
+    )
+    assert_close(attention(hidden_states), expected_output, atol=1e-5, rtol=1e-5)
