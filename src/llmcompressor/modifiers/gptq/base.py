@@ -22,7 +22,7 @@ from loguru import logger
 from pydantic import PrivateAttr, StrictInt, field_validator
 from torch import distributed as dist
 
-from llmcompressor.core import Event, State
+from llmcompressor.core import Event, State, active_session
 from llmcompressor.modifiers import Modifier
 from llmcompressor.modifiers.gptq.gptq_quantize import quantize_weight
 from llmcompressor.modifiers.gptq.helpers import (
@@ -359,6 +359,7 @@ class GPTQModifier(Modifier, QuantizationMixin):
         broadcast_qparams_and_cleanup(module_list, module_to_rank, _GPTQ_Q_PARAMS)
 
     def compress_module_list(self, module_list):
+        self._raise_if_fully_masked(module_list)
         for batch in assign_batches(
             module_list, self.batched_quantization, self.block_size
         ):
@@ -414,6 +415,37 @@ class GPTQModifier(Modifier, QuantizationMixin):
                     quant_args,
                 )
                 self._num_compressed_modules += len(batch)
+
+    def _raise_if_fully_masked(self, module_list: list[torch.nn.Module]):
+        """
+        Raise if token masking left a module without calibration tokens. Its Hessian
+        is then all zero, and GPTQ would zero its whole weight as dead columns. This
+        runs after the DDP reduce, so a rank whose own tokens were all masked does
+        not raise when other ranks kept tokens for the module
+
+        :param module_list: modules about to be quantized by this rank
+        """
+        state = active_session().state
+        if state is None or all(mask is None for mask in state.loss_masks or []):
+            return
+
+        names = [
+            self._module_names[module]
+            for module in module_list
+            if not torch.diagonal(self._hessians[module]).any()
+        ]
+        if len(names) == 0:
+            return
+
+        shown = ", ".join(names[:10])
+        if len(names) > 10:
+            shown += f", and {len(names) - 10} more"
+        raise ValueError(
+            f"use_loss_mask=True left {len(names)} module(s) without calibration "
+            f"tokens: {shown}. Their GPTQ Hessians are all zero, so quantizing them "
+            "would zero their weights. Check that the loss_mask keeps some tokens "
+            "of the calibration data, or set use_loss_mask=False"
+        )
 
     def _reduce_hessian_to_target_rank(self, module_list, module_to_rank):
         rank = dist.get_rank()
