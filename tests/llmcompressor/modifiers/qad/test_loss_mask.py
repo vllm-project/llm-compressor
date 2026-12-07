@@ -2,6 +2,7 @@ from unittest.mock import patch
 
 import pytest
 import torch
+from torch.utils.data import DataLoader, IterableDataset
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import create_session
@@ -13,7 +14,20 @@ from llmcompressor.utils.helpers import DisableQuantization
 from .test_base import ChainModel, _calibrate, _prepare, _quantizer, _tiny_llama
 
 
-def test_sequential_qad_trains_and_validates_with_dataset_masks():
+class CalibrationBatches(IterableDataset):
+    def __init__(self, batches, length_hint):
+        self.batches = batches
+        self.length_hint = length_hint
+
+    def __iter__(self):
+        return iter(self.batches)
+
+    def __len__(self):
+        return self.length_hint
+
+
+@pytest.mark.parametrize("length_hint", [3, 4, 5])
+def test_sequential_qad_trains_and_validates_with_dataset_masks(length_hint):
     torch.manual_seed(23)
     model = _tiny_llama(layers=2).eval()
     data = [
@@ -23,6 +37,7 @@ def test_sequential_qad_trains_and_validates_with_dataset_masks():
         }
         for i in range(4)
     ]
+    dataloader = DataLoader(CalibrationBatches(data, length_hint), batch_size=None)
     qad = QADModifier(num_epochs=1, reobserve_weights=False)
     train, valid = qad._split_batch_indices(len(data))
     batch_loss = QADModifier._batch_loss
@@ -38,7 +53,7 @@ def test_sequential_qad_trains_and_validates_with_dataset_masks():
         session.initialize(model=model, recipe=[_quantizer("rtn"), qad], start=-1)
         args = DatasetArguments(use_loss_mask=True, sequential_targets_per_subgraph=2)
         with patch.object(QADModifier, "_batch_loss", record):
-            SequentialPipeline()(model, data, args)
+            SequentialPipeline()(model, dataloader, args)
         session.finalize()
     assert seen[True] == set(train)
     assert seen[False] == set(train + valid)
