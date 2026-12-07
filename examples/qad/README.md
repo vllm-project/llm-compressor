@@ -56,6 +56,70 @@ The example defaults to one UltraChat dataset for calibration and QAD. Override 
 `--dataset`, `--split`, and `--text-column`; `--samples` and `--max-seq-length`
 apply to both stages. Chat datasets use the model's chat template.
 
+## Masked reconstruction loss
+
+For pretokenized calibration data, add a `loss_mask` column with one entry per
+input token. Set `use_loss_mask=True` to select which token positions contribute
+to QAD's training and validation MSE. Use nonzero entries for tokens to score.
+For example, mask the prompt when you want to score only the response.
+
+The following CPU example uses a randomly initialized model and synthetic token
+IDs, so it runs without downloading a checkpoint or dataset:
+
+```python
+from tempfile import TemporaryDirectory
+
+from datasets import Dataset
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+
+from llmcompressor import oneshot
+from llmcompressor.modifiers.qad import QADModifier
+from llmcompressor.modifiers.quantization import QuantizationModifier
+
+model = LlamaForCausalLM(
+    LlamaConfig(
+        vocab_size=32,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        max_position_embeddings=32,
+    )
+).eval()
+processor = PreTrainedTokenizerFast(
+    tokenizer_object=Tokenizer(WordLevel({"[PAD]": 0})),
+    pad_token="[PAD]",
+)
+dataset = Dataset.from_dict(
+    {
+        "input_ids": [[1, 3, 5, 7], [2, 4, 6, 8], [3, 5, 7, 9]],
+        "attention_mask": [[1, 1, 1, 1]] * 3,
+        "loss_mask": [[0, 0, 1, 1]] * 3,
+    }
+)
+quantizer = QuantizationModifier(
+    targets="Linear", scheme="NVFP4A16", ignore=["lm_head"]
+)
+
+with TemporaryDirectory() as config_dir:
+    # OneShot validates the model's on-disk configuration before compression.
+    model.config.save_pretrained(config_dir)
+    model.config.name_or_path = config_dir
+    oneshot(
+        model=model,
+        processor=processor,
+        dataset=dataset,
+        recipe=[quantizer, QADModifier(num_epochs=1, reobserve_weights=False)],
+        pipeline="sequential",
+        sequential_targets=["LlamaDecoderLayer"],
+        num_calibration_samples=3,
+        use_loss_mask=True,
+    )
+```
+
 ## ModelOpt data mix
 
 Use `--dataset modelopt_qad_mix` to load the seven-source blend from
@@ -181,10 +245,10 @@ contract automatically.
 - The same samples, preprocessing, sequence lengths, and loader batch size feed
   both calibration and QAD. There is no `qad_dataset` or `teacher_mode` option.
   `gradient_accumulation_steps` controls the QAD update batch size.
-- At least two calibration batches are required. A deterministic split with
-  `validation_fraction=0.1` holds batches out from QAD gradient updates, although
-  they still participate in quantizer calibration. Keep downstream test data
-  separate.
+- A deterministic split with `validation_fraction=0.1` holds batches out from QAD
+  gradient updates, although they still participate in quantizer calibration.
+  QAD excludes fully masked batches before splitting and requires at least two
+  contributing batches. Keep downstream test data separate.
 - Each subgraph uses one optimizer to train its targets jointly for
   `num_epochs` epochs. The weights with the lowest validation loss are then
   restored; the quantizer's initial weights are included among the candidates.
@@ -199,7 +263,7 @@ contract automatically.
 - QAD stores independent input and teacher snapshots in the shared
   `IntermediatesCache` and onloads one batch at a time during training and
   evaluation, while preserving the training shuffle and validation split.
-- QAD computes reconstruction MSE over all output positions.
+- By default, QAD computes reconstruction MSE over all output positions.
 - Weight re-observation follows [Charles's schedule](https://github.com/vllm-project/llm-compressor/pull/3051): before training,
   after every epoch, and before final materialization. Set
   `reobserve_weights=False` for fixed weight qparams. Scales are not optimized
