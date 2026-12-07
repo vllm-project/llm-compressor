@@ -6,8 +6,13 @@ from transformers.models.llama4.configuration_llama4 import (
 )
 from transformers.models.llama4.modeling_llama4 import Llama4TextExperts
 
-from llmcompressor.modeling.moe.context import get_calibrate_all_experts_flag
-from llmcompressor.modeling.moe.linear_experts import ExpertMLPWithGate, LinearExperts2D
+from llmcompressor.modeling.restructures.moe.context import (
+    get_calibrate_all_experts_flag,
+)
+from llmcompressor.modeling.restructures.moe.linear_experts import (
+    ExpertMLPWithGate,
+    LinearExperts2D,
+)
 from llmcompressor.utils.dev import skip_weights_initialize
 
 

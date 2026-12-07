@@ -25,7 +25,9 @@ from transformers import PreTrainedModel
 from transformers.configuration_utils import PretrainedConfig
 from transformers.utils import ModelOutput
 
-from llmcompressor.modeling.moe.linearize import MoELinearizationRestructure
+from llmcompressor.modeling.restructures.moe.linearize import (
+    MoELinearizationRestructure,
+)
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.pipelines.sequential.grouping import (
     log_partitions,
@@ -40,8 +42,8 @@ if TYPE_CHECKING:
     from torch.utils.data import DataLoader
 
     from llmcompressor.args.dataset_arguments import DatasetArguments
+    from llmcompressor.modeling.restructures import RestructureHandler
     from llmcompressor.modifiers import Modifier
-    from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 
 __all__ = ["trace_subgraphs", "Subgraph", "handle_sequential_oom"]
 

@@ -10,10 +10,10 @@ LLM Compressor also performs an operation called **linearization**, by which fus
 
 # Adding MoE Support
 
-+!!! note
-+    If your model architecture is **not yet supported in `transformers` at all**, see [Adding Custom Transformers Modeling Support](add-custom-model.md) first to create a Custom Modeling Package with `@use_experts_implementation` already integrated.
-+
- Since upgrading to [transformers v5](https://github.com/vllm-project/llm-compressor/pull/2647), LLM Compressor automatically handles MoE support for nearly all model architectures supported by transformers.
+!!! note
+    If your model architecture is **not yet supported in `transformers` at all**, see [Adding Custom Transformers Modeling Support](add-custom-model.md) first to create a Custom Modeling Package with `@use_experts_implementation` already integrated.
+
+Since upgrading to [transformers v5](https://github.com/vllm-project/llm-compressor/pull/2647), LLM Compressor automatically handles MoE support for nearly all model architectures supported by transformers.
 
 Mixture of Experts (MoE) models should be loaded with the `load_context` provided by LLM Compressor in order to ensure that they are loaded correctly and optimally for calibration.
 ```python
@@ -36,7 +36,7 @@ This is achieved through 2 systems:
 
 ## MoE Conversion Before Loading
 
-Many checkpoints already store weights as unfused, 2D linear weights. Transformers typically uses the [conversion_mapping](https://github.com/huggingface/transformers/blob/main/src/transformers/conversion_mapping.py) to fuse them into 3D weights on load. However, LLM Compressor allows you to skip this step by adding explicit 2D mappings. Examples of 2D conversion mappings can be found [here](https://github.com/vllm-project/llm-compressor/blob/main/src/llmcompressor/modeling/moe/conversion_mappings.py).
+Many checkpoints already store weights as unfused, 2D linear weights. Transformers typically uses the [conversion_mapping](https://github.com/huggingface/transformers/blob/main/src/transformers/conversion_mapping.py) to fuse them into 3D weights on load. However, LLM Compressor allows you to skip this step by adding explicit 2D mappings. Examples of 2D conversion mappings can be found [here](https://github.com/vllm-project/llm-compressor/blob/main/src/llmcompressor/modeling/restructures/moe/conversion_mappings.py).
 
 When contributing a new mapping, be sure to add your model architecture to `test_linearize.py`.
 
@@ -74,7 +74,12 @@ Prefer the `with` form shown above. The mappings describe one checkpoint, not th
 
 The vast majority of models can be converted after loading. Conversion after loading is often slow, since it may require converting from 2D -> 3D and then back to 2D. However, it is guaranteed to work for nearly all MoE model definitions.
 
-For implementation details, see [LinearExperts2D](https://github.com/vllm-project/llm-compressor/blob/main/src/llmcompressor/modeling/moe/linear_experts.py).
+With lazy linearization, the [model restructuring lifecycle](model-restructuring.md)
+creates the calibration structure on meta before modifier initialization and converts
+real expert weights when their subgraph is onloaded. MoE implementations live under
+`llmcompressor.modeling.restructures.moe`.
+
+For implementation details, see [LinearExperts2D](https://github.com/vllm-project/llm-compressor/blob/main/src/llmcompressor/modeling/restructures/moe/linear_experts.py).
 
 ## Adding Custom MoE Definitions
 
@@ -104,11 +109,6 @@ class GraniteMoeLinearExperts(LinearExperts2D):
 
         for i in range(experts.num_experts):
             self[i].weight.copy_(experts.weight[i])
-
-        # copy offloading from original
-        offload_kwargs = get_cache_init_kwargs(experts)
-        for module in self.modules():
-            offload_module(module, **offload_kwargs)
 
         return self
 
@@ -143,6 +143,10 @@ class GraniteMoeLinearExperts(LinearExperts2D):
 
         return torch.cat(output_list, dim=0)
 ```
+
+The conversion should preserve the input device, including meta, and leave
+onloading and offloading to the lifecycle helpers. It must not attach offload
+caches itself.
 
 2. Make sure the definition is registered
 

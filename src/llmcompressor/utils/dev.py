@@ -77,7 +77,7 @@ def load_context(
         and distributed offloading. Defaults to True. MTP calibration is not yet
         supported.
     """
-    from llmcompressor.modeling.moe.linearize import load_quantizable_moe
+    from llmcompressor.modeling.restructures.moe.linearize import load_quantizable_moe
     from llmcompressor.transformers.compression.mtp import (
         _finalize_mtp_weight_conversions,
         load_with_mtp_model,

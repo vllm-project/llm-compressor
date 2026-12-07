@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
-"""Stage, onload, restructure, and offload modules owned by a calibration subgraph."""
+"""Stage sources, materialize live targets, and offload calibrated modules.
+
+These helpers operate on FQN-to-module dictionaries supplied by the pipelines.
+They manage tensor residency; individual restructures manage model conversions.
+"""
 
 from __future__ import annotations
 
@@ -22,11 +26,11 @@ from compressed_tensors.offload.module import (
 )
 from torch.nn import Module
 
-from llmcompressor.modeling.module_restructure import transfer_module_state
+from llmcompressor.modeling.restructures.base import transfer_module_state
 from llmcompressor.modifiers.quantization.calibration import materialize_qparams
 
 if TYPE_CHECKING:
-    from llmcompressor.pipelines.sequential.restructure import RestructureHandler
+    from llmcompressor.modeling.restructures import RestructureHandler
 
 __all__ = [
     "subgraph_stage_modules",
@@ -112,7 +116,7 @@ def onload_and_restructure_modules(
                 source._parameters = parameters
                 source._buffers = buffers
 
-    # 2. Apply restructures in order; the final restructure transfers the weights.
+    # 2. Apply registered restructures, which convert and transfer their weights.
     # Offset norm retains its source locally for restoration.
     for restructure in restructure_handler.restructures:
         selected = {

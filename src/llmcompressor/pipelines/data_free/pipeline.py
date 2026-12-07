@@ -5,16 +5,16 @@ from compressed_tensors.offload.cache import OffloadCache
 from torch.utils.data.dataloader import DataLoader
 
 from llmcompressor.core.session_functions import LifecycleCallbacks
-from llmcompressor.pipelines.registry import CalibrationPipeline
-from llmcompressor.pipelines.sequential.offload import (
+from llmcompressor.modeling.restructures.offload import (
     onload_and_restructure_modules,
     subgraph_offload_modules,
 )
+from llmcompressor.pipelines.registry import CalibrationPipeline
 from llmcompressor.utils.dev import get_main_device
 
 if TYPE_CHECKING:
     from llmcompressor.args.dataset_arguments import DatasetArguments
-    from llmcompressor.pipelines.sequential.restructure import RestructureHandler
+    from llmcompressor.modeling.restructures import RestructureHandler
 
 __all__ = ["DataFreePipeline"]
 

@@ -17,13 +17,13 @@ from transformers.conversion_mapping import (
 )
 from transformers.monkey_patching import clear_patch_mapping, register_patch_mapping
 
-from llmcompressor.modeling.decompression import DecompressionRestructure
-from llmcompressor.modeling.module_restructure import (
+from llmcompressor.modeling.restructures.base import (
     ModuleRestructure,
     replace_module_references,
     transfer_module_state,
 )
-from llmcompressor.modeling.moe.helpers import FusedExpertsProtocol
+from llmcompressor.modeling.restructures.decompression import DecompressionRestructure
+from llmcompressor.modeling.restructures.moe.helpers import FusedExpertsProtocol
 
 from .conversion_mappings import (
     get_linearize_load_mappings,
@@ -154,7 +154,7 @@ def linearize_moe(model: PreTrainedModel):
         "https://docs.vllm.ai/projects/llm-compressor/en/latest/developer-tutorials/add-moe-support"  # noqa: E501
     )
 
-    from llmcompressor.pipelines.sequential.offload import subgraph_offload_modules
+    from llmcompressor.modeling.restructures.offload import subgraph_offload_modules
 
     # The standalone path owns dispatch; the converters only restructure tensors.
     # Process one experts tree at a time, leaving other layers offloaded.
