@@ -20,6 +20,7 @@ from llmcompressor.core import Event, State
 from llmcompressor.modifiers import Modifier
 from llmcompressor.modifiers.quantization.calibration import observe, update_qparams
 from llmcompressor.modifiers.utils.hooks import HooksMixin
+from llmcompressor.modifiers.utils.pytorch_helpers import apply_loss_mask
 from llmcompressor.pipelines.cache import IntermediatesCache, IntermediateValue
 from llmcompressor.utils.pytorch import infer_sequential_targets
 
@@ -61,7 +62,9 @@ class QADModifier(Modifier):
     the preceding subgraphs' quantized outputs, matching its inputs at inference.
     With ``propagate_error=False``, it trains on the original model's activations.
     Validation batches are withheld from QAD updates but still calibrate the
-    quantizer.
+    quantizer. With ``use_loss_mask=True``, training and validation MSE include
+    only selected tokens. Batches without a selected token are excluded before
+    splitting, and at least two contributing batches are required.
 
     Place QADModifier after a weight quantization modifier in the same recipe and
     use the sequential pipeline. RTN and GPTQ are tested. Other preceding methods
@@ -183,7 +186,10 @@ class QADModifier(Modifier):
                 with_kwargs=True,
             )
             self.register_hook(
-                seq_target, self._output_capture_hook, "forward", with_kwargs=True
+                seq_target,
+                partial(self._output_capture_hook, state=state),
+                "forward",
+                with_kwargs=True,
             )
 
     def _input_capture_hook(self, module, args, kwargs, *, state):
@@ -209,17 +215,20 @@ class QADModifier(Modifier):
         self._predecessors[module] = predecessor
         if predecessor is not None:
             args = (None, *args[1:])
-            self._output_caches[predecessor].delete(
-                state.current_batch_idx, ["teacher_output"]
-            )
+            self._output_caches[predecessor].delete(state.current_batch_idx)
         batches.append(_copy_tensors({"args": args, "kwargs": kwargs}))
 
-    def _output_capture_hook(self, module, args, kwargs, output):
+    def _output_capture_hook(self, module, args, kwargs, output, *, state):
         if module not in self._output_caches:
             self._output_caches[module] = IntermediatesCache(
                 offload_device=self.offload_device
             )
-        self._output_caches[module].append(_copy_tensors({"teacher_output": output}))
+        teacher_batch = {"teacher_output": output}
+        if state.loss_masks is not None:
+            mask = state.loss_masks[state.current_batch_idx]
+            if mask is not None:
+                teacher_batch["loss_mask"] = mask
+        self._output_caches[module].append(_copy_tensors(teacher_batch))
         self._cur_seq_target = module
         self._cur_seq_target_output = _get_first(output)
 
@@ -257,7 +266,6 @@ class QADModifier(Modifier):
                 "for every calibration batch"
             )
         batch_count = len(subgraph_inputs[0])
-        train_indices, validation_indices = self._split_batch_indices(batch_count)
         logger.info(
             "QAD cached {} local teacher batches for {}",
             batch_count,
@@ -267,6 +275,10 @@ class QADModifier(Modifier):
         last_output_cache = subgraph_outputs[-1]
         chain_batches = []
         for batch_index in range(batch_count):
+            teacher_batch = last_output_cache.batch_intermediates[batch_index]
+            mask = teacher_batch.get("loss_mask")
+            if mask is not None and not mask.value.any():
+                continue
             first_inputs = first_input_cache.batch_intermediates[batch_index]
             links = [
                 IntermediateValue(
@@ -283,11 +295,12 @@ class QADModifier(Modifier):
                     "args": first_inputs["args"],
                     "kwargs": first_inputs["kwargs"],
                     "links": IntermediateValue(links, None),
-                    "teacher_output": last_output_cache.batch_intermediates[
-                        batch_index
-                    ]["teacher_output"],
+                    **teacher_batch,
                 }
             )
+        train_indices, validation_indices = self._split_batch_indices(
+            len(chain_batches)
+        )
         with HooksMixin.disable_hooks():
             self._apply_distillation(
                 seq_targets,
@@ -297,7 +310,10 @@ class QADModifier(Modifier):
 
     def _split_batch_indices(self, batch_count):
         if batch_count < 2:
-            raise ValueError("QAD validation requires at least two calibration batches")
+            raise ValueError(
+                "QAD validation requires at least two calibration batches "
+                "with contributing tokens"
+            )
         validation_count = min(
             batch_count - 1, max(1, math.ceil(batch_count * self.validation_fraction))
         )
@@ -546,6 +562,9 @@ class QADModifier(Modifier):
             output = seq_target(*args, **inputs["kwargs"])
         prediction = _get_first(output)
         teacher_output = _get_first(batch["teacher_output"])
+        if (mask := batch.get("loss_mask")) is not None:
+            prediction = apply_loss_mask(prediction, mask)
+            teacher_output = apply_loss_mask(teacher_output, mask)
         # FP32 keeps the reduction accurate for FP16/BF16 outputs
         loss = torch.nn.functional.mse_loss(prediction.float(), teacher_output.float())
         if not torch.isfinite(loss):
