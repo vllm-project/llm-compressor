@@ -30,9 +30,6 @@ from llmcompressor.modifiers.quantization.calibration import (
     observe,
     update_qparams,
 )
-from llmcompressor.modifiers.quantization.helpers import (
-    get_default_weight_observer,
-)
 from llmcompressor.modifiers.quantization.quantization import QuantizationMixin
 from llmcompressor.observers import FusionHandler
 
@@ -90,22 +87,9 @@ def apply_qconfig_defaults(config: QuantizationConfig) -> QuantizationConfig:
         config = config.model_copy(update={"ignore": ignore + additions})
 
     for scheme in config.config_groups.values():
-        args = scheme.weights
-        if args is None:
-            continue
-        if args.dynamic is True:
-            raise ValueError(
-                "Dynamic weight quantization is not supported in llm-compresor"
-            )
-
-        if args.observer is None or "observer" not in args.model_fields_set:
-            args.observer = get_default_weight_observer(
-                scheme, has_calibration_data=False
-            )
-
-        observer_kwargs = QuantizationMixin._get_weight_observer_defaults(scheme)
-        observer_kwargs.update(args.observer_kwargs or {})
-        args.observer_kwargs = observer_kwargs
+        QuantizationMixin.apply_weight_observer_defaults(
+            scheme, has_calibration_data=False
+        )
 
     return config
 

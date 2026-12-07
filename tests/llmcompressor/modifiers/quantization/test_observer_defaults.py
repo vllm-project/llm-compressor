@@ -3,8 +3,8 @@ from compressed_tensors.quantization import preset_name_to_scheme
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.modifiers.quantization.helpers import (
     get_default_weight_observer,
+    get_weight_observer_defaults,
 )
-from llmcompressor.modifiers.quantization.quantization import QuantizationMixin
 from llmcompressor.observers import Observer
 
 
@@ -96,13 +96,11 @@ def test_nvfp4_without_calibration_defaults_to_mse_settings():
         scheme, has_calibration_data=False
     )
     assert scheme.weights.observer == "memoryless_mse"
-    mse_defaults = QuantizationMixin._get_weight_observer_defaults(scheme)
+    mse_defaults = get_weight_observer_defaults(scheme)
 
     imatrix_scheme = preset_name_to_scheme("NVFP4A16", targets=["Linear"])
     imatrix_scheme.weights.observer = "imatrix_mse"
-    imatrix_mse_defaults = QuantizationMixin._get_weight_observer_defaults(
-        imatrix_scheme
-    )
+    imatrix_mse_defaults = get_weight_observer_defaults(imatrix_scheme)
 
     assert mse_defaults == imatrix_mse_defaults
 
@@ -118,6 +116,6 @@ def test_nvfp4_legacy_observer_names_are_aliases():
         ) is Observer.get_value_from_registry(canonical)
 
         scheme.weights.observer = alias
-        alias_defaults = QuantizationMixin._get_weight_observer_defaults(scheme)
+        alias_defaults = get_weight_observer_defaults(scheme)
         scheme.weights.observer = canonical
-        assert alias_defaults == QuantizationMixin._get_weight_observer_defaults(scheme)
+        assert alias_defaults == get_weight_observer_defaults(scheme)

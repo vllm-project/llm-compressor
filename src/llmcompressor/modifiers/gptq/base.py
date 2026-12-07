@@ -38,10 +38,13 @@ from llmcompressor.modifiers.quantization.calibration import (
     observe,
     update_qparams,
 )
+from llmcompressor.modifiers.quantization.helpers import (
+    is_mxfp4aN,
+    is_nvfp4,
+)
 from llmcompressor.modifiers.quantization.quantization import QuantizationMixin
 from llmcompressor.modifiers.utils.pytorch_helpers import get_current_loss_mask
 from llmcompressor.observers import ACTIVATION_OBS
-from llmcompressor.observers.base import ObserverKwargs
 from llmcompressor.sentinel import Sentinel
 from llmcompressor.utils.dist import broadcast_qparams_and_cleanup
 from llmcompressor.utils.metric_logging import CompressionLogger
@@ -133,12 +136,25 @@ class GPTQModifier(Modifier, QuantizationMixin):
         and kv_cache_scheme != None, the quantization of kv cache will fail
     """
 
-    @staticmethod
-    def _get_weight_observer_defaults(scheme: QuantizationScheme) -> ObserverKwargs:
-        defaults = QuantizationMixin._get_weight_observer_defaults(scheme)
-        if scheme.weights is not None and "norm" in defaults:
-            defaults.update(norm=3, magnitude_normalization=True)
-        return defaults
+    @classmethod
+    def apply_weight_observer_defaults(
+        cls, scheme: QuantizationScheme, has_calibration_data: bool
+    ) -> None:
+        args = scheme.weights
+        if args is None:
+            return
+
+        gptq_defaults = {}
+        if is_nvfp4(scheme):
+            gptq_defaults = {"norm": 2, "magnitude_normalization": False}
+        elif is_mxfp4aN(scheme):
+            gptq_defaults = {"norm": 3, "magnitude_normalization": True}
+
+        for key in args.observer_kwargs or {}:
+            gptq_defaults.pop(key, None)
+
+        super().apply_weight_observer_defaults(scheme, has_calibration_data)
+        args.observer_kwargs.update(gptq_defaults)
 
     requires_calibration_data: bool = True
 

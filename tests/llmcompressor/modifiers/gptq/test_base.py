@@ -75,14 +75,39 @@ def test_block_strategy_parsing(block_q_config_kwargs):
 
 
 @pytest.mark.parametrize("observer", ["memoryless_mse", "nvfp4_expanded_mse"])
-def test_nvfp4_gptq_mse_defaults_use_norm3_and_magnitude_normalization(observer):
+def test_nvfp4_gptq_mse_defaults_use_norm2_without_magnitude_normalization(observer):
     scheme = preset_name_to_scheme("NVFP4A16", targets=["Linear"])
     scheme.weights.observer = observer
 
-    defaults = GPTQModifier()._get_weight_observer_defaults(scheme)
+    GPTQModifier.apply_weight_observer_defaults(scheme, has_calibration_data=True)
 
-    assert defaults["norm"] == 3
-    assert defaults["magnitude_normalization"] is True
+    assert scheme.weights.observer_kwargs["norm"] == 2
+    assert scheme.weights.observer_kwargs["magnitude_normalization"] is False
+
+
+@pytest.mark.parametrize("observer", ["memoryless_mse", "imatrix_mse"])
+def test_mxfp4a8_gptq_mse_defaults_use_norm3_and_magnitude_normalization(observer):
+    scheme = preset_name_to_scheme("MXFP4A16", targets=["Linear"])
+    scheme.input_activations = QuantizationArgs(
+        num_bits=8, type="float", symmetric=True, strategy="tensor"
+    )
+    scheme.weights.observer = observer
+
+    GPTQModifier.apply_weight_observer_defaults(scheme, has_calibration_data=True)
+
+    assert scheme.weights.observer_kwargs["norm"] == 3
+    assert scheme.weights.observer_kwargs["magnitude_normalization"] is True
+
+
+def test_nvfp4_gptq_preserves_explicit_observer_kwargs():
+    scheme = preset_name_to_scheme("NVFP4A16", targets=["Linear"])
+    scheme.weights.observer = "memoryless_mse"
+    scheme.weights.observer_kwargs = {"norm": 2, "magnitude_normalization": False}
+
+    GPTQModifier.apply_weight_observer_defaults(scheme, has_calibration_data=True)
+
+    assert scheme.weights.observer_kwargs["norm"] == 2
+    assert scheme.weights.observer_kwargs["magnitude_normalization"] is False
 
 
 @pytest.mark.parametrize(
