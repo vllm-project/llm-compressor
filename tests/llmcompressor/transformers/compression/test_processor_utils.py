@@ -91,6 +91,8 @@ def test_save_skips_model_owned_files(tmp_path):
     # saved versions
     (source / "config.json").write_text('{"original": true}')
     (source / "model.safetensors").write_text("original weights")
+    (source / "model.safetensors.index.json").write_text('{"original": true}')
+    (source / "model-00001-of-00002.safetensors").write_text("original shard")
 
     processor = AutoTokenizer.from_pretrained(source)
 
@@ -101,6 +103,12 @@ def test_save_skips_model_owned_files(tmp_path):
     def save_with_model_files(save_directory, **kwargs):
         (save_directory / "config.json").write_text('{"quantization_config": {}}')
         (save_directory / "model.safetensors").write_text("quantized weights")
+        (save_directory / "model.safetensors.index.json").write_text(
+            '{"quantization_config": {}}'
+        )
+        (save_directory / "model-00001-of-00002.safetensors").write_text(
+            "quantized shard"
+        )
         return inner_save(save_directory, **kwargs)
 
     processor.save_pretrained = save_with_model_files
@@ -112,6 +120,12 @@ def test_save_skips_model_owned_files(tmp_path):
     # model-owned files are kept as written
     assert (destination / "config.json").read_text() == '{"quantization_config": {}}'
     assert (destination / "model.safetensors").read_text() == "quantized weights"
+    assert (destination / "model.safetensors.index.json").read_text() == (
+        '{"quantization_config": {}}'
+    )
+    assert (destination / "model-00001-of-00002.safetensors").read_text() == (
+        "quantized shard"
+    )
     # tokenizer files are still restored
     assert (destination / "tokenizer.json").read_bytes() == (
         source / "tokenizer.json"
