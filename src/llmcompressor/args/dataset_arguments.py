@@ -103,6 +103,15 @@ class CustomDatasetArguments(DVCDatasetArguments):
                 stacklevel=3,
             )
 
+        # defined on DatasetArguments; read here so the warning points at the caller
+        if getattr(self, "min_tokens_per_module", None) is not None:
+            warnings.warn(
+                "`min_tokens_per_module` is deprecated, has no effect, and will be "
+                "removed in a future release.",
+                FutureWarning,
+                stacklevel=3,
+            )
+
         self.validate()
 
     def validate(self):
@@ -203,11 +212,8 @@ class DatasetArguments(CustomDatasetArguments):
         default=None,
         metadata={
             "help": (
-                "The minimum percentage of tokens (out of the total number) "
-                "that the module should 'receive' throughout the forward "
-                "pass of the calibration. If a module receives fewer tokens, "
-                "a warning will be logged. Defaults to 1/num_of_experts."
-                "note: this argument is only relevant for MoE models"
+                "Deprecated and has no effect. This argument is not read "
+                "anywhere and will be removed in a future release."
             ),
         },
     )
