@@ -23,6 +23,7 @@ from torch.nn import Module
 from tqdm import tqdm
 from transformers import PreTrainedModel
 from transformers.configuration_utils import PretrainedConfig
+from transformers.utils import ModelOutput
 
 from llmcompressor.modeling.moe.linearize import MoELinearizationRestructure
 from llmcompressor.modifiers.utils.hooks import HooksMixin
@@ -555,6 +556,12 @@ class SequentialTracer(HFTracer):
         # special extension allows models which depend on config values to be traced
         if isinstance(a, PretrainedConfig):
             kwargs = {k: self.create_arg(v) for k, v in a.to_dict().items()}
+            return self.create_node("call_function", a.__class__, (), kwargs)
+
+        # FX otherwise lowers ModelOutput to a plain dict, breaking attribute access
+        # inside wrapped functions, including fields whose value defaults to None.
+        elif isinstance(a, ModelOutput):
+            kwargs = {k: self.create_arg(v) for k, v in a.items()}
             return self.create_node("call_function", a.__class__, (), kwargs)
 
         # special extension allows enums in the config values to be traced, such as

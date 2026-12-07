@@ -6,6 +6,7 @@ import pytest
 import torch
 import torch.fx
 from transformers import AutoModelForCausalLM, WhisperForConditionalGeneration
+from transformers.modeling_outputs import MoeModelOutputWithPast
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.pipelines.sequential.ast_helpers import autowrap_forward
@@ -89,6 +90,34 @@ def test_autowrap_forward_uses_unwrapped_function_globals(monkeypatch):
         output = model(torch.ones(2))
 
     assert torch.equal(output, torch.ones(2))
+
+
+@pytest.mark.parametrize("output_router_logits", [False, True])
+def test_traced_wrappers_preserve_model_output_attributes(output_router_logits):
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = {}
+            self.device = torch.device("cpu")
+            self.linear = torch.nn.Linear(10, 10)
+            self.output_router_logits = output_router_logits
+
+        def forward(self, x):
+            outputs = MoeModelOutputWithPast(
+                last_hidden_state=self.linear(x),
+                router_logits=(x,) if self.output_router_logits else None,
+            )
+            hidden_states = outputs.last_hidden_state
+            if outputs.router_logits is not None:
+                hidden_states = hidden_states + outputs.router_logits[0]
+            return hidden_states
+
+    model = Model().eval()
+    inputs = {"x": torch.randn(2, 10)}
+    expected = model(**inputs)
+    graph, _ = trace_graph(model, inputs, sequential_targets=["Linear"], ignore=[])
+
+    torch.testing.assert_close(graph(**inputs), expected)
 
 
 class DummyModelWithBranch(torch.nn.Module):
