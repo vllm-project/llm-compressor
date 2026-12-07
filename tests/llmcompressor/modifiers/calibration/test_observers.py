@@ -66,6 +66,33 @@ def test_observers_update(shape, group_size, actorder):
         assert_alike(updated_zero_point, getattr(module, f"{location}_zero_point"))
 
 
+def test_initialize_observer_uses_quantization_args_observer_kwargs():
+    module = torch.nn.Linear(16, 16)
+    scheme = QuantizationScheme(
+        targets=["Linear"],
+        weights=QuantizationArgs(
+            observer="memoryless_mse", observer_kwargs={"grid": 17}
+        ),
+    )
+    initialize_module_for_quantization(module, scheme)
+
+    initialize_observer(module, "weight")
+
+    assert module.weight_observer.grid == 17
+
+
+def test_initialize_observer_rejects_dynamic_weights():
+    module = torch.nn.Linear(16, 16)
+    scheme = QuantizationScheme(
+        targets=["Linear"],
+        weights=QuantizationArgs(dynamic=True),
+    )
+    initialize_module_for_quantization(module, scheme)
+
+    with pytest.raises(ValueError, match="Dynamic weight quantization"):
+        initialize_observer(module, "weight")
+
+
 def assert_alike(a, b):
     assert a.dtype == b.dtype
     assert a.shape == b.shape

@@ -8,7 +8,7 @@ from llmcompressor.observers.helpers import lerp
 __all__ = ["MovingAverageMSEObserver"]
 
 
-@Observer.register("memoryless_mse")
+@Observer.register("memoryless_mse", alias="nvfp4_expanded_mse")
 class MemorylessMSEObserver(Observer):
     """
     Search candidate min/max ranges independently for each observed tensor.

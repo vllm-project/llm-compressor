@@ -79,6 +79,9 @@ def initialize_observer(
     :param observer_kwargs: resolved observer keyword arguments
 
     """
+    if observer_kwargs is None:
+        observer_kwargs = {}
+
     if base_name == "weight":
         arg_name = "weights"
     elif base_name == "output":
@@ -89,7 +92,11 @@ def initialize_observer(
     args: QuantizationArgs = getattr_chain(
         module, f"quantization_scheme.{arg_name}", None
     )
-    if args is None or args.dynamic is True:
+    if args is None:
+        return
+    if args.dynamic is True:
+        if base_name == "weight":
+            raise ValueError("Dynamic weight quantization cannot use an observer")
         return
 
     observer = args.observer
@@ -112,15 +119,11 @@ def initialize_observer(
             log_once=True,
         )
 
-    if observer_kwargs is None:
-        observer_kwargs = {}
-
-    if args is not None and args.dynamic is not True:
-        observer = Observer.load_from_registry(
-            observer, base_name=base_name, args=args, **observer_kwargs
-        )
-        module.register_module(f"{base_name}_observer", observer)
-        observer.attach(module)
+    observer = Observer.load_from_registry(
+        observer, base_name=base_name, args=args, **observer_kwargs
+    )
+    module.register_module(f"{base_name}_observer", observer)
+    observer.attach(module)
 
 
 def _is_module_collection(value: Any) -> bool:

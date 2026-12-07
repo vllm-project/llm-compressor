@@ -2,7 +2,11 @@ from contextlib import nullcontext
 
 import pytest
 import torch
-from compressed_tensors.quantization import QuantizationArgs, QuantizationScheme
+from compressed_tensors.quantization import (
+    QuantizationArgs,
+    QuantizationScheme,
+    preset_name_to_scheme,
+)
 
 from llmcompressor.core import State
 from llmcompressor.modifiers import Modifier
@@ -68,6 +72,17 @@ def test_block_strategy_parsing(block_q_config_kwargs):
     w_scheme = resolved.config_groups["group_block"].weights
     assert w_scheme.strategy == "block"
     assert w_scheme.block_structure == [128, 128]
+
+
+@pytest.mark.parametrize("observer", ["memoryless_mse", "nvfp4_expanded_mse"])
+def test_nvfp4_gptq_mse_defaults_use_norm3_and_magnitude_normalization(observer):
+    scheme = preset_name_to_scheme("NVFP4A16", targets=["Linear"])
+    scheme.weights.observer = observer
+
+    defaults = GPTQModifier()._get_weight_observer_defaults(scheme)
+
+    assert defaults["norm"] == 3
+    assert defaults["magnitude_normalization"] is True
 
 
 @pytest.mark.parametrize(

@@ -20,6 +20,8 @@ from llmcompressor.core import Event, State
 from llmcompressor.modifiers import Modifier
 from llmcompressor.modifiers.quantization.calibration import observe, update_qparams
 from llmcompressor.modifiers.utils.hooks import HooksMixin
+from llmcompressor.observers.base import Observer
+from llmcompressor.observers.imatrix import IMatrixMSEObserver
 from llmcompressor.pipelines.cache import IntermediatesCache, IntermediateValue
 from llmcompressor.utils.pytorch import infer_sequential_targets
 
@@ -33,7 +35,6 @@ _LOSS_SCALE_ATTEMPTS = 32
 # observer. QAD re-observes weight qparams after their statistics are
 # consumed, which the imatrix observers do not support
 _RTN_OBSERVER = "memoryless_minmax"
-_IMATRIX_OBSERVERS = ("imatrix_mse",)
 
 
 class QADModifier(Modifier):
@@ -404,7 +405,11 @@ class QADModifier(Modifier):
         overridden = [
             module
             for module in modules
-            if module.quantization_scheme.weights.observer in _IMATRIX_OBSERVERS
+            if module.quantization_scheme.weights.observer is not None
+            and Observer.get_value_from_registry(
+                module.quantization_scheme.weights.observer
+            )
+            is IMatrixMSEObserver
         ]
         for module in overridden:
             module.quantization_scheme.weights.observer = _RTN_OBSERVER

@@ -72,3 +72,23 @@ def test_validate_does_not_calibrate_memoryless_mse_observer():
         "model.layers.0.self_attn.q_proj.weight_scale",
         "model.layers.0.self_attn.q_proj.weight_global_scale",
     }
+
+
+def test_converter_resolves_default_weight_observer_settings():
+    scheme = preset_name_to_scheme("NVFP4A16", targets=["Linear"])
+    config = QuantizationConfig(config_groups={"group_0": scheme}, ignore=[])
+    converter = ModelFreePtqConverter(config=config)
+
+    resolved_args = converter.config.config_groups["group_0"].weights
+    assert resolved_args.observer == "memoryless_mse"
+    assert resolved_args.observer_kwargs["norm"] == 3.0
+    assert resolved_args.observer_kwargs["magnitude_normalization"] is True
+
+
+def test_converter_rejects_dynamic_weight_quantization():
+    scheme = preset_name_to_scheme("NVFP4A16", targets=["Linear"])
+    scheme.weights.dynamic = True
+    config = QuantizationConfig(config_groups={"group_0": scheme}, ignore=[])
+
+    with pytest.raises(ValueError, match="(?i)dynamic weight quantization"):
+        ModelFreePtqConverter(config=config)

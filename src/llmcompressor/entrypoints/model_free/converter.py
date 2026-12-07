@@ -16,7 +16,6 @@ from loguru import logger
 from llmcompressor.entrypoints.model_free.lifecycle import (
     calibrate_weight,
     initialize_quantized_linear,
-    initialize_weight_observer,
     validate_weight_for_quantization,
 )
 from llmcompressor.entrypoints.model_free.microscale import (
@@ -27,10 +26,14 @@ from llmcompressor.entrypoints.model_free.microscale import (
 from llmcompressor.modifiers.quantization.calibration import (
     apply_calibration_status,
     freeze_module_quantization,
+    initialize_observer,
     observe,
     update_qparams,
 )
-from llmcompressor.modifiers.quantization.helpers import get_default_weight_observer
+from llmcompressor.modifiers.quantization.helpers import (
+    get_default_weight_observer,
+)
+from llmcompressor.modifiers.quantization.quantization import QuantizationMixin
 from llmcompressor.observers import FusionHandler
 
 __all__ = ["ModelFreePtqConverter", "DEFAULT_IGNORE"]
@@ -69,23 +72,42 @@ DEFAULT_IGNORE = (
 )
 
 
-def _merge_default_ignore(config: QuantizationConfig) -> QuantizationConfig:
+def apply_qconfig_defaults(config: QuantizationConfig) -> QuantizationConfig:
     """
-    Return a copy of `config` with any missing DEFAULT_IGNORE patterns appended
-    to its ignore list, so that MoE routers, lm_head and embedding layers are
-    excluded from quantization. The input config is left untouched, and
-    patterns already present are not duplicated
+    Apply model-free defaults to a quantization config.
+
+    This adds any missing DEFAULT_IGNORE patterns and fills in default weight
+    observers and their format-specific kwargs. Explicit observer choices and
+    observer kwargs on the scheme are preserved.
     """
     ignore = list(config.ignore) if config.ignore else []
     additions = [pattern for pattern in DEFAULT_IGNORE if pattern not in ignore]
-    if not additions:
-        return config
+    if additions:
+        logger.info(
+            f"Ignoring sensitive layers by default: {additions}. MoE routers, "
+            "lm_head and embedding layers are kept in their original precision"
+        )
+        config = config.model_copy(update={"ignore": ignore + additions})
 
-    logger.info(
-        f"Ignoring sensitive layers by default: {additions}. MoE routers, "
-        "lm_head and embedding layers are kept in their original precision"
-    )
-    return config.model_copy(update={"ignore": ignore + additions})
+    for scheme in config.config_groups.values():
+        args = scheme.weights
+        if args is None:
+            continue
+        if args.dynamic is True:
+            raise ValueError(
+                "Dynamic weight quantization is not supported in llm-compresor"
+            )
+
+        if args.observer is None or "observer" not in args.model_fields_set:
+            args.observer = get_default_weight_observer(
+                scheme, has_calibration_data=False
+            )
+
+        observer_kwargs = QuantizationMixin._get_weight_observer_defaults(scheme)
+        observer_kwargs.update(args.observer_kwargs or {})
+        args.observer_kwargs = observer_kwargs
+
+    return config
 
 
 def _match_tensors_to_schemes(
@@ -137,19 +159,7 @@ class ModelFreePtqConverter(Converter):
             `g_proj` is fused with delta attention q/k/v/b/f_a projections on
             some layers and with MLA q_a/kv_a projections on others
         """
-        self.config = _merge_default_ignore(config)
-        # Model-free PTQ has no calibration dataset; share the mixin's
-        # no-calibration observer selection for each scheme.
-        for scheme in self.config.config_groups.values():
-            args = scheme.weights
-            if (
-                args is not None
-                and args.dynamic is not True
-                and (args.observer is None or "observer" not in args.model_fields_set)
-            ):
-                args.observer = get_default_weight_observer(
-                    scheme, has_calibration_data=False
-                )
+        self.config = apply_qconfig_defaults(config)
 
         # primary weight name -> names of the fused partners it loads
         self._fused_partners: dict[str, set[str]] | None = None
@@ -288,7 +298,7 @@ class ModelFreePtqConverter(Converter):
             if is_microscale_scheme(scheme) and name in fused_name_to_fused_index:
                 fused_index = fused_name_to_fused_index[name]
                 fused_modules[fused_index][name] = module
-                initialize_weight_observer(module)
+                initialize_observer(module, "weight")
                 apply_calibration_status(module)
                 continue
 

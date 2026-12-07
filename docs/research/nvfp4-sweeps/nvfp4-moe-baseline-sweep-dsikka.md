@@ -23,10 +23,10 @@ tags:
 
 ## Setup
 
-This is a historical experiment report. Its `nvfp4_expanded_imatrix` and
-`nvfp4_expanded_mse` labels refer to observer implementations that have since
-been removed. Current recipes express those search settings through
-`observer_kwargs` on `imatrix_mse` or `memoryless_mse`.
+This is a historical experiment report. `nvfp4_expanded_imatrix` and
+`nvfp4_expanded_mse` are retained as aliases for `imatrix_mse` and
+`memoryless_mse`, respectively, so existing recipes remain valid. New recipes
+should use the standard observer names.
 
 **Baseline** — `Qwen/Qwen3-30B-A3B` (BF16)
 

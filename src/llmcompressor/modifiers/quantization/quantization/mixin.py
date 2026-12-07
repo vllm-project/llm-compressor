@@ -48,11 +48,15 @@ from llmcompressor.modifiers.quantization.group_size_validation import (
 )
 from llmcompressor.modifiers.quantization.helpers import (
     get_default_weight_observer,
-    get_weight_observer_defaults,
+    is_mxfp4,
+    is_mxfp4aN,
+    is_nvfp4,
 )
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.observers import ACTIVATION_OBS, fuse_weight_observers
-from llmcompressor.observers.base import ObserverKwargs
+from llmcompressor.observers.base import Observer, ObserverKwargs
+from llmcompressor.observers.imatrix import IMatrixMSEObserver
+from llmcompressor.observers.mse import MemorylessMSEObserver, MovingAverageMSEObserver
 from llmcompressor.utils import (
     targets_embeddings,
     untie_word_embeddings,
@@ -339,7 +343,11 @@ class QuantizationMixin(HooksMixin):
 
         for scheme in self.resolve_quantization_config().config_groups.values():
             if scheme.weights is not None:
-                if scheme.weights.observer == "imatrix_mse":
+                observer = scheme.weights.observer
+                if (
+                    observer is not None
+                    and Observer.get_value_from_registry(observer) is IMatrixMSEObserver
+                ):
                     self.requires_calibration_data = True
                     return self
             if scheme.input_activations is not None:
@@ -489,9 +497,7 @@ class QuantizationMixin(HooksMixin):
             if q_args is None:
                 continue
             if scheme_attr == "weights":
-                default_obs = self._default_weight_observer(
-                    has_calibration_data, scheme
-                )
+                default_obs = get_default_weight_observer(scheme, has_calibration_data)
             if obs_value is None:
                 if (
                     q_args.observer is not None
@@ -509,18 +515,44 @@ class QuantizationMixin(HooksMixin):
 
         return scheme
 
-    def _default_weight_observer(
-        self, has_calibration_data: bool, scheme: QuantizationScheme
-    ) -> str:
-        """Select the common default weight observer."""
-        return get_default_weight_observer(scheme, has_calibration_data)
-
-    def _get_weight_observer_defaults(
-        self,
-        scheme: QuantizationScheme,
-    ) -> ObserverKwargs:
+    @staticmethod
+    def _get_weight_observer_defaults(scheme: QuantizationScheme) -> ObserverKwargs:
         """Return format-specific parameters for the selected weight observer."""
-        return get_weight_observer_defaults(scheme)
+        args = scheme.weights
+        if args is None:
+            return {}
+
+        observer = args.observer
+        if observer is None:
+            return {}
+        observer_type = Observer.get_value_from_registry(observer)
+        if observer_type not in (
+            MemorylessMSEObserver,
+            MovingAverageMSEObserver,
+            IMatrixMSEObserver,
+        ):
+            return {}
+
+        defaults: ObserverKwargs = {
+            "maxshrink": 0.95,
+            "expand": 1.0,
+            "grid": 200,
+            "grid_type": "linear",
+            "patience": 0,
+        }
+        if is_nvfp4(scheme):
+            defaults.update(maxshrink=1 - 0.8 / 1.8, expand=1.8)
+        elif is_mxfp4(scheme):
+            defaults.update(maxshrink=1 - 1.0 / 64.0, grid_type="exponential")
+
+        if is_nvfp4(scheme):
+            defaults.update(norm=3.0, magnitude_normalization=True)
+        elif observer_type is IMatrixMSEObserver and is_mxfp4aN(scheme):
+            defaults.update(norm=2, magnitude_normalization=False)
+        else:
+            defaults.update(norm=2.8, magnitude_normalization=True)
+
+        return defaults
 
     def _initialize_observers(self, module: torch.nn.Module):
         if not hasattr(module, "quantization_scheme"):

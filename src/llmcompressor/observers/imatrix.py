@@ -19,7 +19,7 @@ _GROUP_STRATEGIES = (QuantizationStrategy.GROUP, QuantizationStrategy.TENSOR_GRO
 IMATRIX_PRECISION = torch.float32
 
 
-@Observer.register("imatrix_mse")
+@Observer.register("imatrix_mse", alias="nvfp4_expanded_imatrix")
 class IMatrixMSEObserver(Observer):
     """
     Search candidate min/max ranges using per-input-channel activation
