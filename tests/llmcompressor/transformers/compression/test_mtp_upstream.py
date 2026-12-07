@@ -395,8 +395,11 @@ def test_named_mtp_quantization_saves_checkpoint_weights(
 
     expected = {}
     original_targets = {}
+<<<<<<< HEAD
     original_schemes = {}
     checkpoint_names = set()
+=======
+>>>>>>> 4ff04b467 (fix ci and retrigger)
     for name, module in model.named_modules():
         if not isinstance(module, torch.nn.Linear):
             continue
@@ -413,8 +416,22 @@ def test_named_mtp_quantization_saves_checkpoint_weights(
             continue
         assert module.quantization_scheme.weights.num_bits == bits, name
         original_targets[name] = list(module.quantization_scheme.targets)
+<<<<<<< HEAD
         original_schemes[tuple(original_targets[name])] = bits
         expected[checkpoint_name] = bits
+=======
+        # These are the checkpoint names written by the source fixtures above.
+        if name.startswith("mtp.layers.0."):
+            name = name.removeprefix("mtp.layers.0.")
+            if model_cls is InklingForCausalLM:
+                name = name.replace("mtp_block.", "transformer_block.").replace(
+                    "eh_proj", "input_proj"
+                )
+            else:
+                name = name.removeprefix("mtp_block.")
+            name = f"{projection.rpartition('.')[0]}.{name}"
+        expected[name] = bits
+>>>>>>> 4ff04b467 (fix ci and retrigger)
 
     for name in ("first", "second"):
         destination = tmp_path / name
@@ -438,6 +455,7 @@ def test_named_mtp_quantization_saves_checkpoint_weights(
             assert tensors[weight_name].dtype == dtype, name
         config = json.loads((destination / "config.json").read_text())
         quantization = config["quantization_config"]
+<<<<<<< HEAD
         # Older compressed-tensors keeps the config targets as written (HF
         # module names, whose remapping to checkpoint names is deferred).
         # Newer versions instead save the checkpoint names of the quantized
@@ -455,13 +473,34 @@ def test_named_mtp_quantization_saves_checkpoint_weights(
                 covered == expected_names
                 or original_schemes.get(tuple(group["targets"])) == bits
             )
+=======
+        # Saved targets use checkpoint names and may be consolidated into regexes.
+        checkpoint_modules = {name.rpartition(".")[0] for name in weights}
+        saved_schemes = {}
+>>>>>>> 4ff04b467 (fix ci and retrigger)
         for group in quantization["config_groups"].values():
+            matched_modules = {
+                name
+                for name in checkpoint_modules
+                if any(match_name(name, target) for target in group["targets"])
+            }
+            assert matched_modules
+            assert saved_schemes.keys().isdisjoint(matched_modules)
+            saved_schemes.update(
+                dict.fromkeys(matched_modules, group["weights"]["num_bits"])
+            )
             expected_format = (
                 "pack-quantized"
                 if group["weights"]["num_bits"] == 4
                 else "float-quantized"
             )
             assert group["format"] == expected_format
+        assert saved_schemes == expected
+        assert not any(
+            match_name(name, target)
+            for name in expected
+            for target in quantization["ignore"]
+        )
         for name, targets in original_targets.items():
             assert model.get_submodule(name).quantization_scheme.targets == targets
 
