@@ -156,6 +156,8 @@ class SequentialPipeline(CalibrationPipeline):
                 dataloader, onload_device, offload_device
             )
             activations = session.state.sequential_activations
+            # Iterable dataloaders can estimate a different number of batches.
+            num_batches = len(activations)
             stack.callback(setattr, session.state, "sequential_activations", None)
 
             # prepare error-logging cache (separate from activations so that
@@ -171,17 +173,17 @@ class SequentialPipeline(CalibrationPipeline):
             #                    seq_error_cache into activations (zero-copy) +
             #                    SQNR measured
             seq_error_cache = (
-                IntermediatesCache.empty(len(dataloader), offload_device)
+                IntermediatesCache.empty(num_batches, offload_device)
                 if dataset_args.log_sequential_error
                 else None
             )
 
-            # Populate loss_masks once from cached activations for AWQ masking support
+            # Keep one loss-mask entry per cached batch.
             use_loss_mask = getattr(dataset_args, "use_loss_mask", False)
             if use_loss_mask:
                 session.state.loss_masks = [
                     activations.fetch(batch_idx, ["loss_mask"]).get("loss_mask")
-                    for batch_idx in range(len(dataloader))
+                    for batch_idx in range(num_batches)
                 ]
             else:
                 session.state.loss_masks = None
@@ -230,9 +232,6 @@ class SequentialPipeline(CalibrationPipeline):
 
                 # whether a downstream subgraph still needs this subgraph's outputs
                 has_next_subgraph = subgraph_index < num_subgraphs - 1
-
-                # reduce memory movement by keeping modules onloaded
-                num_batches = len(dataloader)
 
                 # Submit the next subgraph's staging before onloading the
                 # current subgraph so staging can overlap with onload work.
