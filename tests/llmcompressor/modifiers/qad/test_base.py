@@ -9,7 +9,7 @@ import torch
 from compressed_tensors.offload import set_onload_device
 from loguru import logger
 from pydantic import ValidationError
-from transformers import LlamaConfig, LlamaForCausalLM
+from transformers import LlamaConfig, LlamaForCausalLM, Qwen3Config, Qwen3ForCausalLM
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import Event, EventType, State, create_session
@@ -263,6 +263,64 @@ def test_real_llama_sequential_pipeline(kind, scheme):
     with torch.no_grad():
         ids = data[0]["input_ids"].to(model.device)
         assert torch.isfinite(model(input_ids=ids).logits).all()
+
+
+def test_mxfp4xfp8_qad_backpropagates_through_input_quantization():
+    torch.manual_seed(21)
+    model = Qwen3ForCausalLM(
+        Qwen3Config(
+            vocab_size=64,
+            hidden_size=128,
+            intermediate_size=256,
+            head_dim=64,
+            num_attention_heads=2,
+            num_key_value_heads=2,
+            num_hidden_layers=1,
+        )
+    ).to(get_main_device())
+    data = [{"input_ids": torch.randint(0, 64, (1, 8))} for _ in range(4)]
+    args = DatasetArguments(sequential_targets=["Qwen3DecoderLayer"])
+    qad = QADModifier(num_epochs=1, reobserve_weights=False)
+    first_gradients = {}
+    accumulate_gradients = QADModifier._accumulate_gradients
+
+    def capture_gradients(
+        modifier, targets, optimizer, trainable, masters, group, scaler
+    ):
+        accumulate_gradients(
+            modifier, targets, optimizer, trainable, masters, group, scaler
+        )
+        if not first_gradients:
+            for name, weight in targets[0].named_parameters():
+                if name.endswith("_proj.weight"):
+                    first_gradients[name] = (
+                        None if weight.grad is None else weight.grad.detach().clone()
+                    )
+
+    with create_session() as session:
+        handler = _prepare_restructure_handler(model)
+        session.initialize(
+            model=model,
+            recipe=[_quantizer("rtn", "MXFP4xFP8"), qad],
+            start=-1,
+            calib_data=data,
+            sequential_targets=args.sequential_targets,
+            pipeline="sequential",
+        )
+        with patch.object(QADModifier, "_accumulate_gradients", capture_gradients):
+            SequentialPipeline()(model, data, args, handler)
+        session.finalize()
+
+    # These projections feed another linear with dynamic FP8 input quantization.
+    for name in (
+        "self_attn.q_proj.weight",
+        "mlp.gate_proj.weight",
+        "mlp.up_proj.weight",
+    ):
+        grad = first_gradients[name]
+        assert grad is not None, name
+        assert torch.isfinite(grad).all(), name
+        assert torch.count_nonzero(grad), name
 
 
 def test_teacher_cache_is_independent():
