@@ -43,22 +43,31 @@ def calibration_model(tmp_path):
 
 @pytest.mark.parametrize("independent", [False, True])
 @pytest.mark.parametrize("save_compressed", [False, True])
+@pytest.mark.parametrize("layerwise_compression", [False, True])
 def test_layerwise_compression_saves_calibrated_weights(
-    tmp_path, calibration_model, independent, save_compressed
+    tmp_path, calibration_model, independent, save_compressed, layerwise_compression
 ):
     model, data = calibration_model
     recipe = [SmoothQuantModifier()] if independent else []
     recipe.append(GPTQModifier(scheme="W8A8", ignore=["lm_head"]))
     output = tmp_path / "checkpoint"
-    oneshot(
-        model=model,
-        processor=Mock(),
-        dataset=data,
-        recipe=recipe,
-        output_dir=str(output),
-        save_compressed=save_compressed,
-        sequential_targets=["LlamaDecoderLayer"],
-        stage_weights_in_pinned_memory=False,
+    decompress = ModelCompressor.decompress_model
+    with patch.object(
+        ModelCompressor, "decompress_model", autospec=True, side_effect=decompress
+    ) as decompression:
+        oneshot(
+            model=model,
+            processor=Mock(),
+            dataset=data,
+            recipe=recipe,
+            output_dir=str(output),
+            save_compressed=save_compressed,
+            layerwise_compression=layerwise_compression,
+            sequential_targets=["LlamaDecoderLayer"],
+            stage_weights_in_pinned_memory=False,
+        )
+    assert decompression.call_count == int(
+        layerwise_compression and not save_compressed
     )
 
     saved = load_file(output / "model.safetensors")
@@ -79,8 +88,9 @@ def test_layerwise_compression_saves_calibrated_weights(
 
 
 @pytest.mark.parametrize("pipeline", ["sequential", "basic", "datafree", "independent"])
+@pytest.mark.parametrize("layerwise_compression", [False, True])
 def test_returned_model_decompresses_and_can_be_saved_again(
-    tmp_path, calibration_model, pipeline
+    tmp_path, calibration_model, pipeline, layerwise_compression
 ):
     model, data = calibration_model
     quantizer = QuantizationModifier if pipeline == "datafree" else GPTQModifier
@@ -92,18 +102,29 @@ def test_returned_model_decompresses_and_can_be_saved_again(
         dataset=data,
         recipe=recipe,
         pipeline=pipeline,
+        layerwise_compression=layerwise_compression,
         sequential_targets=["LlamaDecoderLayer"],
         stage_weights_in_pinned_memory=False,
     )
     projection = model.model.layers[0].self_attn.q_proj
-    assert projection.quantization_status == QuantizationStatus.COMPRESSED
-    assert model.ct_decompress_hook.id in model._forward_pre_hooks
-    assert len(model._forward_pre_hooks) == 1
+    if layerwise_compression:
+        assert projection.quantization_status == QuantizationStatus.COMPRESSED
+        assert model.ct_decompress_hook.id in model._forward_pre_hooks
+        assert len(model._forward_pre_hooks) == 1
+    else:
+        assert projection.quantization_status == QuantizationStatus.FROZEN
+        assert not hasattr(model, "ct_decompress_hook")
+        # An unpacked model must remain usable before its first save.
+        with torch.no_grad():
+            assert torch.isfinite(model(**next(iter(data))).logits).all()
 
     first = tmp_path / "first"
-    # Saving an already packed model must not invoke whole-model compression.
-    with patch.object(ModelCompressor, "compress_model", side_effect=AssertionError):
+    compress = ModelCompressor.compress_model
+    with patch.object(
+        ModelCompressor, "compress_model", autospec=True, side_effect=compress
+    ) as compression:
         model.save_pretrained(first)
+    assert compression.call_count == int(not layerwise_compression)
     before = load_file(first / "model.safetensors")
     with torch.no_grad():
         output = model(**next(iter(data))).logits
@@ -131,6 +152,9 @@ def test_kv_cache_only_calibration_does_not_pack_weights(tmp_path, calibration_m
         stage_weights_in_pinned_memory=False,
     )
     torch.testing.assert_close(model.model.layers[0].self_attn.q_proj.weight, expected)
+    assert hasattr(model, "ct_decompress_hook")
+    with torch.no_grad():
+        assert torch.isfinite(model(**next(iter(data))).logits).all()
     assert not hasattr(model, "ct_decompress_hook")
     model.save_pretrained(tmp_path / "checkpoint")
     config = json.loads((tmp_path / "checkpoint/config.json").read_text())

@@ -25,7 +25,6 @@ from compressed_tensors.base import (
 )
 from compressed_tensors.distributed import is_distributed
 from compressed_tensors.offload import set_onload_device
-from compressed_tensors.quantization import QuantizationStatus
 from compressed_tensors.utils import getattr_chain, match_named_modules
 from loguru import logger
 from torch.utils.data import DataLoader
@@ -366,11 +365,7 @@ class Oneshot:
 
         session.finalize()
         # Pipeline compression also runs when the caller doesn't save the model.
-        if any(
-            getattr(module, "quantization_status", None)
-            == QuantizationStatus.COMPRESSED
-            for module in self.model.modules()
-        ):
+        if self.dataset_args.layerwise_compression:
             ModelCompressor.from_pretrained_model(self.model).add_decompress_hook(
                 self.model
             )

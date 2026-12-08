@@ -240,6 +240,7 @@ def test_real_llama_sequential_pipeline(kind, scheme):
         }
     qad = QADModifier(num_epochs=1, lr=0.001)
     args = DatasetArguments(
+        layerwise_compression=False,
         sequential_targets=["LlamaDecoderLayer"],
         sequential_targets_per_subgraph=1,
     )
@@ -256,7 +257,7 @@ def test_real_llama_sequential_pipeline(kind, scheme):
             pipeline="sequential",
         )
         with _capture_logs() as logs:
-            SequentialPipeline()(model, data, args, handler, compress=False)
+            SequentialPipeline()(model, data, args, handler)
         assert _logged_updates(logs) == {"model.layers.0": 3, "model.layers.1": 3}
         assert not qad._input_caches and not qad._output_caches and not qad._hooks
         session.finalize()
@@ -550,6 +551,7 @@ def test_subgraph_targets_train_jointly(per_subgraph, expected):
     data = [{"input_ids": torch.randint(0, 64, (1, 8))} for _ in range(4)]
     qad = QADModifier(num_epochs=1, lr=0.001)
     args = DatasetArguments(
+        layerwise_compression=False,
         sequential_targets_per_subgraph=per_subgraph,
     )
     with create_session() as session:
@@ -563,7 +565,7 @@ def test_subgraph_targets_train_jointly(per_subgraph, expected):
             pipeline="sequential",
         )
         with _capture_logs() as logs:
-            SequentialPipeline()(model, data, args, handler, compress=False)
+            SequentialPipeline()(model, data, args, handler)
         assert _logged_updates(logs) == expected
         assert (
             not qad._input_caches

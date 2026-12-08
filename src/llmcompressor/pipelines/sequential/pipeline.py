@@ -71,8 +71,6 @@ class SequentialPipeline(CalibrationPipeline):
         dataloader: DataLoader,
         dataset_args: "DatasetArguments",
         restructure_handler: RestructureHandler,
-        *,
-        compress: bool = True,
     ):
         """
         Run a sequential data pipeline according to the following steps:
@@ -321,7 +319,7 @@ class SequentialPipeline(CalibrationPipeline):
                             f"sequential error (SQNR dB): {sqnr:.2f}",
                         )
                 # Repack weights before offloading the subgraph's tensors.
-                if compress:
+                if dataset_args.layerwise_compression:
                     compress_subgraph_modules(subgraph_modules)
 
                 restructure_handler.restore_modules(subgraph_modules)
@@ -332,7 +330,7 @@ class SequentialPipeline(CalibrationPipeline):
 
             # Finish calibration before packing modules outside the traced subgraphs.
             LifecycleCallbacks.calibration_end()
-            if compress:
+            if dataset_args.layerwise_compression:
                 compress_subgraph_modules(persistent_modules)
 
             # Restore temporary conversions that weren't part of a traced subgraph,

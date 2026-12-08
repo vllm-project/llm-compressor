@@ -359,6 +359,14 @@ class DatasetArguments(CustomDatasetArguments):
             "expert weights independently of this flag."
         },
     )
+    layerwise_compression: bool = field(
+        default=True,
+        metadata={
+            "help": "Pack calibrated weights before offloading each subgraph. "
+            "Set False to defer packing until saving, or to avoid packing when "
+            "using save_compressed=False. Default True."
+        },
+    )
 
     def validate(self):
         super().validate()

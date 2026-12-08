@@ -262,9 +262,6 @@ def freeze_module_quantization(module: Module):
         # no quantization scheme nothing to do
         return
 
-    if module.quantization_status == QuantizationStatus.FROZEN:
-        return
-
     # remove observers
     for name in ("input", "weight", "output", "q", "k", "v"):
         obs_name = f"{name}_observer"
