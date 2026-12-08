@@ -268,6 +268,17 @@ class GPTQModifier(Modifier, QuantizationMixin):
         self.sync_obs_act_stats(modules)
         update_qparams(modules, ACTIVATION_OBS, only_update_onload=not is_src())
         observe(modules, base_name="weight")
+
+        # Give every target module of this subgraph a Hessian, including modules
+        # whose hook never fired on this rank, such as MoE experts the router never
+        # picked. Every rank then reduces the same modules, and a module whose
+        # token count is still zero after the reduction is rounded to nearest.
+        for module in modules:
+            if self._is_calibrated(module) and module not in self._num_tokens:
+                device = get_execution_device(module)
+                self._hessians[module] = make_empty_hessian(module, device=device)
+                self._num_tokens[module] = torch.zeros(tuple(), device=device)
+
         self.compress_modules()
 
     def on_calibration_end(self, state: State, event: Event, **kwargs):
@@ -366,8 +377,10 @@ class GPTQModifier(Modifier, QuantizationMixin):
         world_size = dist.get_world_size()
 
         # Assign modules to ranks
+        # Hooks can register modules in a different order on each rank, so order
+        # by name before packing to give every rank the same assignment
         module_list, rank_to_modules, module_to_rank = greedy_bin_packing(
-            list(self._hessians.keys()),
+            sorted(self._hessians, key=self._module_names.__getitem__),
             world_size,
             item_weight_fn=lambda mod: self._hessians[mod].shape[0],
         )
