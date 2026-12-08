@@ -3,6 +3,8 @@
 
 import pytest
 import torch
+from compressed_tensors.offload import offload_module
+from compressed_tensors.offload.cache.cpu import CPUCache
 from compressed_tensors.quantization import QuantizationArgs, QuantizationScheme
 
 from llmcompressor.modifiers.gptq import GPTQModifier, helpers
@@ -61,6 +63,26 @@ def test_expert_pairs_do_not_cross_odd_batch_boundary():
     assert batch_by_module[modules[2]] == batch_by_module[modules[3]]
     assert batch_by_module[modules[4]] != batch_by_module[modules[5]]
     assert set(batch_by_module) == set(modules)
+
+
+def test_batch_assignment_does_not_onload_offloaded_expert_weights(monkeypatch):
+    modules, names = make_expert_projections()
+    expected = helpers.assign_batches(modules, 3, 128, module_names=names)
+    for module in modules:
+        offload_module(module, onload_device=torch.device("meta"), offload_device="cpu")
+
+    onload = CPUCache.onload
+    calls = []
+
+    def record(cache, tensor):
+        calls.append(tensor)
+        return onload(cache, tensor)
+
+    monkeypatch.setattr(CPUCache, "onload", record)
+    assert helpers.assign_batches(modules, 3, 128, module_names=names) == expected
+    assert len(calls) == 0
+    assert modules[0].weight.is_meta
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])

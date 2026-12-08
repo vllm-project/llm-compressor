@@ -3,6 +3,7 @@ from collections.abc import Sequence
 
 import torch
 import transformers
+from compressed_tensors.offload import disable_onloading
 from compressed_tensors.quantization import (
     ActivationOrdering,
     QuantizationArgs,
@@ -189,6 +190,7 @@ def group_expert_projections(
     return groups
 
 
+@disable_onloading()
 def assign_batches(
     module_list: list[torch.nn.Module],
     batched_quantization: str | int | None,
