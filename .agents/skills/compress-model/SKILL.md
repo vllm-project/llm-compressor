@@ -13,7 +13,7 @@ args:
     required: false
   algorithm:
     type: string
-    description: Which algorithm to apply to the model. For example, "RTN" (round-to-nearest), "GPTQ", "AWQ + GPTQ", "REAP, "RAZOR", "MoNE"
+    description: Which algorithm to apply to the model. For example, "RTN" (round-to-nearest), "GPTQ", "AWQ + GPTQ", "REAP", "RAZOR", "MoNE"
     required: false
 ---
 
