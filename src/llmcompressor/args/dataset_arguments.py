@@ -359,14 +359,6 @@ class DatasetArguments(CustomDatasetArguments):
             "expert weights independently of this flag."
         },
     )
-    layerwise_compression: bool = field(
-        default=True,
-        metadata={
-            "help": "When True, each layer is compressed after propagation in the "
-            "sequential pipeline. Reduces peak memory by keeping only the "
-            "active layer decompressed. Default True."
-        },
-    )
 
     def validate(self):
         super().validate()

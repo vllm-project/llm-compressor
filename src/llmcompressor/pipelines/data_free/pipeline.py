@@ -6,6 +6,7 @@ from torch.utils.data.dataloader import DataLoader
 
 from llmcompressor.core.session_functions import LifecycleCallbacks
 from llmcompressor.pipelines.registry import CalibrationPipeline
+from llmcompressor.pipelines.sequential.helpers import compress_subgraph_modules
 from llmcompressor.pipelines.sequential.offload import (
     onload_and_restructure_modules,
     subgraph_offload_modules,
@@ -27,6 +28,8 @@ class DataFreePipeline(CalibrationPipeline):
         dataloader: Optional[DataLoader],
         dataset_args: "DatasetArguments",
         restructure_handler: "RestructureHandler",
+        *,
+        compress: bool = True,
     ):
         """
         A pipeline for data-free calibration
@@ -54,6 +57,8 @@ class DataFreePipeline(CalibrationPipeline):
 
         # Restore temporary conversions, then offload the restored modules again.
         modules = dict(model.named_modules())
+        if compress:
+            compress_subgraph_modules(modules)
         restructure_handler.restore_modules(modules)
         subgraph_offload_modules(
             {

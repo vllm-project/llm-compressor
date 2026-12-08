@@ -7,7 +7,6 @@ import torch
 import torch.distributed as dist
 from accelerate import dispatch_model
 from accelerate.accelerator import get_state_dict_offloaded_model
-from compressed_tensors import ModelCompressor
 from compressed_tensors.compressors.format import infer_model_format
 from compressed_tensors.distributed import is_source_process
 from compressed_tensors.quantization import (
@@ -148,7 +147,7 @@ def test_dense_save_removes_packed_weight_metadata(tmp_path):
         model=model,
         recipe=QuantizationModifier(scheme="W4A16", ignore=["lm_head"]),
     )
-    ModelCompressor.from_pretrained_model(model).compress_model(model)
+    assert hasattr(model.model.layers[0].self_attn.q_proj, "weight_packed")
 
     save_path = tmp_path / "dense"
     model.save_pretrained(save_path, save_compressed=False)
