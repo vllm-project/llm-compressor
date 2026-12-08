@@ -17,6 +17,11 @@ Express your support on Twitter if vLLM aids you, or simply offer your appreciat
 
 Check out our [Developer Guide](https://docs.vllm.ai/projects/llm-compressor/en/latest/developer-tutorials/) for contributing a new quantization modifier, observer, and more!
 
+If your contribution was authored in whole or in part by an AI agent, also read
+[CONTRIBUTIONS.md](CONTRIBUTIONS.md), which describes the pull request template and
+the agentic contributions policy, including the required human review attestation
+comment.
+
 ## How Can You Contribute?
 
 There are many ways to contribute to LLM Compressor:
