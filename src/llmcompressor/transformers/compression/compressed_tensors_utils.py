@@ -11,7 +11,7 @@ from compressed_tensors import ModelCompressor, SparsityCompressionConfig
 from compressed_tensors.config import CompressionFormat
 from compressed_tensors.distributed import is_source_process
 from compressed_tensors.offload import OffloadCache, from_accelerate, to_accelerate
-from compressed_tensors.quantization import QuantizationConfig, QuantizationStatus
+from compressed_tensors.quantization import QuantizationConfig
 from compressed_tensors.utils import deprecated
 from huggingface_hub import hf_hub_download
 from loguru import logger
@@ -158,23 +158,12 @@ def modify_save_pretrained(model: PreTrainedModel):
                 )
 
             if save_compressed:
-                # Pipelines already pack their weights. Repack only if a forward
-                # has decompressed them, or a caller quantized outside oneshot.
-                if any(
-                    getattr(module, "quantization_scheme", None) is not None
-                    and module.quantization_scheme.weights is not None
-                    and module.quantization_status != QuantizationStatus.COMPRESSED
-                    for module in model.modules()
-                ):
+                # Packed models retain this hook until their first forward.
+                # Without it, packing was deferred or the weights were decompressed.
+                if not hasattr(model, "ct_decompress_hook"):
                     compressor.compress_model(model, skip_compressed=True)
-                else:
-                    compressor.add_decompress_hook(model)
             else:
-                if any(
-                    getattr(module, "quantization_status", None)
-                    == QuantizationStatus.COMPRESSED
-                    for module in model.modules()
-                ):
+                if hasattr(model, "ct_decompress_hook"):
                     compressor.decompress_model(model)
                 if compressor.quantization_config is not None:
                     compressor.quantization_config.format = CompressionFormat.dense
