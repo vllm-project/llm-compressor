@@ -18,6 +18,11 @@ from llmcompressor.modifiers.gptq.lutb_delayed import (
     quantize_weight_lut_b_delayed,
 )
 from llmcompressor.modifiers.quantization import QuantizationModifier
+from llmcompressor.modifiers.quantization.calibration import (
+    initialize_observer,
+    observe,
+    update_qparams,
+)
 
 
 def _lutb_args(sub_block_structure=None):
@@ -45,6 +50,9 @@ def test_rtn_modifier_resolves_lutb_presets(preset_name, expected_sub_block):
 
     scheme = model[0].quantization_scheme
     assert scheme.weights.sub_block_structure == expected_sub_block
+    initialize_observer(model[0], "weight")
+    observe(model[0], "weight")
+    update_qparams(model[0], "weight")
     enable_quantization(model[0])
     output = model(torch.randn(2, 64))
     assert output.shape == (2, 8)
@@ -64,16 +72,18 @@ def test_gptq_lutb_uses_hessian_diagonal_as_importance(
     hessian = torch.diag(importance)
     args = _lutb_args(sub_block_structure)
 
-    from compressed_tensors.quantization.lifecycle import codebook
+    import llmcompressor.observers.codebook_fitting as codebook_fitting
 
-    quantize_lut_b = codebook.quantize_lut_b
+    calculate_codebook_fn = codebook_fitting.fit_lut_b_codebook
     received_importance = []
 
-    def quantize_lut_b_spy(*args, **kwargs):
+    def calculate_codebook_spy(*args, **kwargs):
         received_importance.append(kwargs.get("importance"))
-        return quantize_lut_b(*args, **kwargs)
+        return calculate_codebook_fn(*args, **kwargs)
 
-    monkeypatch.setattr(codebook, "quantize_lut_b", quantize_lut_b_spy)
+    monkeypatch.setattr(
+        codebook_fitting, "fit_lut_b_codebook", calculate_codebook_spy
+    )
     base = GPTQLutBModifier(use_imatrix=False)
     weighted = GPTQLutBModifier(use_imatrix=True)
     _, base_params, base_fallback = base._quantize_weight(module, args, hessian.clone())
@@ -110,15 +120,15 @@ def test_gptq_lutb_codebooks_and_scales_survive_compression(
     )
 
     module.weight.data.copy_(qparams["weight"])
-    module.register_buffer("weight_codebook", qparams["weight_codebook"])
-    module.register_buffer("weight_scale", qparams["weight_scale"])
+    module.weight_codebook.data.copy_(qparams["weight_codebook"])
+    module.weight_scale.data.copy_(qparams["weight_scale"])
     compress_module(module)
 
     torch.testing.assert_close(module.weight_codebook, qparams["weight_codebook"])
     torch.testing.assert_close(module.weight_scale, qparams["weight_scale"])
     packed = module.weight_packed
     expected = codebook_dequantize(
-        packed, module.weight_codebook, scheme.weights, module.weight_scale
+        packed, module.weight_codebook, module.weight_scale, scheme.weights
     )
     torch.testing.assert_close(expected, qparams["weight"])
     decompress_module(module)
@@ -158,11 +168,16 @@ def test_delayed_gptq_lutb_block32_scale_dequantizes():
     args = _lutb_args([1, 32])
     _, qparams, fallback = quantize_weight_lut_b_delayed(module, args, torch.eye(128))
     assert not fallback
-    packed, codebooks, scales = codebook_quantize(
+    packed = codebook_quantize(
         qparams["weight"],
-        args,
         qparams["weight_codebook"],
         qparams["weight_scale"],
+        args,
     )
-    expected = codebook_dequantize(packed, codebooks, args, scales)
+    expected = codebook_dequantize(
+        packed,
+        qparams["weight_codebook"],
+        qparams["weight_scale"],
+        args,
+    )
     torch.testing.assert_close(expected, qparams["weight"])

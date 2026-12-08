@@ -10,10 +10,17 @@ The CT `LUTB` preset remains available for the earlier single-scale-per-tile
 format. Use `LUTB_BLOCK32` when producing checkpoints for vLLM's LUT-B MoE or
 compressed-tensors linear support.
 
-The block32 preset defaults to one scale-coordinate update: it searches scale
-exponents within ±2, then refits codebooks with exact DP. The fit count is an
-algorithm option on CT's `codebook_quantize` API, not serialized format
-metadata. For example, pass `scale_fit_iterations=0` to
-`codebook_quantize(weight, scheme.weights, scale_fit_iterations=0)` for a single
-DP fit with initialized scales, or a larger value for more scale-search and DP
-rounds.
+LLM Compressor fits the codebooks with a weight observer. The default
+`codebook_mse` observer uses unweighted reconstruction error and can fit without
+calibration data. Select `codebook_imatrix` to weight the fit with input
+activation importance; that observer requires calibration data. Both observers
+run the LUT-B fitting kernels in LLM Compressor and attach `weight_codebook`
+and `weight_scale` to each module. CT owns the serialized format and the
+encode/decode operations; it does not choose or fit codebooks.
+
+For example, set `weight_observer: codebook_mse` or
+`weight_observer: codebook_imatrix` on `QuantizationModifier` while using a
+LUT-B preset. Scale fitting options belong in
+`weight_observer_kwargs`; for example, `scale_fit_iterations: 0` disables the
+multi-scale exponent refinement. The default is zero updates for one scale per
+tile and one ±2 update for multiple scales.

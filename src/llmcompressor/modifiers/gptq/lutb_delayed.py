@@ -16,7 +16,6 @@ import torch
 from compressed_tensors.quantization import (
     ActivationOrdering,
     QuantizationArgs,
-    codebook_quantize,
 )
 from compressed_tensors.quantization.utils.lut_b import (
     LUT_B_E8M0_BIAS,
@@ -27,6 +26,7 @@ from llmcompressor.modifiers.gptq.helpers import (
     GPTQ_PRECISION,
     factorize_hessian,
 )
+from llmcompressor.observers.codebook_fitting import fit_lut_b_codebook
 from llmcompressor.modifiers.gptq.lutb import GPTQLutBModifier
 
 __all__ = ["GPTQLutBDelayedModifier", "quantize_weight_lut_b_delayed"]
@@ -226,7 +226,7 @@ def quantize_weight_lut_b_delayed(
                 if importance is not None:
                     column_start = tile_index * block_k
                     tile_importance = importance[column_start : column_start + block_k]
-                _, centers, encoded_scales = codebook_quantize(
+                centers, encoded_scales = fit_lut_b_codebook(
                     tile_weight,
                     quant_args,
                     importance=tile_importance,

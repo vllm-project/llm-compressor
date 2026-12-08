@@ -541,12 +541,12 @@ def quantize_weight_lut_b(
     using calibration activation energy. The returned codebooks and E8M0 scales
     are the exact qparams used by GPTQ, so CT compression does not refit them.
     """
-    from compressed_tensors.quantization import codebook_quantize
     from compressed_tensors.quantization.utils.lut_b import (
         LUT_B_E8M0_BIAS,
         _lut_b_scale_factors,
         is_lut_b_quantization,
     )
+    from llmcompressor.observers.codebook_fitting import fit_lut_b_codebook
 
     if not is_lut_b_quantization(quant_args):
         raise ValueError(
@@ -567,7 +567,7 @@ def quantize_weight_lut_b(
     block_n, block_k = quant_args.block_structure
     codebook_size = 1 << quant_args.num_bits
 
-    _, centers, scales = codebook_quantize(
+    centers, scales = fit_lut_b_codebook(
         weight,
         quant_args,
         importance=importance,

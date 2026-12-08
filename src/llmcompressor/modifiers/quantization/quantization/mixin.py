@@ -16,6 +16,7 @@ from compressed_tensors.quantization import (
     QuantizationConfig,
     QuantizationScheme,
     QuantizationStatus,
+    QuantizationType,
     apply_quantization_config,
     disable_quantization,
     enable_quantization,
@@ -76,7 +77,7 @@ class QuantizationMixin(HooksMixin):
         - Apply freeze status
         - Keep quantization enabled for future steps
 
-    NOTE: QuantizationMixin does not update scales and zero-points on its own,
+    NOTE: QuantizationMixin does not update quantization parameters on its own,
         as this is not desired for all Modifiers inheriting from it. Modifier must
         explicitly call `observe(modules, base_name="weight")` then
         `update_qparams(modules, base_name="weight")`.
@@ -109,8 +110,11 @@ class QuantizationMixin(HooksMixin):
         `k_proj` and `v_proj` in their names. If this is not the case
         and kv_cache_scheme != None, the quantization of kv cache will fail
     :param weight_observer: optional observer name for weight quantization.
-        Overrides the default observer specified in the scheme. Valid values
+        Overrides the default observer specified in the scheme. For codebook
+        weights, use "codebook_mse" or "codebook_imatrix". Other valid values
         include "minmax", "mse", "static_minmax", "memoryless_minmax", "memoryless_mse".
+    :param weight_observer_kwargs: optional codebook fitting options passed to the
+        selected codebook observer, such as ``scale_fit_iterations``.
     :param input_observer: optional observer name for input activation quantization.
         Overrides the default observer specified in the scheme. Valid values
         include "minmax", "mse", "static_minmax", "memoryless_minmax", "memoryless_mse".
@@ -137,6 +141,7 @@ class QuantizationMixin(HooksMixin):
     kv_cache_scheme: QuantizationArgs | None = None
     # Observer parameters for easy specification
     weight_observer: str | None = None
+    weight_observer_kwargs: dict[str, Any] | None = None
     input_observer: str | None = None
     output_observer: str | None = None
     observer: dict[str, str] | None = None
@@ -359,6 +364,7 @@ class QuantizationMixin(HooksMixin):
                 if scheme.weights.observer in (
                     "imatrix_mse",
                     "nvfp4_expanded_imatrix",
+                    "codebook_imatrix",
                 ):
                     self.requires_calibration_data = True
                     return self
@@ -489,7 +495,15 @@ class QuantizationMixin(HooksMixin):
                     and "observer" in q_args.model_fields_set
                 ):
                     continue
-                obs_value = None if q_args.dynamic is True else default_obs
+                if q_args.dynamic is True:
+                    obs_value = None
+                elif (
+                    scheme_attr == "weights"
+                    and q_args.type == QuantizationType.CODEBOOK
+                ):
+                    obs_value = "codebook_mse"
+                else:
+                    obs_value = default_obs
             q_args.observer = obs_value
 
         return scheme
@@ -520,7 +534,15 @@ class QuantizationMixin(HooksMixin):
 
         # weight observers (used by child modifier or `observe` and `update_qparams`)
         if weight:
-            initialize_observer(module, base_name="weight")
+            initialize_observer(
+                module,
+                base_name="weight",
+                observer_kwargs=(
+                    self.weight_observer_kwargs
+                    if scheme.weights.type == QuantizationType.CODEBOOK
+                    else None
+                ),
+            )
 
         # output activations
         if output:
