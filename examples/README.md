@@ -14,6 +14,8 @@ Some examples are additionally grouped by model type, such as:
 Other examples are grouped by algorithm, such as:
 - `awq`
 - `autoround`
+- [`ratio`](ratio/README.md): experimental token-specific additive penalties for
+  comparing base, quantized, Overthink, and RATIO-lite reasoning models.
 
 ## How to find the right example
 
