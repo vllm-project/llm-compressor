@@ -87,13 +87,6 @@ When a human opens a pull request that was authored with the help of an agent:
 
    > I have reviewed this PR
 
-   This comment attests that a human has reviewed the changes and accepts
-   responsibility for them. The phrase may appear anywhere in the comment and is
-   matched case-insensitively. A GitHub Actions check
-   ([`human-review-attestation`](.github/workflows/human-review-attestation.yaml))
-   verifies that the pull request author posted this comment, and the pull request
-   cannot be merged until the check passes.
-
 Violations of this policy — for example, an agent claiming an issue or opening a pull
 request without a human in the loop — may result in the pull request being closed
 without review.
@@ -123,8 +116,8 @@ The check fails by default on newly opened pull requests and turns green once th
 attestation comment is posted. It exists to enforce the human-in-the-loop requirement
 above and applies to **all** pull requests, not only agent-authored ones.
 
-All contributions, human- or agent-authored, must also pass the project's quality
-checks described in [Setup for development](#setup-for-development).
+All contributions, must also pass the project's quality checks described in
+[Setup for development](#setup-for-development).
 
 ## RFCs (Request for Comments)
 
