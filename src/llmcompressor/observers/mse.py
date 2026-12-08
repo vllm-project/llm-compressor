@@ -11,7 +11,7 @@ from llmcompressor.observers.grid_search import (
     _grid_search_observer,
     _resolve_grid_type,
 )
-from llmcompressor.observers.helpers import lerp
+from llmcompressor.observers.helpers import TOKENS_PER_SAMPLE, ema_reduce
 
 __all__ = ["MovingAverageMSEObserver"]
 
@@ -105,7 +105,9 @@ class MemorylessMSEObserver(Observer):
 class MovingAverageMSEObserver(Observer):
     """
     Compute quantization parameters by finding the optimal min/max values which minimize
-    the mean of quantization error squared, with moving average smoothing.
+    the mean of quantization error squared, with moving average smoothing applied once
+    per token so that the result does not depend on the calibration batch size or on
+    how tokens are packed into rows.
     """
 
     _act_sync_dict = {
@@ -115,7 +117,9 @@ class MovingAverageMSEObserver(Observer):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.avg_constant = self.args.observer_kwargs.get("averaging_constant", 0.01)
+        self.avg_constant = self.args.observer_kwargs.get(
+            "averaging_constant", 0.01 / TOKENS_PER_SAMPLE
+        )
         observer_kwargs = self.args.observer_kwargs
         self.maxshrink = observer_kwargs.get("maxshrink", 0.20)
         self.patience = observer_kwargs.get("patience", 5)
@@ -135,8 +139,10 @@ class MovingAverageMSEObserver(Observer):
             )
 
     def update_statistics_from_observed(self, observed: torch.Tensor) -> None:
+        # add a leading singleton so the grid search reduces only over the group,
+        # returning the optimal range of each token rather than of the whole batch
         min_vals, max_vals = _grid_search_observer(
-            observed,
+            observed.unsqueeze(0),
             self.args,
             self.maxshrink,
             self.patience,
@@ -147,12 +153,12 @@ class MovingAverageMSEObserver(Observer):
             grid_type=self.grid_type,
         )
 
-        if hasattr(self, "min_vals") and self.avg_constant != 1.0:
-            min_vals = lerp(self.min_vals, min_vals, self.avg_constant)
-            max_vals = lerp(self.max_vals, max_vals, self.avg_constant)
-
-        self.min_vals = min_vals
-        self.max_vals = max_vals
+        self.min_vals = ema_reduce(
+            getattr(self, "min_vals", None), min_vals, self.avg_constant
+        )
+        self.max_vals = ema_reduce(
+            getattr(self, "max_vals", None), max_vals, self.avg_constant
+        )
 
 
 # Alias fouroversix to the NVFP4ExpandedMSEObserver. Our results show

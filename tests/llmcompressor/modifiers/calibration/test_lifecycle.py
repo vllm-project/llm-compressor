@@ -174,6 +174,8 @@ def test_static_weight_quantization(
                 type="int",
                 symmetric=True,
                 strategy="tensor",
+                # exact range: the moving-average minmax now averages per token
+                observer="static_minmax",
             ),
             torch.tensor([0.0]),
             torch.tensor([11.0]),
@@ -199,6 +201,7 @@ def test_static_weight_quantization(
                 dynamic="local",
                 group_size=3,
                 scale_dtype=FP8_E4M3_DATA.dtype,
+                observer="static_minmax",
             ),
             None,
             None,
@@ -287,6 +290,8 @@ class MockAttention(torch.nn.Module):
                 type="int",
                 symmetric=True,
                 strategy="tensor",
+                # exact range: the moving-average minmax now averages per token
+                observer="static_minmax",
             ),
             torch.tensor([0.0]),
             torch.tensor([11.0]),

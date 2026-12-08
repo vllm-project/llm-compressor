@@ -61,10 +61,9 @@ def accumulate_hessian(
     elif len(inp.shape) > 3:
         inp = inp.reshape(inp.shape[0], -1, inp.shape[-1])
 
-    num_added = inp.shape[0]
     match module:
         case torch.nn.Linear() | transformers.Conv1D():
-            # [batch, seq_len, in_features] -> [kept_tokens, in_features]
+            # [batch, seq_len, in_features] -> [in_features, kept_tokens]
             inp = apply_loss_mask(inp, mask).t()
         case torch.nn.Conv2d():
             unfold = torch.nn.Unfold(
@@ -75,7 +74,9 @@ def accumulate_hessian(
             )
             inp = unfold(inp).permute([1, 0, 2]).flatten(1)
 
-    num_samples += num_added
+    # count the token observations that enter the Hessian, not the batch rows, so the
+    # normalized Hessian does not depend on the calibration batch size or packing
+    num_samples += inp.shape[-1]
     inp = math.sqrt(2) * inp.to(dtype=GPTQ_PRECISION)
     hessian += inp.matmul(inp.t())
     return hessian, num_samples

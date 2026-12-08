@@ -29,7 +29,8 @@ def test_all_ones_mask_matches_unmasked():
     )
 
     assert torch.equal(hessian, masked_hessian)
-    assert num_samples == masked_num_samples == 3
+    # the counter counts token observations (3 sequences of 10 tokens)
+    assert num_samples == masked_num_samples == 30
 
 
 @torch.no_grad()
@@ -45,8 +46,8 @@ def test_mask_excludes_tokens():
     kept = inp.reshape(-1, 16)[mask.reshape(-1).bool()]
     expected, _ = _accumulate(kept, module)
     torch.testing.assert_close(hessian, expected)
-    # the sample counter still counts sequences, not unmasked tokens
-    assert num_samples == 2
+    # the counter counts the unmasked token observations: 20 tokens less 9 masked
+    assert num_samples == 11
 
 
 @torch.no_grad()
@@ -100,7 +101,8 @@ def test_calibrate_module_reads_mask_from_state():
     kept = torch.cat([b[m.bool()] for b, m in zip(batches, masks)])
     expected, _ = _accumulate(kept, module)
     torch.testing.assert_close(modifier._hessians[module], expected)
-    assert modifier._num_samples[module] == 4
+    # unmasked token observations: batch 0 keeps 8 of 12, batch 1 keeps 6 of 12
+    assert modifier._num_samples[module] == 14
 
 
 def _calibration_dataset(num_samples, seq_len, num_masked):
