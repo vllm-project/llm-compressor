@@ -105,6 +105,7 @@ shows how to migrate from `preprocessing_func`.
 | `sequential_targets` | `list[str] \| None` | `None` | Layer targets for the sequential pipeline (typically a single decoder layer class). Defaults to `no_split_modules` from the HF model definition |
 | `sequential_offload_device` | `str` | `"cpu"` | Device to offload intermediate activations between sequential layers. Use `"cuda:1"` if a second GPU is available |
 | `quantization_aware_calibration` | `bool` | `True` | Apply quantization during the calibration forward pass in the sequential pipeline |
+| `layerwise_compression` | `bool` | `True` | Pack weights during calibration. Set `False` to defer packing until saving, or to avoid packing when exporting dense weights |
 | `stage_weights_in_pinned_memory` | `bool` | `False` | Stage offloaded module tensors in pinned CPU memory before onloading them |
 | `use_eager_attention` | `bool` | `False` | Force eager attention during tracing and calibration instead of using the model's configured attention implementation |
 
@@ -232,10 +233,15 @@ model-specific ignore patterns and combined FP8/NVFP4 recipes.
 
 ## Saving
 
-Quantized weights are packed during calibration, including when `output_dir` is
-omitted. The first forward on the returned model automatically decompresses its
-weights. Saving it compressed afterward repacks those weights as needed.
-Use `save_compressed=False` to export dense weights.
+With `layerwise_compression=True` (the default), quantized weights are packed during
+calibration, including when `output_dir` is omitted. The first forward on the
+returned model automatically decompresses its weights. Saving it compressed
+afterward repacks those weights as needed.
+
+Use `save_compressed=False` to export dense weights. Also set
+`layerwise_compression=False` to avoid packing weights during calibration and then
+unpacking them for the dense export. With layerwise compression disabled, compressed
+saves pack the weights at save time.
 
 The recommended way to save is via the `output_dir` argument, which automatically saves the model weights in compressed SafeTensors format along with the tokenizer/processor, recipe, and config:
 
