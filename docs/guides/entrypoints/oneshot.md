@@ -232,6 +232,11 @@ model-specific ignore patterns and combined FP8/NVFP4 recipes.
 
 ## Saving
 
+Quantized weights are packed during calibration, including when `output_dir` is
+omitted. The first forward on the returned model automatically decompresses its
+weights. Saving it compressed afterward repacks those weights as needed.
+Use `save_compressed=False` to export dense weights.
+
 The recommended way to save is via the `output_dir` argument, which automatically saves the model weights in compressed SafeTensors format along with the tokenizer/processor, recipe, and config:
 
 ```python

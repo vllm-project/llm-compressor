@@ -19,6 +19,8 @@ class BasicPipeline(CalibrationPipeline):
         dataloader: DataLoader,
         dataset_args: DatasetArguments | None,
         restructure_handler: RestructureHandler,
+        *,
+        compress: bool = True,
     ):
         """
         Run a basic data pipeline.
@@ -38,7 +40,9 @@ class BasicPipeline(CalibrationPipeline):
             propagate_error=False,
             log_sequential_error=False,
         )
-        SequentialPipeline()(model, dataloader, dataset_args, restructure_handler)
+        SequentialPipeline()(
+            model, dataloader, dataset_args, restructure_handler, compress=compress
+        )
 
 
 def run_calibration(

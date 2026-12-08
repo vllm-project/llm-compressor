@@ -166,10 +166,9 @@ def test_basic_pipeline_quantization_matches_direct_calibration():
                 BasicPipeline()(
                     candidate,
                     dataloader,
-                    DatasetArguments(
-                        layerwise_compression=False,
-                    ),
+                    DatasetArguments(),
                     handler,
+                    compress=False,
                 )
                 assert not handler.mapping
             session.finalize()

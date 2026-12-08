@@ -22,6 +22,10 @@ for layer in model.layers:
 
 ## Implementation ##
 
+Each subgraph's quantized weights are automatically packed after calibration and
+propagation, before offloading. Recipes with independent modifier passes defer
+packing until their final pass so later modifiers can still operate on dense weights.
+
 Before a model can be sequentially onloaded, it must first be broken up into disjoint parts which can be individually onloaded. This is achieved through the [torch.fx.Tracer](https://github.com/pytorch/pytorch/blob/main/torch/fx/README.md#tracing) module, which allows a model to be represented as a graph of operations (nodes) and data inputs (edges). Once the model has been traced into a valid graph representation, the graph is cut (partitioned) into disjoint subgraphs, each of which is onloaded individually as a layer. This implementation can be found [here](https://github.com/vllm-project/llm-compressor/blob/main/src/llmcompressor/pipelines/sequential/helpers.py).
 
 ![sequential_onloading](../../assets/model_graph.jpg)

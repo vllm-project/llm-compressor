@@ -67,8 +67,8 @@ def test_split_fused_group_raises_before_calibration(
 
 @pytest.mark.parametrize("modifier_cls", [QuantizationModifier, GPTQModifier])
 @pytest.mark.parametrize(
-    "weight_observer,layerwise_compression",
-    [("memoryless_minmax", False), ("imatrix_mse", True)],
+    "weight_observer",
+    ["memoryless_minmax", "imatrix_mse"],
 )
 @pytest.mark.parametrize(
     "scheme,pipeline,targets,targets_per_subgraph",
@@ -84,7 +84,6 @@ def test_supported_fusion_boundaries(
     calibration_model,
     modifier_cls,
     weight_observer,
-    layerwise_compression,
     scheme,
     pipeline,
     targets,
@@ -105,7 +104,6 @@ def test_supported_fusion_boundaries(
         sequential_targets=targets,
         sequential_targets_per_subgraph=targets_per_subgraph,
         stage_weights_in_pinned_memory=False,
-        layerwise_compression=layerwise_compression,
     )
     assert all(not tensor.is_meta for tensor in model.state_dict().values())
     if scheme == "NVFP4A16":
