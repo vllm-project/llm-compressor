@@ -67,13 +67,12 @@ make test
 
 ## Contributing
 
-If you want to contribute to the project, read [CONTRIBUTIONS.md](CONTRIBUTIONS.md),
-which includes the project's **agentic contributions policy**. In particular:
+If you want to contribute to the project, read [CONTRIBUTING.md](CONTRIBUTING.md),
+which includes the project's **agentic contributions policy** along with the general
+contribution guidelines (issue reporting, claiming work, RFCs, and development
+setup). In particular:
 
 - Agents must **not** claim issues or open pull requests without a human in the loop.
 - Pull requests require a human attestation comment before they can be merged.
 - Pull requests must follow the [pull request template](.github/PULL_REQUEST_TEMPLATE.md)
   (summary, purpose, changes, and testing).
-
-For general (human) contribution guidelines — issue reporting, claiming work, RFCs,
-and development setup — see [CONTRIBUTING.md](CONTRIBUTING.md).

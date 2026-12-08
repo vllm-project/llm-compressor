@@ -2,7 +2,7 @@
   Thank you for contributing to LLM Compressor!
 
   If this pull request was authored in whole or in part by an AI agent, make sure
-  you have read the agentic contributions policy in CONTRIBUTIONS.md. After opening
+  you have read the agentic contributions policy in CONTRIBUTING.md. After opening
   this pull request, the original author must comment with:
 
       I am a human and have reviewed this PR

@@ -1,6 +1,6 @@
 name: Human Review Attestation
 
-# Verifies the agentic contributions policy in CONTRIBUTIONS.md: the original PR
+# Verifies the agentic contributions policy in CONTRIBUTING.md: the original PR
 # author must comment on the PR with "I am a human and have reviewed this PR"
 # before the PR can be merged.
 on:
@@ -59,7 +59,7 @@ jobs:
                 `No human review attestation found from @${author}. ` +
                   `The original PR author must comment on this PR with exactly:\n\n` +
                   `    ${ATTESTATION}\n\n` +
-                  `See CONTRIBUTIONS.md (agentic contributions policy) for details.`
+                  `See CONTRIBUTING.md (agentic contributions policy) for details.`
               );
             } else {
               core.info(`Human review attestation found from @${author}.`);
