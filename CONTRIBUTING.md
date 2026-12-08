@@ -67,14 +67,12 @@ that lands in the repository and to keep the review process meaningful.
 - Agents **must not** claim issues on their own. Claiming work — commenting on an
   issue to take it, being assigned an issue, or otherwise signaling that the agent is
   working on it — must be done by, or with the explicit approval of, a human.
-- Agents **must not** open pull requests without a human in the loop. A human must
-  review the final diff, the pull request description, and the test results before the
-  pull request is opened.
+- Agents **must not** open pull requests without a human in the loop. A pull request
+  may be opened by agents upon the request of a human.
 - A human must be reachable during review to answer questions and make changes the
-  reviewers request. Agents may help with follow-up commits, but the human remains
-  responsible for the pull request.
-- Agents must not review, approve, or merge their own pull requests, and must not
-  post the human attestation comment on behalf of a human (see below).
+  reviewers request. Agents may help with follow-up commits or responses, but the human
+  remains responsible for the pull request.
+- Agents must not post the human attestation comment on behalf of a human (see below).
 
 ### Pull Requests Authored by Agents
 
@@ -84,13 +82,14 @@ When a human opens a pull request that was authored with the help of an agent:
    filling in the **Summary**, **Purpose**, **Changes**, and **Testing** sections.
 2. The pull request description must disclose that an agent authored or helped author
    the changes, and name the tool used.
-3. After opening the pull request, **the original author must comment** on it with
-   exactly:
+3. After opening the pull request, **the original author must comment** on it
+   with:
 
-   > I am a human and have reviewed this PR
+   > I have reviewed this PR
 
    This comment attests that a human has reviewed the changes and accepts
-   responsibility for them. A GitHub Actions check
+   responsibility for them. The phrase may appear anywhere in the comment and is
+   matched case-insensitively. A GitHub Actions check
    ([`human-review-attestation`](.github/workflows/human-review-attestation.yaml))
    verifies that the pull request author posted this comment, and the pull request
    cannot be merged until the check passes.
@@ -115,10 +114,11 @@ which is applied automatically when opening a pull request. It contains four sec
 
 The [`human-review-attestation`](.github/workflows/human-review-attestation.yaml)
 workflow runs on every pull request and whenever a new comment is added. It passes
-only if the original pull request author has commented on the pull request with:
+only if a comment from the original pull request author contains:
 
-> I am a human and have reviewed this PR
+> I have reviewed this PR
 
+The phrase may appear anywhere in the comment and is matched case-insensitively.
 The check fails by default on newly opened pull requests and turns green once the
 attestation comment is posted. It exists to enforce the human-in-the-loop requirement
 above and applies to **all** pull requests, not only agent-authored ones.

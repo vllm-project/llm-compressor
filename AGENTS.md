@@ -1,8 +1,5 @@
 # AGENTS.md
 
-Guidance for AI coding agents (Claude Code, Codex, OpenCode, etc.) working in the
-LLM Compressor repository.
-
 ## What is this project?
 
 `llmcompressor` is a library for optimizing large language models for deployment with
@@ -12,13 +9,11 @@ format, and integrates with Hugging Face models and checkpoints.
 
 ## Documentation
 
-Before making changes, consult the following resources:
-
 - [LLM Compressor documentation](https://docs.vllm.ai/projects/llm-compressor/en/latest/) — full documentation site
 - [Getting started](https://docs.vllm.ai/projects/llm-compressor/en/latest/getting-started/) — installation and first compression runs
-- [User guide](https://docs.vllm.ai/projects/llm-compressor/en/latest/steps/compress.md) — step-by-step compression workflows (choosing an algorithm, dataset, model, and scheme)
+- [User guide](https://docs.vllm.ai/projects/llm-compressor/en/latest/guides/entrypoints/) — step-by-step compression workflows (choosing an algorithm, dataset, model, and scheme)
 - [Guides](https://docs.vllm.ai/projects/llm-compressor/en/latest/guides/) — deep dives on compression schemes, observers, distributed execution, and memory management
-- [Developer tutorials](https://docs.vllm.ai/projects/llm-compressor/en/latest/developer-tutorials/) — how to add modifiers, observers, custom models, and MoE support
+- [Developer Guides](https://docs.vllm.ai/projects/llm-compressor/en/latest/developer-tutorials/) — how to add modifiers, observers, custom models, and MoE support
 - [API reference](https://docs.vllm.ai/projects/llm-compressor/en/latest/api/) — API documentation
 - [Development docs](docs/DEVELOPMENT.md) — local development notes
 - [Examples](examples/) — runnable compression recipes organized by workflow
@@ -39,33 +34,12 @@ Before making changes, consult the following resources:
 | `docs/` | Documentation sources |
 | `tools/` | Developer tooling |
 
-## Development setup
-
-```bash
-pip install -e .[dev]
-```
-
-> **Tip:** For development, it is also recommended to install
-> [Compressed Tensors](https://github.com/vllm-project/compressed-tensors) from source.
-
-### Formatting and linting
-
-```bash
-make style    # apply formatting fixes
-make quality  # run linting and formatting checks (no fixes)
-```
-
-### Testing
-
-```bash
-make test
-```
-
-> **Warning:** The full test suite can take a long time and may require many GPUs.
-> Run the subset of tests relevant to your change instead, e.g.
-> `pytest tests/llmcompressor/path/to/test.py`.
-
 ## Contributing
+
+LLM Compressor welcomes high-quality contributions regardless of how the code was
+written. However, contributions authored in whole or in part by AI agents are subject
+to the policy below. These rules exist to keep humans accountable for every change
+that lands in the repository and to keep the review process meaningful.
 
 If you want to contribute to the project, read [CONTRIBUTING.md](CONTRIBUTING.md),
 which includes the project's **agentic contributions policy** along with the general

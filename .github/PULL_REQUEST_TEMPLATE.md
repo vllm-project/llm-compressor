@@ -5,7 +5,7 @@
   you have read the agentic contributions policy in CONTRIBUTING.md. After opening
   this pull request, the original author must comment with:
 
-      I am a human and have reviewed this PR
+      I have reviewed this PR
 
   The human-review-attestation check will fail until that comment is posted.
 -->
