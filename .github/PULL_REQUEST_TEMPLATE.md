@@ -3,21 +3,17 @@
 
   If this pull request was authored in whole or in part by an AI agent, make sure
   you have read the agentic contributions policy in CONTRIBUTING.md. After opening
-  this pull request, the original author must comment with:
+  this pull request, the original author must post the following as a comment or
+  pull request review:
 
       I have reviewed this PR
-
-  The human-review-attestation check will fail until that comment is posted.
 -->
 
 ## Summary
 
-<!-- A high-level overview of this pull request. One short paragraph is usually enough. -->
-
-## Purpose
-
-<!-- Why are these changes relevant, valuable, or useful? Link any related issues
-     (e.g. "Fixes #123") or RFCs, and describe the problem being solved. -->
+<!-- A high-level overview of this pull request. One short paragraph is usually enough.
+     Explain why these changes are relevant and valuable. Link to any related issues 
+     (e.g. "Fixes #123") or RFCs -->
 
 ## Changes
 
