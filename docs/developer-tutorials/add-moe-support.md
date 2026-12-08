@@ -36,7 +36,7 @@ This is achieved through 2 systems:
 
 ## MoE Conversion Before Loading
 
-Many checkpoints already store weights as unfused, 2D linear weights. Transformers typically uses the [conversion_mapping](https://github.com/huggingface/transformers/blob/main/src/transformers/conversion_mapping.py) to fuse them into 3D weights on load. However, LLM Compressor allows you to skip this step by adding explicit 2D mappings. Examples of 2D conversion mappings can be found [here](https://github.com/vllm-project/llm-compressor/blob/main/src/llmcompressor/modeling/restructures/moe/conversion_mappings.py).
+Many checkpoints already store weights as unfused, 2D linear weights. Transformers typically uses the [conversion_mapping](https://github.com/huggingface/transformers/blob/main/src/transformers/conversion_mapping.py) to fuse them into 3D weights on load. However, LLM Compressor allows you to skip this step by adding explicit 2D mappings. Examples of 2D conversion mappings can be found [here](https://github.com/vllm-project/llm-compressor/blob/6169244176176f654f3c7e1f8d645a8f02d70e10/src/llmcompressor/modeling/restructures/moe/conversion_mappings.py).
 
 When contributing a new mapping, be sure to add your model architecture to `test_linearize.py`.
 
@@ -79,7 +79,7 @@ creates the calibration structure on meta before modifier initialization and con
 real expert weights when their subgraph is onloaded. MoE implementations live under
 `llmcompressor.modeling.restructures.moe`.
 
-For implementation details, see [LinearExperts2D](https://github.com/vllm-project/llm-compressor/blob/main/src/llmcompressor/modeling/restructures/moe/linear_experts.py).
+For implementation details, see [LinearExperts2D](https://github.com/vllm-project/llm-compressor/blob/6169244176176f654f3c7e1f8d645a8f02d70e10/src/llmcompressor/modeling/restructures/moe/linear_experts.py).
 
 ## Adding Custom MoE Definitions
 
