@@ -25,10 +25,12 @@ from transformers import PreTrainedModel
 from transformers.configuration_utils import PretrainedConfig
 from transformers.utils import ModelOutput
 
+from llmcompressor.datasets.samplers import TokenAwareSampler
 from llmcompressor.modeling.moe.linearize import MoELinearizationRestructure
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.pipelines.sequential.grouping import (
     log_partitions,
+    plan_batch_tokens,
     plan_subgraph_memory,
 )
 from llmcompressor.pipelines.sequential.transformers_helpers import HFTracer
@@ -43,7 +45,7 @@ if TYPE_CHECKING:
     from llmcompressor.modifiers import Modifier
     from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 
-__all__ = ["trace_subgraphs", "Subgraph", "handle_sequential_oom"]
+__all__ = ["trace_subgraphs", "Subgraph", "resize_batches", "handle_sequential_oom"]
 
 # Node.meta key listing modules which ran while HFTracer executed a node on meta
 # tensors. Modules called inside wrapped functions (e.g. `embed_tokens` inside an
@@ -468,6 +470,51 @@ def partition_subgraphs(
     trace_consumed_names(subgraphs)
 
     return subgraphs
+
+
+def resize_batches(
+    model: Module,
+    graph: GraphModule,
+    targets: set[Module],
+    dataloader: "DataLoader",
+    modifiers: list["Modifier"],
+    dataset_args: "DatasetArguments",
+) -> None:
+    """
+    For `batch_size="auto"`, resize the calibration batches to hold as many tokens as
+    fit in device memory next to the largest subgraph (see `plan_batch_tokens`), by
+    setting a token budget on the dataloader's batch sampler. The dataloader is read at
+    batch size 1 until this is called, so the memory estimate sees one sample at a time
+
+    :param model: model being calibrated
+    :param graph: graph produced by `trace_graph`
+    :param targets: sequential target modules produced by `trace_graph`
+    :param dataloader: calibration data whose batch sampler is a `TokenAwareSampler`
+    :param modifiers: modifiers which will calibrate the subgraphs
+    :param dataset_args: arguments which set the memory budget
+    """
+    sampler = getattr(dataloader, "batch_sampler", None)
+    if not isinstance(sampler, TokenAwareSampler):
+        logger.warning(
+            'batch_size="auto" needs a calibration dataloader built by LLM Compressor '
+            "(with a token-aware batch sampler). Calibrating with batch_size=1"
+        )
+        return
+
+    # batch_size="auto" and sequential_targets_per_subgraph="auto" are mutually
+    # exclusive, so the subgraphs are grouped by a fixed number of targets here
+    targets_per_subgraph = dataset_args.sequential_targets_per_subgraph
+    if targets == {model}:
+        partitions = [list(graph.graph.nodes)]
+    else:
+        partitions = topological_partition(graph, targets, targets_per_subgraph)
+
+    node_modules = {node: get_node_modules(model, node) for node in graph.graph.nodes}
+    max_tokens = plan_batch_tokens(
+        model, node_modules, partitions, dataloader, modifiers, dataset_args, targets
+    )
+    if max_tokens is not None:
+        sampler.set_token_budget(max_tokens)
 
 
 def get_node_roots(node: Node) -> list[str]:

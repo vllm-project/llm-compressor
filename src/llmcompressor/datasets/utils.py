@@ -8,20 +8,30 @@ one-shot calibration workflows.
 """
 
 import math
-from collections.abc import Iterator, Sized
 from typing import Any, Callable
 
 import torch
 from compressed_tensors.distributed import is_distributed
-from datasets import Dataset
+from datasets import Dataset, IterableDataset
 from loguru import logger
 from torch import distributed as dist
-from torch.utils.data import DataLoader, RandomSampler, Sampler
+from torch.utils.data import DataLoader
 from transformers.data import DataCollatorWithPadding, default_data_collator
 
 from llmcompressor.args import DatasetArguments
+from llmcompressor.datasets.samplers import LengthAwareSampler, TokenAwareSampler
 from llmcompressor.transformers.data import TextGenerationDataset
 from llmcompressor.typing import Processor
+
+__all__ = [
+    "get_processed_dataset",
+    "get_calibration_dataloader",
+    "format_calibration_data",
+    "get_rank_partition",
+    # re-exported for backwards compatibility
+    "LengthAwareSampler",
+    "TokenAwareSampler",
+]
 
 BS_WARNING_THRESHOLD = 16
 
@@ -169,10 +179,14 @@ def format_calibration_data(
     kwargs: dict[str, Any] = {}
     if num_workers > 0:
         kwargs["persistent_workers"] = True
+
+    # shuffling and batching are both handled by the sampler, which yields batches of
+    # dataset indices (a `batch_sampler`), so that `batch_size="auto"` can resize the
+    # batches by calling `sampler.set_token_budget` without rebuilding the dataloader
+    dataset, sampler = _make_sampler(args, tokenized_dataset)
     return DataLoader(
-        tokenized_dataset,
-        batch_size=args.batch_size,
-        sampler=_make_sampler(args, tokenized_dataset),
+        dataset,
+        batch_sampler=sampler,
         collate_fn=_make_collate_fn(args, processor),
         pin_memory=pin_memory,
         num_workers=num_workers,
@@ -184,8 +198,14 @@ def _make_collate_fn(args: DatasetArguments, processor: Processor) -> Callable:
     if isinstance(args.data_collator, Callable):
         return args.data_collator
 
+    if args.data_collator == "flatten":
+        # the flattening collator is added in a later change
+        raise NotImplementedError('data_collator="flatten" is not yet supported')
+
+    auto = args.batch_size == "auto"
+
     if args.data_collator == "truncation":
-        if args.batch_size > BS_WARNING_THRESHOLD:
+        if not auto and args.batch_size > BS_WARNING_THRESHOLD:
             logger.warning(
                 f"Calibrating with batch sizes greater than {BS_WARNING_THRESHOLD} and "
                 "`data_collator='truncation'` can lead to significant portions of the "
@@ -197,7 +217,7 @@ def _make_collate_fn(args: DatasetArguments, processor: Processor) -> Callable:
         return DataCollatorWithTruncation(args.max_seq_length)
 
     elif args.data_collator == "padding":
-        if args.batch_size > BS_WARNING_THRESHOLD:
+        if not auto and args.batch_size > BS_WARNING_THRESHOLD:
             logger.warning(
                 f"Calibrating with batch sizes greater than {BS_WARNING_THRESHOLD} and "
                 "`data_collator='padding'` can lead to excess token used for padding, "
@@ -254,13 +274,20 @@ def _get_partition_start_end(
     return start, end
 
 
-def _make_sampler(args: DatasetArguments, dataset: Dataset) -> Sampler:
-    num_samples = args.num_calibration_samples
-    shuffle = args.shuffle_calibration_samples
-    batch_size = args.batch_size
+def _make_sampler(
+    args: DatasetArguments, dataset: Dataset
+) -> tuple[Dataset, TokenAwareSampler]:
+    """
+    Shuffle the calibration dataset (so the sampler stays deterministic) and build a
+    token-aware batch sampler over the selected samples.
 
-    # detect whether we're in a distributed setting
-    # but all ranks have the same dataset.
+    :param args: dataset arguments
+    :param dataset: tokenized calibration dataset
+    :return: the dataset the dataloader should index and its batch sampler
+    """
+    num_samples = args.num_calibration_samples
+
+    # partition across ranks before shuffling so every rank draws a disjoint subset
     if _is_dist_and_same_ds(dataset):
         logger.info(
             "Detected distributed setting with identical datasets across ranks. "
@@ -272,28 +299,56 @@ def _make_sampler(args: DatasetArguments, dataset: Dataset) -> Sampler:
         )
         dataset = dataset.select(range(start, end))
 
+    # shuffle at the dataset level rather than in the sampler, so the calibration subset
+    # is a random selection while the sampler itself stays deterministic. Draw the seed
+    # from the global torch RNG so `torch.manual_seed` makes calibration reproducible
+    if args.shuffle_calibration_samples:
+        if isinstance(dataset, IterableDataset):
+            raise ValueError(
+                "Cannot shuffle a streaming (iterable) calibration dataset. Pass "
+                "shuffle_calibration_samples=False or a map-style dataset."
+            )
+        seed = int(torch.randint(0, 2**31 - 1, (1,)).item())
+        dataset = dataset.shuffle(seed=seed)
+
     if num_samples is not None and num_samples > len(dataset):
         logger.warning(
             f"Requested {num_samples} samples but the provided dataset only has "
             f"{len(dataset)} samples."
         )
         num_samples = len(dataset)
+    if num_samples is None:
+        num_samples = len(dataset)
 
-    if shuffle:
-        if batch_size > 1:
-            logger.warning(
-                "Shuffling the dataset can lead to unoptimal batching for sequence "
-                "lengths non-uniform sizes. When collating with truncation, this will "
-                "delete a large number of tokens. When collating with padding, this "
-                "will add a large number of padding tokens.\n\nPlease consider calling "
-                "`oneshot` with `batch_size=1`"
-            )
+    indices = list(range(num_samples))
+    lengths = _get_sample_lengths(args, dataset, indices)
+    batch_size = 1 if args.batch_size == "auto" else args.batch_size
 
-        return RandomSampler(dataset, num_samples=num_samples)
+    return dataset, LengthAwareSampler(indices, lengths, batch_size)
+
+
+def _get_sample_lengths(
+    args: DatasetArguments, dataset: Dataset, indices: list[int]
+) -> dict[int, int] | None:
+    """
+    Read the number of tokens of each selected sample from its `input_ids`, capped at
+    `max_seq_length` when the truncation collator will truncate to it.
+
+    :return: length by dataset index, or None if lengths cannot be read
+    """
+    for column in ("input_ids", "decoder_input_ids"):
+        if column in dataset.column_names:
+            values = dataset.select(indices)[column]
+            lengths = {index: len(values[i]) for i, index in enumerate(indices)}
+            break
     else:
-        return LengthAwareSampler(
-            dataset, num_samples=num_samples, batch_size=batch_size
-        )
+        logger.warning(f"Could not find input ids in {dataset.column_names}")
+        return None
+
+    max_seq_length = args.max_seq_length
+    if args.data_collator == "truncation" and max_seq_length is not None:
+        lengths = {index: min(n, max_seq_length) for index, n in lengths.items()}
+    return lengths
 
 
 class DataCollatorWithTruncation:
@@ -320,86 +375,6 @@ class DataCollatorWithTruncation:
                 feature[key] = feature[key][:min_len]
 
         return default_data_collator(features, return_tensors)
-
-
-class LengthAwareSampler(Sampler[int]):
-    """
-    Sample data in order of descending sequence length. Relies on `input_ids` or
-    `decoder_input_ids` column existing in dataset
-
-    :param data_source: dataset containing a `input_ids` or `decoder_input_ids` column
-    :param num_samples: Maximum number of samples to sample. Shorted sequence lengths
-        are truncated first
-    """
-
-    data_source: Sized
-    replacement: bool
-
-    def __init__(
-        self,
-        data_source: Dataset,
-        num_samples: int | None = None,
-        batch_size: int = 1,
-    ) -> None:
-        self.data_source = data_source
-        self._num_samples = num_samples or len(data_source)
-        self.batch_size = batch_size
-
-        if "input_ids" in data_source.column_names:
-            feature_name = "input_ids"
-        elif "decoder_input_ids" in data_source.column_names:
-            feature_name = "decoder_input_ids"
-        else:
-            logger.warning(f"Could not find input ids in {data_source.column_names}")
-            self.order = range(len(data_source))
-            return
-
-        lengths = [len(sample) for sample in data_source[feature_name]]
-        self.order = torch.argsort(torch.tensor(lengths), descending=True).tolist()
-        self._calculate_and_log_batch_stats(lengths)
-
-    def _calculate_and_log_batch_stats(self, lengths: list[int]):
-        if self.batch_size == 1:
-            return
-
-        logger.debug(
-            "LengthAwareSampler: Calculating batch statistics for "
-            f"{self.num_samples} samples with batch size {self.batch_size}"
-        )
-
-        sorted_lengths = [lengths[i] for i in self.order][: self.num_samples]
-        total_tokens_removed = 0
-        total_tokens_added = 0
-
-        for i in range(0, self.num_samples, self.batch_size):
-            batch_lengths = sorted_lengths[i : i + self.batch_size]
-            if not batch_lengths:
-                continue
-
-            shortest_in_batch = min(batch_lengths)
-            longest_in_batch = max(batch_lengths)
-            tokens_removed = sum(lgth - shortest_in_batch for lgth in batch_lengths)
-            tokens_added = sum(longest_in_batch - lgth for lgth in batch_lengths)
-
-            total_tokens_removed += tokens_removed
-            total_tokens_added += tokens_added
-
-        if total_tokens_removed > 0 or total_tokens_added > 0:
-            logger.debug(
-                f"LengthAwareSampler: Total token overhead - "
-                f"removed (truncation): {total_tokens_removed}, "
-                f"added (padding): {total_tokens_added}"
-            )
-
-    @property
-    def num_samples(self) -> int:
-        return self._num_samples
-
-    def __iter__(self) -> Iterator[int]:
-        return iter(self.order[: self._num_samples])
-
-    def __len__(self) -> int:
-        return self._num_samples
 
 
 def get_rank_partition(split: str, num_samples: int) -> str:
