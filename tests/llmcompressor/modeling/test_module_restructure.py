@@ -1,0 +1,90 @@
+import torch
+from compressed_tensors.quantization import (
+    QuantizationArgs,
+    QuantizationScheme,
+    initialize_module_for_quantization,
+)
+
+from llmcompressor.modeling.module_restructure import transfer_module_state
+from llmcompressor.utils.helpers import DisableQuantization
+
+
+def test_transfer_moves_direct_storage_and_preserves_initialized_module():
+    source = torch.nn.Linear(4, 4)
+    source.register_buffer("position", torch.arange(4.0), persistent=False)
+    source.constant = torch.arange(8.0)
+    source_weight, source_bias, source_position = (
+        source.weight,
+        source.bias,
+        source.position,
+    )
+    expected = source.weight.detach().clone()
+    target = torch.nn.Linear(4, 4, device="meta")
+    target.register_buffer("position", torch.empty(4, device="meta"), persistent=False)
+    target.constant = torch.full((8,), 7.0)
+    constant = target.constant
+    target.weight.requires_grad_(False)
+    initialize_module_for_quantization(
+        target,
+        QuantizationScheme(
+            targets=["Linear"],
+            weights=QuantizationArgs(num_bits=4, strategy="channel"),
+            input_activations=QuantizationArgs(num_bits=8, strategy="tensor"),
+        ),
+    )
+    qparams = {
+        name: tensor
+        for name, tensor in target.named_parameters()
+        if name not in {"weight", "bias"}
+    }
+    assert all(tensor.is_meta for tensor in qparams.values())
+    calls = []
+    target.register_forward_pre_hook(lambda *_: calls.append("target"))
+
+    transfer_module_state(target, source)
+
+    assert target.weight is source_weight
+    assert target.bias is source_bias
+    assert target.position is source_position
+    assert not target.weight.requires_grad
+    assert target.constant is constant
+    torch.testing.assert_close(target.constant, torch.full((8,), 7.0))
+    for name, placeholder in qparams.items():
+        tensor = target.get_parameter(name)
+        assert tensor is placeholder
+        assert isinstance(tensor, torch.nn.Parameter)
+        assert tensor.is_meta
+    assert not source._parameters and not source._buffers
+    torch.testing.assert_close(target.weight, expected, rtol=0, atol=0)
+    with DisableQuantization(target):
+        target(torch.ones(1, 4))
+    assert calls == ["target"]
+
+
+def test_transfer_leaves_child_modules_to_the_caller():
+    source = torch.nn.Sequential(torch.nn.Linear(4, 4))
+    target = torch.nn.Sequential(torch.nn.Linear(4, 4, device="meta"))
+    expected = source[0].weight.detach().clone()
+
+    transfer_module_state(target, source)
+    assert target[0].weight.is_meta
+    assert source[0].weight is not None
+
+    transfer_module_state(target[0], source[0])
+    torch.testing.assert_close(target[0].weight, expected)
+    assert not source[0]._parameters
+
+
+def test_transfer_preserves_materialized_state_alongside_meta_state():
+    source = torch.nn.Linear(4, 4)
+    target = torch.nn.Linear(4, 4, device="meta")
+    target.weight = torch.nn.Parameter(torch.full((4, 4), 7.0))
+    weight_pointer = target.weight.data_ptr()
+    source_bias = source.bias
+
+    transfer_module_state(target, source)
+
+    assert target.weight.data_ptr() == weight_pointer
+    torch.testing.assert_close(target.weight, torch.full((4, 4), 7.0))
+    assert target.bias.data_ptr() == source_bias.data_ptr()
+    assert not source._parameters

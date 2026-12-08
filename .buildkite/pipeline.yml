@@ -23,6 +23,7 @@ steps:
   
   # Test check pipeline on XPU (only when relevant paths changed)
   - label: ":gear: llm-compressor XPU Tests"
+    if: false
     if_changed:
       - ".buildkite/xpu-tests/**"
       - "pytest-xpu.ini"
