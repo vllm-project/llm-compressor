@@ -11,7 +11,14 @@ from llmcompressor.pipelines.cache import IntermediatesCache
 from llmcompressor.pipelines.sequential import SequentialPipeline
 from llmcompressor.utils.helpers import DisableQuantization
 
-from .test_base import ChainModel, _calibrate, _prepare, _quantizer, _tiny_llama
+from .test_base import (
+    ChainModel,
+    _calibrate,
+    _prepare,
+    _prepare_restructure_handler,
+    _quantizer,
+    _tiny_llama,
+)
 
 
 class CalibrationBatches(IterableDataset):
@@ -50,10 +57,18 @@ def test_sequential_qad_trains_and_validates_with_dataset_masks(length_hint):
         return batch_loss(self, targets, batch)
 
     with create_session() as session:
-        session.initialize(model=model, recipe=[_quantizer("rtn"), qad], start=-1)
         args = DatasetArguments(use_loss_mask=True, sequential_targets_per_subgraph=2)
+        handler = _prepare_restructure_handler(model)
+        session.initialize(
+            model=model,
+            recipe=[_quantizer("rtn"), qad],
+            start=-1,
+            calib_data=dataloader,
+            sequential_targets=args.sequential_targets,
+            pipeline="sequential",
+        )
         with patch.object(QADModifier, "_batch_loss", record):
-            SequentialPipeline()(model, dataloader, args)
+            SequentialPipeline()(model, dataloader, args, handler)
         session.finalize()
     assert seen[True] == set(train)
     assert seen[False] == set(train + valid)
