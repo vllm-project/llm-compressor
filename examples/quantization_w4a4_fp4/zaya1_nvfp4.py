@@ -21,7 +21,7 @@ with load_context():
         max_memory={},
         offload_folder="offload_folder",
     )
-tokenizer = AutoTokenizer.from_pretrained(model_id)
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
 
 # Configure the quantization algorithm and scheme.
 # Ignore `lm_head` and the MoE router/gate layers (`model.layers.*.mlp.gate.*`).

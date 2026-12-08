@@ -13,6 +13,7 @@ from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.transformers.compression.processor_utils import (
     modify_save_pretrained,
 )
+from llmcompressor.utils import load_context
 
 
 def _tokenizer():
@@ -167,3 +168,51 @@ def test_oneshot_saves_original_processor_files(tmp_path):
 
     for name, content in original.items():
         assert (destination / name).read_bytes() == content
+
+
+def test_load_context_wraps_constructed_processors(tmp_path):
+    source = _source_dir(tmp_path)
+    original = {
+        name: (source / name).read_bytes()
+        for name in ("tokenizer.json", "tokenizer_config.json")
+    }
+
+    # processors constructed outside the context are not wrapped
+    plain = AutoTokenizer.from_pretrained(source)
+    assert not getattr(plain.save_pretrained, "_overridden", False)
+
+    # processors constructed under the context are wrapped
+    with load_context():
+        processor = AutoTokenizer.from_pretrained(source)
+        assert getattr(processor.save_pretrained, "_overridden", False)
+
+    # the patch is removed once the context exits
+    after = AutoTokenizer.from_pretrained(source)
+    assert not getattr(after.save_pretrained, "_overridden", False)
+
+    # a later save by the wrapped processor restores the original files,
+    # discarding in-memory modifications
+    _mutate(processor)
+    destination = tmp_path / "destination"
+    processor.save_pretrained(destination)
+    for name, content in original.items():
+        assert (destination / name).read_bytes() == content
+
+
+def test_load_context_processor_cls_none(tmp_path):
+    source = _source_dir(tmp_path)
+
+    with load_context(processor_cls=None):
+        processor = AutoTokenizer.from_pretrained(source)
+
+    assert not getattr(processor.save_pretrained, "_overridden", False)
+
+
+def test_load_context_single_processor_cls(tmp_path):
+    source = _source_dir(tmp_path)
+
+    # a single class is accepted in addition to a tuple of classes
+    with load_context(processor_cls=AutoTokenizer):
+        processor = AutoTokenizer.from_pretrained(source)
+
+    assert getattr(processor.save_pretrained, "_overridden", False)

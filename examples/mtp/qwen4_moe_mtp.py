@@ -10,9 +10,10 @@ from llmcompressor.utils import load_context
 MODEL_ID = "Qwen/Qwen4-35B-A3B"
 SAVE_DIR = "Qwen4-35B-A3B-FP8-Dynamic-MTP"
 
-# The release's reference processor uses tiktoken and xgrammar on Transformers 5.26.
-processor = AutoProcessor.from_pretrained(MODEL_ID, trust_remote_code=True)
 with load_context(Qwen4MoeForConditionalGeneration, load_mtp=True):
+    # The release's reference processor uses tiktoken and xgrammar on
+    # Transformers 5.26.
+    processor = AutoProcessor.from_pretrained(MODEL_ID, trust_remote_code=True)
     model = Qwen4MoeForConditionalGeneration.from_pretrained(
         MODEL_ID,
         dtype=torch.bfloat16,

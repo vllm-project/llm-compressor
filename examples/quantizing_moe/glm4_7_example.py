@@ -10,7 +10,7 @@ from llmcompressor.utils import load_context
 model_id = "zai-org/GLM-4.7"
 with load_context():
     model = AutoModelForCausalLM.from_pretrained(model_id)
-tokenizer = AutoTokenizer.from_pretrained(model_id)
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
 
 moe_ignores = [
     # Layers 0-2: Dense layers - ignore entire layers
