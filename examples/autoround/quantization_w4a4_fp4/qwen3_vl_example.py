@@ -3,12 +3,13 @@ from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
 
 from llmcompressor import oneshot
 from llmcompressor.modifiers.autoround import AutoRoundModifier
-from llmcompressor.utils import dispatch_for_generation
+from llmcompressor.utils import dispatch_for_generation, load_context
 
 # Load model.
 MODEL_ID = "Qwen/Qwen3-VL-8B-Instruct"
-model = Qwen3VLForConditionalGeneration.from_pretrained(MODEL_ID)
-processor = AutoProcessor.from_pretrained(MODEL_ID)
+with load_context(Qwen3VLForConditionalGeneration):
+    model = Qwen3VLForConditionalGeneration.from_pretrained(MODEL_ID)
+    processor = AutoProcessor.from_pretrained(MODEL_ID)
 tokenizer = processor.tokenizer
 
 # Select calibration dataset.

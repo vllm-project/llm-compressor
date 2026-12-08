@@ -1,6 +1,6 @@
 """
-Unit tests for the ``ExpertPruningModifierBase`` template shared by the REAP
-and MoNe expert pruning modifiers.
+Unit tests for the ``ExpertPruningModifierBase`` template shared by the REAP,
+MoNe, HOPE, and RAZOR expert pruning modifiers.
 
 The base owns the pruning lifecycle: argument validation, MoE layer
 detection, hook attachment, per-layer finalization at
@@ -8,8 +8,8 @@ detection, hook attachment, per-layer finalization at
 recording, and report writing. The lifecycle is driven through
 ``_RecordingModifier``, a minimal concrete subclass whose saliency is the
 per-expert routed-token count, so the template is exercised without any real
-saliency metric. REAP- and MoNe-specific behavior is tested in their own
-modules.
+saliency metric. REAP-, MoNe-, HOPE-, and RAZOR-specific behavior is tested
+in their own modules.
 """
 
 import json
@@ -17,13 +17,16 @@ import json
 import pytest
 import torch
 from compressed_tensors.config import MoESparsityMethod
+from compressed_tensors.offload import offload_module
 from pydantic import PrivateAttr
 
 from llmcompressor.core import Event, EventType
 from llmcompressor.modifiers.factory import ModifierFactory
 from llmcompressor.modifiers.pruning import (
     ExpertPruningModifierBase,
+    HOPEPruningModifier,
     MoNePruningModifier,
+    RazorPruningModifier,
     REAPPruningModifier,
 )
 from tests.llmcompressor.modifiers.pruning.fake_moe import (
@@ -71,6 +74,7 @@ class _RecordingModifier(ExpertPruningModifierBase):
     def experts_block_hook(
         self,
         layer_name: str,
+        moe: torch.nn.Module,
         module: torch.nn.Module,
         args: tuple,
         output: torch.Tensor,
@@ -112,9 +116,17 @@ def _model(num_experts=8, num_hidden_layers=2, **config_kwargs) -> FakeMoEModel:
 
 @pytest.mark.unit
 @pytest.mark.usefixtures("setup_modifier_factory")
-@pytest.mark.parametrize("modifier_cls", [REAPPruningModifier, MoNePruningModifier])
+@pytest.mark.parametrize(
+    "modifier_cls",
+    [
+        REAPPruningModifier,
+        MoNePruningModifier,
+        HOPEPruningModifier,
+        RazorPruningModifier,
+    ],
+)
 def test_expert_pruning_modifiers_are_registered(modifier_cls):
-    """Both modifiers resolve from their recipe names."""
+    """All expert pruning modifiers resolve from their recipe names."""
     modifier = ModifierFactory.create(
         type_=modifier_cls.__name__,
         allow_experimental=False,
@@ -125,7 +137,15 @@ def test_expert_pruning_modifiers_are_registered(modifier_cls):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("modifier_cls", [REAPPruningModifier, MoNePruningModifier])
+@pytest.mark.parametrize(
+    "modifier_cls",
+    [
+        REAPPruningModifier,
+        MoNePruningModifier,
+        HOPEPruningModifier,
+        RazorPruningModifier,
+    ],
+)
 def test_validates_arguments(modifier_cls):
     # sparsity must be in [0, 1)
     with pytest.raises(ValueError, match="sparsity"):
@@ -151,7 +171,15 @@ def test_validates_arguments(modifier_cls):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("modifier_cls", [REAPPruningModifier, MoNePruningModifier])
+@pytest.mark.parametrize(
+    "modifier_cls",
+    [
+        REAPPruningModifier,
+        MoNePruningModifier,
+        HOPEPruningModifier,
+        RazorPruningModifier,
+    ],
+)
 def test_initialize_rejects_sparsity_that_prunes_no_experts(modifier_cls):
     """A sparsity which rounds to zero experts pruned is a no-op, so it fails
     fast rather than silently doing nothing."""
@@ -161,13 +189,14 @@ def test_initialize_rejects_sparsity_that_prunes_no_experts(modifier_cls):
 
 
 @pytest.mark.unit
-def test_initialize_rejects_overly_aggressive_sparsity():
+@pytest.mark.parametrize("modifier_cls", [REAPPruningModifier, RazorPruningModifier])
+def test_initialize_rejects_overly_aggressive_sparsity(modifier_cls):
     """Pruning below the router's top_k would leave it unable to route."""
     config = FakeMoEConfig(num_experts=8)
     config.num_experts_per_tok = 5
     model = FakeMoEModel(config)
 
-    modifier = REAPPruningModifier(sparsity=0.75)  # would leave only 2 of 8 experts
+    modifier = modifier_cls(sparsity=0.75)  # would leave only 2 of 8 experts
     with pytest.raises(ValueError, match="too aggressive"):
         modifier.initialize(make_state(model))
 
@@ -185,6 +214,49 @@ def test_mone_initialize_accepts_aggressive_sparsity():
     modifier.initialize(make_state(model))
     assert modifier.initialized
     assert modifier._n_experts_to_drop == 6
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "modifier_cls",
+    [
+        REAPPruningModifier,
+        MoNePruningModifier,
+        HOPEPruningModifier,
+        RazorPruningModifier,
+    ],
+)
+@pytest.mark.parametrize("weight_device", ["cpu", "meta"])
+def test_pruning_statistics_use_real_execution_device(
+    modifier_cls, weight_device, monkeypatch
+):
+    model = _model().to(weight_device)
+    if weight_device == "cpu":
+        for module in model.modules():
+            offload_module(module, onload_device="cpu", offload_device="cpu")
+    modifier = modifier_cls(sparsity=0.5)
+    state = make_state(model)
+    modifier.initialize(state)
+
+    def meta_execution_device():
+        assert weight_device == "meta", "Real models must keep their execution device"
+        return torch.device("cpu")
+
+    monkeypatch.setattr(
+        "llmcompressor.modifiers.pruning.expert_sparsity.base.get_main_device",
+        meta_execution_device,
+    )
+
+    modifier.update_event(state, Event(type_=EventType.CALIBRATION_START))
+
+    assert set(modifier._moe_stats) == {"layers.0", "layers.1"}
+    for stats in modifier._moe_stats.values():
+        for value in stats.values():
+            assert value.device == torch.device("cpu")
+            assert value.count_nonzero().item() == 0
+    assert all(
+        parameter.device.type == weight_device for parameter in model.parameters()
+    )
 
 
 # ---------------------------------------------------------------------------

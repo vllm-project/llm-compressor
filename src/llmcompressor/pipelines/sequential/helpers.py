@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 import torch
 import torch.utils._pytree as pytree
-from compressed_tensors.compressors import compress_module, decompress_module
+from compressed_tensors.compressors import compress_module
 from compressed_tensors.distributed import is_distributed, replace_module_parallel
 from compressed_tensors.offload import disable_onloading
 from compressed_tensors.quantization.lifecycle.initialize import _is_attention_module
@@ -25,7 +25,9 @@ from torch.overrides import TorchFunctionMode
 from tqdm import tqdm
 from transformers import PreTrainedModel
 from transformers.configuration_utils import PretrainedConfig
+from transformers.utils import ModelOutput
 
+from llmcompressor.modeling.moe.linearize import MoELinearizationRestructure
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.pipelines.sequential.grouping import (
     log_partitions,
@@ -41,6 +43,7 @@ if TYPE_CHECKING:
 
     from llmcompressor.args.dataset_arguments import DatasetArguments
     from llmcompressor.modifiers import Modifier
+    from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 
 __all__ = ["trace_subgraphs", "Subgraph", "handle_sequential_oom"]
 
@@ -71,10 +74,10 @@ class Subgraph:
         self, model: Module, recurse: bool = True
     ) -> dict[str, Module]:
         """
-        Modules keyed by their qualified names, in graph order. Owned
-        modules are `call_module` targets plus modules recorded by the tracer as having
-        run inside a node (see `INVOKED_SUBMODULES_META_KEY`), optionally including
-        their descendants. Names which do not exist in `model` raise
+        Modules keyed by their qualified names, in graph order. Owned modules are
+        `call_module` targets plus modules recorded by the tracer as having run inside
+        a node (see `INVOKED_SUBMODULES_META_KEY`), optionally including their
+        descendants. Names which do not exist in `model` raise.
         """
         modules: dict[str, Module] = {}
         seen_modules: set[Module] = set()
@@ -139,12 +142,15 @@ def collect_subgraph_modules(
 def find_modules_outside_subgraphs(
     model: Module, subgraphs: list[Subgraph], recurse: bool = True
 ) -> dict[str, Module]:
-    """Return modules that were traced but do not belong to any subgraph."""
+    """Return unowned modules, including the root when its forward is traced through.
+
+    These modules need their direct state materialized outside the subgraph loop.
+    """
     subgraph_modules = collect_subgraph_modules(model, subgraphs, recurse=recurse)
     return {
         name: module
         for name, module in model.named_modules()
-        if name and name not in subgraph_modules
+        if name not in subgraph_modules
     }
 
 
@@ -163,16 +169,11 @@ def _create_whole_model_subgraph(input_names: set[str]) -> Subgraph:
     return Subgraph(graph=graph, input_names=input_names, consumed_names=set())
 
 
-def decompress_subgraph_modules(modules: list[Module]) -> None:
-    """Decompress quantized modules owned by one subgraph."""
-    compressed_modules = [module for module in modules if is_module_quantized(module)]
-    for module in tqdm(compressed_modules, desc="Decompressing modules"):
-        decompress_module(module, leave_decompressed=False)
-
-
-def compress_subgraph_modules(modules: list[Module]) -> None:
+def compress_subgraph_modules(modules: dict[str, Module]) -> None:
     """Compress quantized modules owned by one subgraph."""
-    quantized_modules = [module for module in modules if is_module_quantized(module)]
+    quantized_modules = [
+        module for module in modules.values() if is_module_quantized(module)
+    ]
     if is_distributed():
         replace_module_parallel(
             quantized_modules, compress_module, desc="Compressing modules"
@@ -190,6 +191,39 @@ def find_modules_outside_graph(model: Module, graph: GraphModule) -> dict[str, M
     """
     whole_graph = Subgraph(graph=graph.graph, input_names=set(), consumed_names=set())
     return find_modules_outside_subgraphs(model, [whole_graph])
+
+
+def validate_subgraphs(
+    model: Module,
+    subgraphs: list[Subgraph],
+    restructure_handler: "RestructureHandler",
+) -> None:
+    """Keep lazy MoE trees and fused observer groups within subgraph boundaries."""
+    lazy_moes = [
+        module
+        for module, entry in restructure_handler.mapping.items()
+        if any(
+            isinstance(restructure, MoELinearizationRestructure)
+            for restructure in entry["restructures"]
+        )
+    ]
+    moe_owners = {
+        module: experts for experts in lazy_moes for module in experts.modules()
+    }
+    for subgraph in subgraphs:
+        modules = subgraph.submodule_dict(model)
+        module_set = set(modules.values())
+        for name, module in modules.items():
+            experts = moe_owners.get(module)
+            if experts is not None and experts not in module_set:
+                raise ValueError(
+                    "Sequential subgraphs split a lazily linearized experts block. "
+                    "Set lazy_linearization=False to linearize upfront, or select "
+                    "the entire experts block or an enclosing layer."
+                )
+            observer = getattr(module, "weight_observer", None)
+            if observer is not None:
+                observer.fusion_handler.validate_subgraph(module_set, name)
 
 
 def _resolve_sequential_targets(
@@ -563,6 +597,12 @@ class SequentialTracer(HFTracer):
         # special extension allows models which depend on config values to be traced
         if isinstance(a, PretrainedConfig):
             kwargs = {k: self.create_arg(v) for k, v in a.to_dict().items()}
+            return self.create_node("call_function", a.__class__, (), kwargs)
+
+        # FX otherwise lowers ModelOutput to a plain dict, breaking attribute access
+        # inside wrapped functions, including fields whose value defaults to None.
+        elif isinstance(a, ModelOutput):
+            kwargs = {k: self.create_arg(v) for k, v in a.items()}
             return self.create_node("call_function", a.__class__, (), kwargs)
 
         # special extension allows enums in the config values to be traced, such as

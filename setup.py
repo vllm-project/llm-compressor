@@ -118,11 +118,7 @@ setup(
         ("requests>=2.32.2" if BUILD_TYPE == "release" else "requests>=2.32.2"),
         ("tqdm>=4.66.3" if BUILD_TYPE == "release" else "tqdm>=4.66.3"),
         ("torch>=2.10.0,<=2.14.1" if BUILD_TYPE == "release" else "torch>=2.10.0"),
-        (
-            "transformers>=5.15.0,<=5.21.0"
-            if BUILD_TYPE == "release"
-            else "transformers>=5.15.0"
-        ),
+        "transformers>=5.24.0,<=5.25.0",
         ("datasets>=4.8.4" if BUILD_TYPE == "release" else "datasets>=4.8.4"),
         ("auto-round>=0.15.1" if BUILD_TYPE == "release" else "auto-round>=0.15.1"),
         ("accelerate>=1.15.0" if BUILD_TYPE == "release" else "accelerate>=1.15.0"),
@@ -141,6 +137,9 @@ setup(
     extras_require={
         "higgs": [
             ("pulp>=2.7.0,<=2.10.0" if BUILD_TYPE == "release" else "pulp>=2.7.0"),
+        ],
+        "hope": [
+            "scipy>=1.10",
         ],
         "dev": [
             # testing framework

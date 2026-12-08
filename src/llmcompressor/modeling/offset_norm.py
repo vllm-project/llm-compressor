@@ -1,5 +1,5 @@
 """
-Calibration context for offset-norm layers.
+Calibration restructuring for offset-norm layers.
 
 Some architectures (Gemma, Qwen3Next) use an offset normalization pattern where
 the forward pass computes ``output * (1 + weight)`` instead of the standard
@@ -13,20 +13,24 @@ original convention after modifiers have run.
 
 Key components:
 - NormCalibrationModule: Abstract base class for norm calibration modules
-- norm_calibration_context: Context manager that applies norm conversion
+- OffsetNormRestructure: Temporary norm conversion and restoration
 """
 
-import contextlib
 from abc import ABC, abstractmethod
 
 import torch
 from compressed_tensors.registry import RegistryMixin, standardize_lookup_name
-from loguru import logger
-from transformers import PreTrainedModel
+
+from llmcompressor.modeling.module_restructure import (
+    ModuleRestructure,
+    replace_module_references,
+    transfer_module_state,
+)
 
 __all__ = [
     "NormCalibrationModule",
-    "norm_calibration_context",
+    "get_norm_calibration_targets",
+    "OffsetNormRestructure",
 ]
 
 
@@ -74,13 +78,13 @@ class CalibrationOffsetNorm(NormCalibrationModule):
     Replaces offset-norm modules (``output * (1 + weight)``) with standard-norm
     equivalents (``output * weight``) during calibration.
 
-    On enter: ``self.weight = 1 + original.weight``
+    On conversion: ``self.weight = 1 + original.weight``
     On restore: ``original.weight = self.weight - 1``
     """
 
     is_permanent = False
 
-    def __init__(self, original: torch.nn.Module, config):
+    def __init__(self, original: torch.nn.Module):
         super().__init__()
         self.eps = original.eps
         self._orig_dtype = original.weight.dtype
@@ -101,60 +105,64 @@ class CalibrationOffsetNorm(NormCalibrationModule):
         return original
 
 
-@contextlib.contextmanager
-def norm_calibration_context(model: PreTrainedModel):
-    """
-    Context manager that converts offset-norm modules to standard-norm.
+class OffsetNormRestructure(ModuleRestructure):
+    """Own offset-norm conversion, materialization, and restoration."""
 
-    This scans all modules in the model and replaces any offset-norm modules
-    (``output * (1 + weight)``) with standard-norm equivalents
-    (``output * weight``).  After the context exits, modules are restored
-    to their original convention with updated weights.
+    def __init__(self):
+        # Own native sources until calibration finishes and they can be restored.
+        self.original_modules: dict[NormCalibrationModule, torch.nn.Module] = {}
 
-    The model is modified in-place, so the same model object should be used
-    within the context.
-
-    Args:
-        model: The model to apply norm conversion to (modified in-place)
-
-    Example:
-        with norm_calibration_context(model):
-            # Modifiers see standard norm weights
-            run_calibration(model)
-        # Norms restored to offset convention with smoothed weights
-    """
-
-    replaced = {}
-
-    # Step 1: Collect all offset-norm modules that need replacement
-    logger.debug("Entering norm calibration context")
-    modules_to_replace = []
-    for name, module in model.named_modules():
-        class_name = module.__class__.__name__
-        if _is_registered(class_name, NormCalibrationModule):
-            modules_to_replace.append((name, module, class_name))
-
-    # Step 2: Replace modules
-    if modules_to_replace:
-        logger.info(f"Found {len(modules_to_replace)} offset-norm modules to convert")
-        for name, module, class_name in modules_to_replace:
-            replacement = NormCalibrationModule.load_from_registry(
-                class_name,
-                original=module,
-                config=model.config,
+    def restructure_targets(
+        self,
+        model: torch.nn.Module,
+        mapping: dict[torch.nn.Module, dict],
+    ) -> torch.nn.Module:
+        targets = get_norm_calibration_targets(model)
+        for _, original, class_name in targets:
+            target = NormCalibrationModule.load_from_registry(
+                class_name, original=original
             )
-            model.set_submodule(name, replacement)
-            replaced[name] = (module, replacement)
+            entry = mapping.pop(original)
+            entry["restructures"].append(self)
+            mapping[target] = entry
+            model = replace_module_references(model, original, target)
+        return model
 
-    try:
-        yield
-    finally:
-        # Step 3: Restore original modules with updated weights
-        if replaced:
-            logger.info(f"Restoring {len(replaced)} norm modules to offset convention")
-        for name, (original, replacement) in replaced.items():
-            restored = replacement.restore(original)
-            model.set_submodule(name, restored)
+    def restructure_and_transfer_sources(self, targets, device, offload_kwargs):
+        for target, entry in targets.items():
+            # onload
+            source = entry["source"]
+            # create real source CalibrationOffsetNorm module from source weights
+            converted = type(target)(original=source)
+            transfer_module_state(target, converted)
+            # A shallow-copied holder can have a forward bound to the old meta norm.
+            source.forward = source.forward.__func__.__get__(source)
+            self.original_modules[target] = source
+            del entry["source"]
+
+    def restore(self, model, modules):
+        for target in modules.values():
+            if target in self.original_modules:
+                original = self.original_modules.pop(target)
+                model = replace_module_references(
+                    model, target, target.restore(original)
+                )
+                # Update subgraph_modules
+                for alias, module in modules.items():
+                    if module is target:
+                        modules[alias] = original
+        return model
+
+
+def get_norm_calibration_targets(
+    model: torch.nn.Module,
+) -> list[tuple[str, torch.nn.Module, str]]:
+    """Return registered norms that require calibration restructuring."""
+    return [
+        (name, module, module.__class__.__name__)
+        for name, module in model.named_modules()
+        if _is_registered(module.__class__.__name__, NormCalibrationModule)
+    ]
 
 
 def _is_registered(name: str, subclass: RegistryMixin):
