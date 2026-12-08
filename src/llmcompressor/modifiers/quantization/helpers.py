@@ -69,18 +69,15 @@ def get_weight_observer_defaults(
     ):
         return {}
 
-    defaults: dict[str, int | float | bool | str | None] = {
-        "maxshrink": 0.95,
-        "expand": 1.0,
-        "grid": 200,
-        "grid_type": "linear",
-        "patience": 0,
-    }
+    defaults: dict[str, int | float | bool | str | None] = {}
+
+    # grid search defaults
     if is_nvfp4(scheme):
         defaults.update(maxshrink=1 - 0.8 / 1.8, expand=1.8)
     elif is_mxfp4(scheme):
         defaults.update(maxshrink=1 - 1.0 / 64.0, grid_type="exponential")
 
+    # error calculation defaults
     if is_nvfp4(scheme):
         defaults.update(norm=3.0, magnitude_normalization=True)
     elif observer_type is IMatrixMSEObserver and is_mxfp4aN(scheme):
