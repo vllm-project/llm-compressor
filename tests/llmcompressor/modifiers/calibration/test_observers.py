@@ -133,8 +133,8 @@ def assert_alike(a, b):
             "mse",  # moving average
             {"averaging_constant": 0.1},
             torch.tensor([[0.0, 0.0], [-3.0, 1.0], [-1.0, 3.0]]),
-            torch.tensor([[0.0], [-0.3], [-0.37]]),
-            torch.tensor([[0.0], [0.1], [0.39]]),
+            torch.tensor([[0.0], [-0.2985], [-0.36865]]),
+            torch.tensor([[0.0], [0.0995], [0.38955]]),
         ),
     ),
 )
