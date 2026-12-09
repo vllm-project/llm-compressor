@@ -107,7 +107,20 @@ setup(
     include_package_data=True,
     package_dir={"": "src"},
     packages=find_packages(
-        "src", include=["llmcompressor", "llmcompressor.*"], exclude=["*.__pycache__.*"]
+        "src",
+        # `llmcompressor_cli` is the command-line front-end, shipped in this
+        # same distribution. It is a sibling package rather than
+        # `llmcompressor.cli` because importing a subpackage executes
+        # `llmcompressor/__init__.py`, which pulls in the entrypoints and
+        # `datasets`; as a sibling, no verb depends on it, so the read-only
+        # verbs work where the llmcompressor package itself does not import.
+        include=[
+            "llmcompressor",
+            "llmcompressor.*",
+            "llmcompressor_cli",
+            "llmcompressor_cli.*",
+        ],
+        exclude=["*.__pycache__.*"],
     ),
     install_requires=[
         ("loguru>=0.7.2" if BUILD_TYPE == "release" else "loguru>=0.7.2"),
@@ -178,6 +191,10 @@ setup(
     },
     entry_points={
         "console_scripts": [
+            # The CLI front-end. Its entry point names a package that exists
+            # only to be a front-end, so it pins no library module, and
+            # nothing inside the library imports it.
+            "llmcompressor=llmcompressor_cli.main:main",
             "llmcompressor.trace=llmcompressor.transformers.tracing.debug:main",
             # reindex_fused_weights is deprecated
             "llmcompressor.reindex_fused_weights=llmcompressor.entrypoints.model_free.reindex_fused_weights:main",
