@@ -22,7 +22,7 @@ from llmcompressor.pipelines.sequential.helpers import (
     compress_subgraph_modules,
     find_modules_outside_graph,
     handle_sequential_oom,
-    partition_subgraphs,
+    plan_subgraphs,
     trace_graph,
     validate_subgraphs,
 )
@@ -135,8 +135,9 @@ class SequentialPipeline(CalibrationPipeline):
         LifecycleCallbacks.calibration_start()
 
         # partitioned once modifiers have started, so that "auto" can estimate the
-        # memory they need
-        subgraphs = partition_subgraphs(
+        # memory they need. batch_size="auto" reuses the same plan to size batches by a
+        # token budget set on the sampler, before the dataloader is read by batch below
+        subgraphs, token_budget = plan_subgraphs(
             model,
             graph,
             targets,
@@ -145,6 +146,8 @@ class SequentialPipeline(CalibrationPipeline):
             modifiers,
             dataset_args,
         )
+        if token_budget is not None:
+            dataloader.batch_sampler.set_token_budget(token_budget)
         validate_subgraphs(model, subgraphs, restructure_handler)
         num_subgraphs = len(subgraphs)
 

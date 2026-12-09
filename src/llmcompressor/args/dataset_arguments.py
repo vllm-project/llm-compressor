@@ -70,14 +70,17 @@ class CustomDatasetArguments(DVCDatasetArguments):
         },
     )
 
-    batch_size: int = field(
+    batch_size: int | str = field(
         default=1,
         metadata={
             "help": (
                 "Calibration batch size. During calibration, LLM Compressor disables "
                 "lm_head output computations to reduce memory usage from large "
                 "batch sizes. Large batch sizes may result in excess padding or "
-                "truncation, depending on the data_collator"
+                "truncation, depending on the data_collator. Use 'auto' to size "
+                "batches by tokens to fit within `gpu_memory_utilization`, grouping "
+                "calibration samples of similar length. Falls back to 1 where memory "
+                "cannot be estimated. Default is 1."
             )
         },
     )
@@ -291,7 +294,8 @@ class DatasetArguments(CustomDatasetArguments):
     gpu_memory_utilization: float = field(
         default=0.9,
         metadata={
-            "help": "Only used when sequential_targets_per_subgraph='auto'. Fraction "
+            "help": "Only used when sequential_targets_per_subgraph='auto' or "
+            "batch_size='auto'. Fraction "
             "of the GPU's total memory that sequential calibration may use. Memory "
             "already in use, by other processes or by modules kept onloaded for the "
             "whole calibration, counts against it. Lower it if calibration runs out "
@@ -371,6 +375,16 @@ class DatasetArguments(CustomDatasetArguments):
     def validate(self):
         super().validate()
 
+        if self.batch_size != "auto" and (
+            not isinstance(self.batch_size, int)
+            or isinstance(self.batch_size, bool)
+            or self.batch_size < 1
+        ):
+            raise ValueError(
+                'batch_size must be a positive integer or "auto", got '
+                f"{self.batch_size!r}"
+            )
+
         targets_per_subgraph = self.sequential_targets_per_subgraph
         if targets_per_subgraph != "auto" and (
             not isinstance(targets_per_subgraph, int) or targets_per_subgraph < 1
@@ -379,6 +393,15 @@ class DatasetArguments(CustomDatasetArguments):
                 "sequential_targets_per_subgraph must be a positive integer or "
                 f'"auto", got {targets_per_subgraph!r}'
             )
+
+        # both estimate the same memory budget; sizing batches and subgraphs from it
+        # at the same time would double-count it
+        if self.batch_size == "auto" and targets_per_subgraph == "auto":
+            raise ValueError(
+                'batch_size="auto" and sequential_targets_per_subgraph="auto" cannot '
+                "both be used at once. Set one of them to a fixed integer."
+            )
+
         if not 0 < self.gpu_memory_utilization <= 1:
             raise ValueError(
                 "gpu_memory_utilization must be greater than 0 and at most 1, got "

@@ -21,7 +21,7 @@ from llmcompressor.pipelines.sequential.helpers import (
     get_sequential_ancestors,
     handle_sequential_oom,
     partition_graph,
-    partition_subgraphs,
+    plan_subgraphs,
     topological_partition,
     trace_consumed_names,
     trace_graph,
@@ -376,7 +376,7 @@ def test_topological_partition_memory_cuts_before_non_targets():
     assert torch.allclose(namespace["layer3"], model(sample_input))
 
 
-def test_partition_subgraphs_auto_groups_whole_targets(monkeypatch):
+def test_plan_subgraphs_auto_groups_whole_targets(monkeypatch):
     warning = MagicMock()
     monkeypatch.setattr(
         "llmcompressor.pipelines.sequential.helpers.logger.warning", warning
@@ -399,8 +399,8 @@ def test_partition_subgraphs_auto_groups_whole_targets(monkeypatch):
         lambda *args: ({node: 1 for node in target_nodes}, 7),
     )
     auto_args = ([], [], DatasetArguments())  # dataloader, modifiers, dataset_args
-    single = partition_subgraphs(model, graph, targets, 1)
-    grouped = partition_subgraphs(model, graph, targets, "auto", *auto_args)
+    single, _ = plan_subgraphs(model, graph, targets, 1)
+    grouped, _ = plan_subgraphs(model, graph, targets, "auto", *auto_args)
 
     # a group's modules are the union of its targets' modules, so per-target costs
     # add up to the cost of a group
@@ -417,19 +417,18 @@ def test_partition_subgraphs_auto_groups_whole_targets(monkeypatch):
         "llmcompressor.pipelines.sequential.helpers.plan_subgraph_memory",
         lambda *args: None,
     )
-    assert len(partition_subgraphs(model, graph, targets, "auto", *auto_args)) == len(
-        single
-    )
+    fallback, _ = plan_subgraphs(model, graph, targets, "auto", *auto_args)
+    assert len(fallback) == len(single)
 
     # "auto" cannot estimate memory without the calibration data and modifiers
     with pytest.raises(ValueError, match="dataloader"):
-        partition_subgraphs(model, graph, targets, "auto")
+        plan_subgraphs(model, graph, targets, "auto")
 
     # grouping more than one target per subgraph is not a target mismatch
     warning.assert_not_called()
 
 
-def test_partition_subgraphs_warns_on_target_mismatch(monkeypatch):
+def test_plan_subgraphs_warns_on_target_mismatch(monkeypatch):
     warning = MagicMock()
     monkeypatch.setattr(
         "llmcompressor.pipelines.sequential.helpers.logger.warning", warning
@@ -439,11 +438,11 @@ def test_partition_subgraphs_warns_on_target_mismatch(monkeypatch):
 
     graph_module = torch.fx.symbolic_trace(model)
     targets = _multiple_layer_targets(model)
-    partition_subgraphs(model, graph_module, targets, 4)
+    plan_subgraphs(model, graph_module, targets, 4)
     warning.assert_not_called()
 
     uncalled = torch.nn.Linear(10, 10)
-    partition_subgraphs(model, graph_module, targets | {uncalled}, 4)
+    plan_subgraphs(model, graph_module, targets | {uncalled}, 4)
     warning.assert_called_once()
 
 
@@ -735,7 +734,7 @@ def test_whole_model_target_is_one_untraced_subgraph(targets_per_subgraph):
     assert targets == {model}
     assert find_modules_outside_graph(model, graph) == {}
 
-    subgraphs = partition_subgraphs(model, graph, targets, targets_per_subgraph)
+    subgraphs, _ = plan_subgraphs(model, graph, targets, targets_per_subgraph)
     assert len(subgraphs) == 1
     assert subgraphs[0].input_names == {"input"}
     assert {"0", "1", "2"} <= set(subgraphs[0].submodule_dict(model))

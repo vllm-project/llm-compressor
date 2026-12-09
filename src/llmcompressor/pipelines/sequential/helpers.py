@@ -25,10 +25,12 @@ from transformers import PreTrainedModel
 from transformers.configuration_utils import PretrainedConfig
 from transformers.utils import ModelOutput
 
+from llmcompressor.datasets.samplers import TokenAwareSampler
 from llmcompressor.modeling.moe.linearize import MoELinearizationRestructure
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.pipelines.sequential.grouping import (
     log_partitions,
+    plan_batch_tokens,
     plan_subgraph_memory,
 )
 from llmcompressor.pipelines.sequential.transformers_helpers import HFTracer
@@ -43,7 +45,7 @@ if TYPE_CHECKING:
     from llmcompressor.modifiers import Modifier
     from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 
-__all__ = ["trace_subgraphs", "Subgraph", "handle_sequential_oom"]
+__all__ = ["trace_subgraphs", "Subgraph", "plan_subgraphs", "handle_sequential_oom"]
 
 # Node.meta key listing modules which ran while HFTracer executed a node on meta
 # tensors. Modules called inside wrapped functions (e.g. `embed_tokens` inside an
@@ -294,7 +296,8 @@ def trace_subgraphs(
     graph, targets = trace_graph(
         model, sample_input, sequential_targets, ignore, eager_attention
     )
-    return partition_subgraphs(model, graph, targets, targets_per_subgraph)
+    subgraphs, _ = plan_subgraphs(model, graph, targets, targets_per_subgraph)
+    return subgraphs
 
 
 def trace_graph(
@@ -323,7 +326,7 @@ def trace_graph(
 
     if targets == {model}:
         # FX traces the root's forward directly, without consulting is_leaf_module, so
-        # the root is left untraced and `partition_subgraphs` keeps it as one subgraph
+        # the root is left untraced and `plan_subgraphs` keeps it as one subgraph
         whole_model = _create_whole_model_subgraph(set(sample_input))
         graph = GraphModule(model, whole_model.graph)
         graph.input_names = whole_model.input_names
@@ -395,7 +398,7 @@ def trace_graph(
     return graph, targets
 
 
-def partition_subgraphs(
+def plan_subgraphs(
     model: Module,
     graph: GraphModule,
     targets: set[Module],
@@ -403,71 +406,102 @@ def partition_subgraphs(
     dataloader: "DataLoader | None" = None,
     modifiers: list["Modifier"] | None = None,
     dataset_args: "DatasetArguments | None" = None,
-) -> list[Subgraph]:
+) -> tuple[list[Subgraph], int | None]:
     """
-    Partition a traced graph into subgraphs, where each sequential target belongs to
-    exactly one subgraph and where executing each subgraph in order is equivalent to
-    executing the original model
+    Partition a traced graph into subgraphs and, for `batch_size="auto"`, estimate the
+    token budget a calibration batch can hold next to the largest subgraph. The graph is
+    partitioned once and its memory measured once, so the token budget reuses the
+    partitions rather than planning them a second time
 
     :param model: model which owns the produced Subgraphs
     :param graph: graph produced by `trace_graph`
     :param targets: sequential target modules produced by `trace_graph`
     :param targets_per_subgraph: number of targets to include per subgraph, or "auto"
         to group as many consecutive targets as fit in device memory
-    :param dataloader: with "auto", the calibration data
-    :param modifiers: with "auto", the modifiers which will calibrate the subgraphs
-    :param dataset_args: with "auto", the arguments which set the memory budget
-    :return: a list of Subgraphs in order of execution
+    :param dataloader: with either "auto", the calibration data
+    :param modifiers: with either "auto", the modifiers which will calibrate the
+        subgraphs
+    :param dataset_args: with either "auto", the arguments which set the memory budget;
+        also read for `batch_size`
+    :return: the subgraphs in order of execution, and the token budget to set on the
+        batch sampler, or None to keep `batch_size=1`
     """
+    size_batches = dataset_args is not None and dataset_args.batch_size == "auto"
+
+    # node modules are only needed to estimate memory, for either "auto"
+    node_modules = None
+    if targets_per_subgraph == "auto" or size_batches:
+        node_modules = {
+            node: get_node_modules(model, node) for node in graph.graph.nodes
+        }
+
     if targets == {model}:
         # the root owns every module, see `trace_graph`
-        return [
+        subgraphs = [
             Subgraph(
                 graph=graph.graph, input_names=graph.input_names, consumed_names=set()
             )
         ]
-
-    target_nodes = find_target_nodes(graph, targets)
-    num_target_nodes = len(target_nodes)
-    if num_target_nodes != len(targets):
-        logger.warning(
-            f"Expected {len(targets)} sequential targets in the traced graph, but "
-            f"found {num_target_nodes}. This is likely due to having wrapped code "
-            "which calls sequential targets"
-        )
-
-    node_memory, max_memory = None, None
-    if targets_per_subgraph == "auto":
-        if dataloader is None or modifiers is None or dataset_args is None:
-            raise ValueError(
-                'sequential_targets_per_subgraph="auto" requires the dataloader, '
-                "modifiers and dataset arguments to estimate memory"
+        partitions = [list(graph.graph.nodes)]
+    else:
+        target_nodes = find_target_nodes(graph, targets)
+        if len(target_nodes) != len(targets):
+            logger.warning(
+                f"Expected {len(targets)} sequential targets in the traced graph, but "
+                f"found {len(target_nodes)}. This is likely due to having wrapped code "
+                "which calls sequential targets"
             )
 
-        node_modules = {
-            node: get_node_modules(model, node) for node in graph.graph.nodes
-        }
-        plan = plan_subgraph_memory(
-            model, node_modules, dataloader, modifiers, dataset_args, targets
+        node_memory, max_memory = None, None
+        if targets_per_subgraph == "auto":
+            if dataloader is None or modifiers is None or dataset_args is None:
+                raise ValueError(
+                    'sequential_targets_per_subgraph="auto" requires the dataloader, '
+                    "modifiers and dataset arguments to estimate memory"
+                )
+            plan = plan_subgraph_memory(
+                model, node_modules, dataloader, modifiers, dataset_args, targets
+            )
+            if plan is None:
+                targets_per_subgraph = 1
+            else:
+                node_memory, max_memory = plan
+
+        # As currently implemented, `topological_partition` generates an extra subgraph
+        # at the beginning which does not contain a target. This adds a little more
+        # runtime, and could be folded into the first subgraph in the future
+        partitions = topological_partition(
+            graph, targets, targets_per_subgraph, node_memory, max_memory
         )
-        if plan is None:
-            targets_per_subgraph = 1
+        if node_memory is not None:
+            log_partitions(partitions, target_nodes, node_memory, max_memory)
+
+        subgraphs = partition_graph(model, partitions)
+        trace_consumed_names(subgraphs)
+
+    # the dataloader is read at batch size 1 until the budget is set, so the memory
+    # estimate sees one sample at a time
+    token_budget = None
+    if size_batches:
+        sampler = getattr(dataloader, "batch_sampler", None)
+        if not isinstance(sampler, TokenAwareSampler):
+            logger.warning(
+                'batch_size="auto" needs a calibration dataloader built by LLM '
+                "Compressor (with a token-aware batch sampler). Calibrating with "
+                "batch_size=1"
+            )
         else:
-            node_memory, max_memory = plan
+            token_budget = plan_batch_tokens(
+                model,
+                node_modules,
+                partitions,
+                dataloader,
+                modifiers,
+                dataset_args,
+                targets,
+            )
 
-    # As currently implemented, `topological_partition` generates an extra subgraph at
-    # the beginning which does not contain a target. This adds a little more runtime,
-    # and could be folded into the first subgraph in the future
-    partitions = topological_partition(
-        graph, targets, targets_per_subgraph, node_memory, max_memory
-    )
-    if node_memory is not None:
-        log_partitions(partitions, target_nodes, node_memory, max_memory)
-
-    subgraphs = partition_graph(model, partitions)
-    trace_consumed_names(subgraphs)
-
-    return subgraphs
+    return subgraphs, token_budget
 
 
 def get_node_roots(node: Node) -> list[str]:

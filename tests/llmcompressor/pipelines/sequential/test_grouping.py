@@ -33,12 +33,14 @@ from llmcompressor.pipelines.sequential.grouping import (
     get_memory_budget,
     get_module_costs,
     get_onload_bytes,
+    plan_batch_tokens,
     plan_subgraph_memory,
 )
 from llmcompressor.pipelines.sequential.helpers import (
     INVOKED_SUBMODULES_META_KEY,
     find_target_nodes,
     get_node_modules,
+    plan_subgraphs,
     topological_partition,
 )
 from llmcompressor.pipelines.sequential.pipeline import SequentialPipeline
@@ -587,15 +589,15 @@ class _FakeSubgraph:
 
 
 @patch(f"{_PIPELINE}.infer_sequential_targets", return_value=["Linear"])
-@patch(f"{_PIPELINE}.partition_subgraphs")
+@patch(f"{_PIPELINE}.plan_subgraphs")
 @patch(f"{_PIPELINE}.find_modules_outside_graph", return_value={})
 @patch(f"{_PIPELINE}.trace_graph")
 def test_pipeline_traces_then_partitions(
-    mock_trace, mock_outside, mock_partition, mock_targets, fake_pipeline_inputs
+    mock_trace, mock_outside, mock_plan, mock_targets, fake_pipeline_inputs
 ):
     graph, targets = MagicMock(), {MagicMock()}
     mock_trace.return_value = (graph, targets)
-    mock_partition.return_value = [_FakeSubgraph()]
+    mock_plan.return_value = ([_FakeSubgraph()], None)
     model, dataloader = fake_pipeline_inputs
 
     dataset_args = DatasetArguments(sequential_targets_per_subgraph="auto")
@@ -603,7 +605,7 @@ def test_pipeline_traces_then_partitions(
 
     # the graph is traced once and partitioned once, with what "auto" needs
     mock_trace.assert_called_once()
-    mock_partition.assert_called_once_with(
+    mock_plan.assert_called_once_with(
         model, graph, targets, "auto", dataloader, ANY, dataset_args
     )
 
@@ -738,3 +740,139 @@ def test_oneshot_auto_falls_back_for_unknown_memory(tmp_path):
         for message in messages
     )
     assert not any("subgraphs of sizes" in message for message in messages)
+
+
+class _HeldModifier:
+    """Holds 4000 bytes for every module, and 20 bytes of scratch"""
+
+    def estimate_sequential_memory(self, module, num_tokens):
+        return 4000, 20
+
+
+def _plan_batch(
+    monkeypatch,
+    budget,
+    modifiers=(_HeldModifier(),),
+    dataset_args=None,
+    device="cuda:0",
+    targets_per_subgraph=1,
+):
+    """Size batches for FourLayers on a simulated accelerator with the given budget"""
+    monkeypatch.setattr(grouping, "get_main_device", lambda: torch.device(device))
+    monkeypatch.setattr(grouping, "get_memory_budget", lambda *args: budget)
+
+    model = FourLayers()
+    model.config = SimpleNamespace(hidden_size=4)
+    targets = set(model.layers)
+    graph_module = torch.fx.symbolic_trace(model)
+    node_modules = {
+        node: get_node_modules(model, node) for node in graph_module.graph.nodes
+    }
+    partitions = topological_partition(graph_module, targets, targets_per_subgraph)
+    return plan_batch_tokens(
+        model=model,
+        node_modules=node_modules,
+        partitions=partitions,
+        dataloader=_batches((1, 8)),
+        modifiers=list(modifiers),
+        dataset_args=DatasetArguments() if dataset_args is None else dataset_args,
+        targets=targets,
+    )
+
+
+@pytest.mark.parametrize(
+    "targets_per_subgraph,subgraph_memory", [(1, 8000), (2, 12000)]
+)
+def test_plan_batch_tokens(monkeypatch, targets_per_subgraph, subgraph_memory):
+    # the largest subgraph holds the last layer(s) and the head, at 4000 bytes each,
+    # and each token costs 4 hidden units of ACTIVATION_BYTES
+    max_tokens = _plan_batch(
+        monkeypatch, budget=100_000, targets_per_subgraph=targets_per_subgraph
+    )
+    assert max_tokens == (100_000 - subgraph_memory) // (4 * ACTIVATION_BYTES)
+
+
+def test_plan_batch_tokens_without_accelerator(monkeypatch):
+    assert _plan_batch(monkeypatch, budget=100_000, device="cpu") is None
+
+
+@pytest.mark.parametrize(
+    "budget",
+    [None, 8000 + 7 * 4 * ACTIVATION_BYTES],  # unmeasured, or under one 8-token sample
+)
+def test_plan_batch_tokens_falls_back_without_budget(monkeypatch, budget):
+    assert _plan_batch(monkeypatch, budget=budget) is None
+
+
+def test_plan_batch_tokens_falls_back_with_layerwise_decompression(monkeypatch):
+    dataset_args = DatasetArguments(layerwise_decompression=True)
+    assert _plan_batch(monkeypatch, budget=100_000, dataset_args=dataset_args) is None
+
+
+def test_plan_batch_tokens_falls_back_for_unknown_memory(monkeypatch):
+    modifiers = [_HeldModifier(), _UnknownModifier()]
+    assert _plan_batch(monkeypatch, budget=100_000, modifiers=modifiers) is None
+
+
+def test_plan_subgraphs_sets_token_budget(monkeypatch):
+    from llmcompressor.datasets.utils import format_calibration_data
+
+    monkeypatch.setattr(helpers, "plan_batch_tokens", lambda *args, **kwargs: 8)
+    model = FourLayers()
+    graph = torch.fx.symbolic_trace(model)
+    targets = set(model.layers)
+    args = DatasetArguments(batch_size="auto", shuffle_calibration_samples=False)
+    dataset = Dataset.from_dict({"input_ids": [[1] * n for n in (6, 3, 3, 2)]})
+    loader = format_calibration_data(args, dataset, processor=None)
+
+    _, token_budget = plan_subgraphs(model, graph, targets, 1, loader, [], args)
+    assert token_budget == 8
+
+    # the pipeline applies the budget to the sampler
+    loader.batch_sampler.set_token_budget(token_budget)
+    # lengths 6, 3, 3, 2: a padded budget of 8 gives [6], [3, 3], [2]
+    assert [tuple(b["input_ids"].shape) for b in loader] == [(1, 6), (2, 3), (1, 2)]
+
+
+def test_plan_subgraphs_keeps_custom_dataloaders(monkeypatch):
+    def plan(*args, **kwargs):
+        raise AssertionError("batches should not be planned")
+
+    monkeypatch.setattr(helpers, "plan_batch_tokens", plan)
+    model = FourLayers()
+    graph = torch.fx.symbolic_trace(model)
+    targets = set(model.layers)
+    loader = DataLoader([{"input_ids": torch.ones(1, 4)}], batch_size=1)
+    args = DatasetArguments(batch_size="auto")
+    _, token_budget = plan_subgraphs(model, graph, targets, 1, loader, [], args)
+    assert token_budget is None
+
+
+@pytest.mark.parametrize("token_budget", [None, 8])
+@patch(f"{_PIPELINE}.infer_sequential_targets", return_value=["Linear"])
+@patch(f"{_PIPELINE}.plan_subgraphs")
+@patch(f"{_PIPELINE}.find_modules_outside_graph", return_value={})
+@patch(f"{_PIPELINE}.trace_graph")
+def test_pipeline_applies_token_budget(
+    mock_trace,
+    mock_outside,
+    mock_plan,
+    mock_targets,
+    token_budget,
+    fake_pipeline_inputs,
+):
+    graph, targets = MagicMock(), {MagicMock()}
+    mock_trace.return_value = (graph, targets)
+    mock_plan.return_value = ([_FakeSubgraph()], token_budget)
+    model, dataloader = fake_pipeline_inputs
+    dataloader.batch_sampler.set_token_budget = MagicMock()
+
+    SequentialPipeline()(
+        model, dataloader, DatasetArguments(), RestructureHandler(model)
+    )
+
+    # the budget is applied to the sampler only when plan_subgraphs returns one
+    if token_budget is None:
+        dataloader.batch_sampler.set_token_budget.assert_not_called()
+    else:
+        dataloader.batch_sampler.set_token_budget.assert_called_once_with(8)
