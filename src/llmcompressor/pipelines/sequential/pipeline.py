@@ -137,7 +137,7 @@ class SequentialPipeline(CalibrationPipeline):
 
         # batches are sized once modifiers have started, so their memory can be
         # estimated, and before the dataloader is read by batch below
-        if getattr(dataset_args, "batch_size", 1) == "auto":
+        if dataset_args.batch_size == "auto":
             resize_batches(model, graph, targets, dataloader, modifiers, dataset_args)
 
         # partitioned once modifiers have started, so that "auto" can estimate the
