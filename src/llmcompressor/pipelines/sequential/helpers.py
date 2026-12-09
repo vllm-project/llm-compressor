@@ -14,7 +14,7 @@ from compressed_tensors.offload import disable_onloading
 from compressed_tensors.quantization import QuantizationStatus
 from compressed_tensors.quantization.lifecycle.initialize import _is_attention_module
 from compressed_tensors.quantization.utils import is_module_quantized
-from compressed_tensors.utils import getattr_chain, patch_attr
+from compressed_tensors.utils import patch_attr
 from compressed_tensors.utils.match import match_named_modules
 from loguru import logger
 from torch.fx import Graph, GraphModule, Node
@@ -171,13 +171,11 @@ def _create_whole_model_subgraph(input_names: set[str]) -> Subgraph:
 
 
 def compress_subgraph_modules(modules: dict[str, Module]) -> None:
-    """Compress weight-quantized modules owned by one subgraph."""
-    # Activation-only schemes, including KV-cache quantization, have no weights to pack.
+    """Compress quantized modules owned by one subgraph."""
     quantized_modules = [
         module
         for module in dict.fromkeys(modules.values())
         if is_module_quantized(module)
-        and getattr_chain(module, "quantization_scheme.weights", None) is not None
         and module.quantization_status != QuantizationStatus.COMPRESSED
     ]
     if is_distributed():
