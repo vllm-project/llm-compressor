@@ -336,7 +336,9 @@ class GPTQModifier(Modifier, QuantizationMixin):
         """
         ### Not Distributed
         if not is_distributed():
-            self.compress_module_list(list(self._num_samples.keys()))
+            module_list = list(self._num_samples.keys())
+            self._raise_if_fully_masked(module_list)
+            self.compress_module_list(module_list)
             return
 
         ### Distributed
@@ -350,6 +352,9 @@ class GPTQModifier(Modifier, QuantizationMixin):
             item_weight_fn=lambda mod: self._hessians[mod].shape[0],
         )
 
+        # every rank checks every module, so all ranks raise before the reduce
+        self._raise_if_fully_masked(module_list)
+
         # send hessians to assigned ranks
         self._reduce_hessian_to_target_rank(module_list, module_to_rank)
 
@@ -359,7 +364,6 @@ class GPTQModifier(Modifier, QuantizationMixin):
         broadcast_qparams_and_cleanup(module_list, module_to_rank, _GPTQ_Q_PARAMS)
 
     def compress_module_list(self, module_list):
-        self._raise_if_fully_masked(module_list)
         for batch in assign_batches(
             module_list, self.batched_quantization, self.block_size
         ):
@@ -419,20 +423,32 @@ class GPTQModifier(Modifier, QuantizationMixin):
     def _raise_if_fully_masked(self, module_list: list[torch.nn.Module]):
         """
         Raise if token masking left a module without calibration tokens. Its Hessian
-        is then all zero, and GPTQ would zero its whole weight as dead columns. This
-        runs after the DDP reduce, so a rank whose own tokens were all masked does
-        not raise when other ranks kept tokens for the module
+        is then all zero, and GPTQ would zero its whole weight as dead columns. Under
+        DDP this runs on every rank before the Hessian reduce, and one all_reduce
+        tells every rank which modules kept tokens on any rank. All ranks then raise
+        the same error, and a rank whose own tokens were all masked does not raise
+        when another rank kept tokens for the module
 
-        :param module_list: modules about to be quantized by this rank
+        :param module_list: modules to quantize; under DDP, all modules, in the same
+            order on every rank
         """
         state = active_session().state
         if state is None or all(mask is None for mask in state.loss_masks or []):
             return
 
+        has_tokens = [
+            torch.diagonal(self._hessians[module]).any() for module in module_list
+        ]
+        if is_distributed() and len(has_tokens) > 0:
+            # Hessian diagonals are sums of squares, so the reduced diagonal is zero
+            # only if it is zero on every rank
+            has_tokens = torch.stack(has_tokens).to(torch.int32)
+            dist.all_reduce(has_tokens, op=dist.ReduceOp.MAX)
+
         names = [
             self._module_names[module]
-            for module in module_list
-            if not torch.diagonal(self._hessians[module]).any()
+            for module, kept in zip(module_list, has_tokens)
+            if not kept
         ]
         if len(names) == 0:
             return
