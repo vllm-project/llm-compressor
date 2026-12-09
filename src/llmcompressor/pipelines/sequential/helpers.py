@@ -29,6 +29,7 @@ from llmcompressor.datasets.samplers import TokenAwareSampler
 from llmcompressor.modeling.moe.linearize import MoELinearizationRestructure
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.pipelines.sequential.grouping import (
+    MemoryEstimateUnavailable,
     log_partitions,
     plan_batch_tokens,
     plan_subgraph_memory,
@@ -296,7 +297,8 @@ def trace_subgraphs(
     graph, targets = trace_graph(
         model, sample_input, sequential_targets, ignore, eager_attention
     )
-    return partition_subgraphs(model, graph, targets, targets_per_subgraph)
+    subgraphs, _ = plan_subgraphs(model, graph, targets, targets_per_subgraph)
+    return subgraphs
 
 
 def trace_graph(
@@ -325,7 +327,7 @@ def trace_graph(
 
     if targets == {model}:
         # FX traces the root's forward directly, without consulting is_leaf_module, so
-        # the root is left untraced and `partition_subgraphs` keeps it as one subgraph
+        # the root is left untraced and `plan_subgraphs` keeps it as one subgraph
         whole_model = _create_whole_model_subgraph(set(sample_input))
         graph = GraphModule(model, whole_model.graph)
         graph.input_names = whole_model.input_names
@@ -397,37 +399,6 @@ def trace_graph(
     return graph, targets
 
 
-def partition_subgraphs(
-    model: Module,
-    graph: GraphModule,
-    targets: set[Module],
-    targets_per_subgraph: int | str = 1,
-    dataloader: "DataLoader | None" = None,
-    modifiers: list["Modifier"] | None = None,
-    dataset_args: "DatasetArguments | None" = None,
-) -> list[Subgraph]:
-    """
-    Partition a traced graph into subgraphs, where each sequential target belongs to
-    exactly one subgraph and where executing each subgraph in order is equivalent to
-    executing the original model. A thin wrapper over `plan_subgraphs` for callers which
-    do not need a token budget
-
-    :param model: model which owns the produced Subgraphs
-    :param graph: graph produced by `trace_graph`
-    :param targets: sequential target modules produced by `trace_graph`
-    :param targets_per_subgraph: number of targets to include per subgraph, or "auto"
-        to group as many consecutive targets as fit in device memory
-    :param dataloader: with "auto", the calibration data
-    :param modifiers: with "auto", the modifiers which will calibrate the subgraphs
-    :param dataset_args: with "auto", the arguments which set the memory budget
-    :return: a list of Subgraphs in order of execution
-    """
-    subgraphs, _ = plan_subgraphs(
-        model, graph, targets, targets_per_subgraph, dataloader, modifiers, dataset_args
-    )
-    return subgraphs
-
-
 def plan_subgraphs(
     model: Module,
     graph: GraphModule,
@@ -489,13 +460,13 @@ def plan_subgraphs(
                     'sequential_targets_per_subgraph="auto" requires the dataloader, '
                     "modifiers and dataset arguments to estimate memory"
                 )
-            plan = plan_subgraph_memory(
-                model, node_modules, dataloader, modifiers, dataset_args, targets
-            )
-            if plan is None:
+            try:
+                node_memory, max_memory = plan_subgraph_memory(
+                    model, node_modules, dataloader, modifiers, dataset_args, targets
+                )
+            except MemoryEstimateUnavailable as reason:
+                logger.warning(f"{reason} Falling back to one target per subgraph")
                 targets_per_subgraph = 1
-            else:
-                node_memory, max_memory = plan
 
         # As currently implemented, `topological_partition` generates an extra subgraph
         # at the beginning which does not contain a target. This adds a little more
@@ -521,15 +492,18 @@ def plan_subgraphs(
                 "batch_size=1"
             )
         else:
-            token_budget = plan_batch_tokens(
-                model,
-                node_modules,
-                partitions,
-                dataloader,
-                modifiers,
-                dataset_args,
-                targets,
-            )
+            try:
+                token_budget = plan_batch_tokens(
+                    model,
+                    node_modules,
+                    partitions,
+                    dataloader,
+                    modifiers,
+                    dataset_args,
+                    targets,
+                )
+            except MemoryEstimateUnavailable as reason:
+                logger.warning(f"{reason} Calibrating with batch_size=1")
 
     return subgraphs, token_budget
 
