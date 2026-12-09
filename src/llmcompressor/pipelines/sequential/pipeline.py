@@ -11,6 +11,7 @@ from torch.utils.data.dataloader import DataLoader
 from tqdm import tqdm
 
 from llmcompressor.core import LifecycleCallbacks, active_session
+from llmcompressor.datasets.flattening import validate_flattening_pipeline
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.pipelines.cache import IntermediatesCache
 from llmcompressor.pipelines.registry import CalibrationPipeline
@@ -105,6 +106,10 @@ class SequentialPipeline(CalibrationPipeline):
         offload_device = torch.device(dataset_args.sequential_offload_device)
 
         modifiers = session.lifecycle.recipe.modifiers
+
+        # refuse the raw transformers flattening collator and, when packing, check the
+        # model keeps packed samples apart (see datasets.flattening)
+        validate_flattening_pipeline(model, dataloader, modifiers)
 
         # prepare to trace subgraphs
         sequential_targets = infer_sequential_targets(
