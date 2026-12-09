@@ -4,6 +4,7 @@ so that `topological_partition` can group consecutive sequential targets into
 subgraphs that fit in device memory
 """
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -49,6 +50,96 @@ ModuleCosts = dict[str, tuple[int, int]]
 InputShapes = tuple[int, int, int]
 
 
+@dataclass
+class MemoryPlan:
+    """
+    Inputs shared by both memory estimates, measured once by `_measure_memory`
+
+    :param device: device which subgraphs are onloaded to
+    :param budget: bytes available to one subgraph, after the activations cached on the
+        device are taken out and the smallest budget across ranks is chosen
+    :param shapes: input shapes of the calibration data
+    :param width: activation width per token (see `get_activation_width`)
+    :param module_costs: map of module name to (weight and held, scratch) bytes
+    :param largest_scratch: the most scratch any single module needs to compress
+    """
+
+    device: torch.device
+    budget: int
+    shapes: InputShapes
+    width: int
+    module_costs: ModuleCosts
+    largest_scratch: int
+
+
+def _measure_memory(
+    model: Module,
+    node_modules: dict[Node, list[str]],
+    dataloader: "DataLoader",
+    modifiers: list["Modifier"],
+    dataset_args: "DatasetArguments",
+    targets: set[Module] | None,
+    label: str,
+    fallback: str,
+) -> MemoryPlan | None:
+    """
+    Measure the inputs both memory estimates share: the device budget (less the
+    activations cached on it, reduced to the smallest across ranks), the input shapes
+    and activation width, and the per-module costs. Returns None and logs `label` with
+    `fallback` when any of these cannot be measured
+
+    :param model: model being calibrated
+    :param node_modules: map of each node to the names of the modules it onloads
+    :param dataloader: calibration data
+    :param modifiers: modifiers which will calibrate the subgraphs
+    :param dataset_args: arguments which set the budget and where activations are cached
+    :param targets: sequential target modules (see `get_activation_width`)
+    :param label: the option being planned, named in warnings (e.g. `batch_size="auto"`)
+    :param fallback: what happens when planning fails, named in warnings
+    :return: the shared inputs, or None to fall back
+    """
+    device = get_main_device()
+    if device.type == "cpu":
+        logger.warning(f"{label} needs an accelerator to measure memory. {fallback}")
+        return None
+
+    # every rank must plan the same way, since modifiers communicate when each subgraph
+    # is compressed, so ranks agree on the budget and shapes before estimating anything.
+    # Whether activations are cached on a rank's device differs between ranks, so the
+    # cache leaves each rank's budget before they agree on the smallest one
+    budget = get_memory_budget(device, dataset_args.gpu_memory_utilization)
+    shapes = get_input_shapes(dataloader)
+    if budget is not None and shapes is not None:
+        budget -= estimate_cached_activations(
+            model, shapes, dataset_args, device, targets
+        )
+    if is_distributed():
+        budget, shapes = reduce_across_ranks(budget, shapes, device)
+
+    width = get_activation_width(model, targets)
+    if budget is None or shapes is None or width is None:
+        logger.warning(
+            f"{label} needs to measure free memory, read `input_ids` from every batch "
+            "of calibration data which can be read twice (not a streamed dataset), and "
+            f"find a `hidden_size` in the model config. {fallback}"
+        )
+        return None
+
+    names = {name for names in node_modules.values() for name in names}
+    module_costs, unknown_modifiers = get_module_costs(
+        model, names, modifiers, num_tokens=shapes[2]
+    )
+    if len(unknown_modifiers) > 0:
+        logger.warning(
+            f"{label} cannot account for the memory used by "
+            f"{', '.join(sorted(unknown_modifiers))}. {fallback}"
+        )
+        return None
+
+    largest_scratch = max((scratch for _, scratch in module_costs.values()), default=0)
+    return MemoryPlan(device, budget, shapes, width, module_costs, largest_scratch)
+
+
 def plan_subgraph_memory(
     model: Module,
     node_modules: dict[Node, list[str]],
@@ -78,79 +169,44 @@ def plan_subgraph_memory(
     :return: map of node to bytes, and the bytes available to the nodes of a subgraph,
         or None to fall back to one target per subgraph
     """
-    gpu_memory_utilization = dataset_args.gpu_memory_utilization
-    device = get_main_device()
-    if device.type == "cpu":
-        logger.warning(
-            'sequential_targets_per_subgraph="auto" needs an accelerator to measure '
-            "memory. Falling back to one target per subgraph"
-        )
-        return None
-
-    # every rank must choose the same groups, since modifiers communicate when each
-    # subgraph is compressed, so ranks agree on the inputs before estimating anything.
-    # Whether activations are cached on a rank's device differs between ranks, so the
-    # cache leaves each rank's budget before they agree on the smallest one
-    budget = get_memory_budget(device, gpu_memory_utilization)
-    shapes = get_input_shapes(dataloader)
-    if budget is not None and shapes is not None:
-        budget -= estimate_cached_activations(
-            model, shapes, dataset_args, device, targets
-        )
-    if is_distributed():
-        budget, shapes = reduce_across_ranks(budget, shapes, device)
-
-    if budget is None:
-        logger.warning(
-            f"Unable to measure free memory on {device}. Falling back to one target "
-            "per subgraph"
-        )
-        return None
-
-    activation_memory = estimate_activation_memory(model, shapes, targets)
-    if activation_memory is None:
-        logger.warning(
-            'sequential_targets_per_subgraph="auto" cannot estimate activation memory '
-            "without `input_ids` in every batch, a `hidden_size` in the model config, "
-            "and calibration data which can be read twice (not a streamed dataset). "
-            "Falling back to one target per subgraph"
-        )
-        return None
-
-    names = {name for names in node_modules.values() for name in names}
-    module_costs, unknown_modifiers = get_module_costs(
-        model, names, modifiers, num_tokens=shapes[2]
+    plan = _measure_memory(
+        model,
+        node_modules,
+        dataloader,
+        modifiers,
+        dataset_args,
+        targets,
+        label='sequential_targets_per_subgraph="auto"',
+        fallback="Falling back to one target per subgraph",
     )
-    if len(unknown_modifiers) > 0:
-        logger.warning(
-            'sequential_targets_per_subgraph="auto" cannot account for the memory '
-            f"used by {', '.join(sorted(unknown_modifiers))}, which may grow with "
-            "the number of targets per subgraph. Falling back to one target per "
-            "subgraph"
-        )
+    if plan is None:
         return None
 
-    largest_scratch = max((scratch for _, scratch in module_costs.values()), default=0)
-    reserved = max(activation_memory, largest_scratch)
-    if budget - reserved <= 0:
+    # activations are freed before modules are compressed, so a subgraph reserves the
+    # larger of its activations and the most scratch any one module needs to compress
+    activation_memory = estimate_activation_memory(model, plan.shapes, targets)
+    assert activation_memory is not None  # shapes and width were measured
+    reserved = max(activation_memory, plan.largest_scratch)
+    max_memory = plan.budget - reserved
+    if max_memory <= 0:
         logger.warning(
-            f"No memory is left on {device} for subgraphs within "
-            f"gpu_memory_utilization={gpu_memory_utilization} (budget "
-            f"{budget / GiB:.2f} GiB, {reserved / GiB:.2f} GiB reserved for "
+            f"No memory is left on {plan.device} for subgraphs within "
+            f"gpu_memory_utilization={dataset_args.gpu_memory_utilization} (budget "
+            f"{plan.budget / GiB:.2f} GiB, {reserved / GiB:.2f} GiB reserved for "
             "activations and compression). Falling back to one target per subgraph"
         )
         return None
 
     logger.info(
-        f"Memory budget per subgraph {budget / GiB:.2f} GiB "
-        f"(gpu_memory_utilization={gpu_memory_utilization}), of which "
+        f"Memory budget per subgraph {plan.budget / GiB:.2f} GiB "
+        f"(gpu_memory_utilization={dataset_args.gpu_memory_utilization}), of which "
         f"{reserved / GiB:.2f} GiB is reserved for activations and compression"
     )
     node_memory = {
-        node: sum(module_costs[name][0] for name in set(names))
+        node: sum(plan.module_costs[name][0] for name in set(names))
         for node, names in node_modules.items()
     }
-    return node_memory, budget - reserved
+    return node_memory, max_memory
 
 
 def plan_batch_tokens(
@@ -179,13 +235,6 @@ def plan_batch_tokens(
     :return: tokens per batch, counting padding, or None to calibrate with batch size 1
     """
     fallback = "Calibrating with batch_size=1"
-    device = get_main_device()
-    if device.type == "cpu":
-        logger.warning(
-            f'batch_size="auto" needs an accelerator to measure memory. {fallback}'
-        )
-        return None
-
     if dataset_args.layerwise_decompression:
         logger.warning(
             'batch_size="auto" cannot estimate memory while weights are compressed '
@@ -193,61 +242,45 @@ def plan_batch_tokens(
         )
         return None
 
-    # ranks agree on the budget, so that they choose batches of the same size
-    budget = get_memory_budget(device, dataset_args.gpu_memory_utilization)
-    shapes = get_input_shapes(dataloader)
-    if budget is not None and shapes is not None:
-        budget -= estimate_cached_activations(
-            model, shapes, dataset_args, device, targets
-        )
-    if is_distributed():
-        budget, shapes = reduce_across_ranks(budget, shapes, device)
-
-    width = get_activation_width(model, targets)
-    if budget is None or shapes is None or width is None:
-        logger.warning(
-            'batch_size="auto" needs to measure free memory, read `input_ids` from '
-            "every batch of calibration data which can be read twice (not a streamed "
-            f"dataset), and find a `hidden_size` in the model config. {fallback}"
-        )
-        return None
-
-    names = {name for names in node_modules.values() for name in names}
-    module_costs, unknown_modifiers = get_module_costs(
-        model, names, modifiers, num_tokens=shapes[2]
+    plan = _measure_memory(
+        model,
+        node_modules,
+        dataloader,
+        modifiers,
+        dataset_args,
+        targets,
+        label='batch_size="auto"',
+        fallback=fallback,
     )
-    if len(unknown_modifiers) > 0:
-        logger.warning(
-            'batch_size="auto" cannot account for the memory used by '
-            f"{', '.join(sorted(unknown_modifiers))}. {fallback}"
-        )
+    if plan is None:
         return None
 
+    # modules are compressed after activations are freed, so the batch's activations and
+    # the most scratch any one module needs share the space left by the largest subgraph
     subgraph_memory = max(
         (
             sum(
-                module_costs[name][0]
+                plan.module_costs[name][0]
                 for name in {name for node in nodes for name in node_modules[node]}
             )
             for nodes in partitions
         ),
         default=0,
     )
-    largest_scratch = max((scratch for _, scratch in module_costs.values()), default=0)
-    available = budget - subgraph_memory
-    max_tokens = available // (width * ACTIVATION_BYTES)
-    if available < largest_scratch or max_tokens < shapes[1]:
+    available = plan.budget - subgraph_memory
+    max_tokens = available // (plan.width * ACTIVATION_BYTES)
+    if available < plan.largest_scratch or max_tokens < plan.shapes[1]:
         logger.warning(
-            f"Not enough memory on {device} for a batch of the longest sample within "
-            f"gpu_memory_utilization={dataset_args.gpu_memory_utilization} (budget "
-            f"{budget / GiB:.2f} GiB, largest subgraph {subgraph_memory / GiB:.2f} "
-            f"GiB). {fallback}"
+            f"Not enough memory on {plan.device} for a batch of the longest sample "
+            f"within gpu_memory_utilization={dataset_args.gpu_memory_utilization} "
+            f"(budget {plan.budget / GiB:.2f} GiB, largest subgraph "
+            f"{subgraph_memory / GiB:.2f} GiB). {fallback}"
         )
         return None
 
     logger.info(
         f'batch_size="auto": up to {max_tokens} tokens per batch, from a budget of '
-        f"{budget / GiB:.2f} GiB (gpu_memory_utilization="
+        f"{plan.budget / GiB:.2f} GiB (gpu_memory_utilization="
         f"{dataset_args.gpu_memory_utilization}) less {subgraph_memory / GiB:.2f} GiB "
         "for the largest subgraph"
     )

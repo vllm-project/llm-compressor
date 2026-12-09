@@ -40,7 +40,7 @@ from llmcompressor.pipelines.sequential.helpers import (
     INVOKED_SUBMODULES_META_KEY,
     find_target_nodes,
     get_node_modules,
-    resize_batches,
+    plan_subgraphs,
     topological_partition,
 )
 from llmcompressor.pipelines.sequential.pipeline import SequentialPipeline
@@ -589,15 +589,15 @@ class _FakeSubgraph:
 
 
 @patch(f"{_PIPELINE}.infer_sequential_targets", return_value=["Linear"])
-@patch(f"{_PIPELINE}.partition_subgraphs")
+@patch(f"{_PIPELINE}.plan_subgraphs")
 @patch(f"{_PIPELINE}.find_modules_outside_graph", return_value={})
 @patch(f"{_PIPELINE}.trace_graph")
 def test_pipeline_traces_then_partitions(
-    mock_trace, mock_outside, mock_partition, mock_targets, fake_pipeline_inputs
+    mock_trace, mock_outside, mock_plan, mock_targets, fake_pipeline_inputs
 ):
     graph, targets = MagicMock(), {MagicMock()}
     mock_trace.return_value = (graph, targets)
-    mock_partition.return_value = [_FakeSubgraph()]
+    mock_plan.return_value = ([_FakeSubgraph()], None)
     model, dataloader = fake_pipeline_inputs
 
     dataset_args = DatasetArguments(sequential_targets_per_subgraph="auto")
@@ -605,7 +605,7 @@ def test_pipeline_traces_then_partitions(
 
     # the graph is traced once and partitioned once, with what "auto" needs
     mock_trace.assert_called_once()
-    mock_partition.assert_called_once_with(
+    mock_plan.assert_called_once_with(
         model, graph, targets, "auto", dataloader, ANY, dataset_args
     )
 
@@ -814,61 +814,65 @@ def test_plan_batch_tokens_falls_back_for_unknown_memory(monkeypatch):
     assert _plan_batch(monkeypatch, budget=100_000, modifiers=modifiers) is None
 
 
-def test_resize_batches_sets_token_budget(monkeypatch):
+def test_plan_subgraphs_sets_token_budget(monkeypatch):
     from llmcompressor.datasets.utils import format_calibration_data
 
     monkeypatch.setattr(helpers, "plan_batch_tokens", lambda *args, **kwargs: 8)
     model = FourLayers()
     graph = torch.fx.symbolic_trace(model)
+    targets = set(model.layers)
     args = DatasetArguments(batch_size="auto", shuffle_calibration_samples=False)
     dataset = Dataset.from_dict({"input_ids": [[1] * n for n in (6, 3, 3, 2)]})
     loader = format_calibration_data(args, dataset, processor=None)
 
-    resize_batches(model, graph, {model}, loader, [], args)
+    _, token_budget = plan_subgraphs(model, graph, targets, 1, loader, [], args)
+    assert token_budget == 8
 
-    assert loader.batch_sampler.max_tokens == 8
+    # the pipeline applies the budget to the sampler
+    loader.batch_sampler.set_token_budget(token_budget)
     # lengths 6, 3, 3, 2: a padded budget of 8 gives [6], [3, 3], [2]
     assert [tuple(b["input_ids"].shape) for b in loader] == [(1, 6), (2, 3), (1, 2)]
 
 
-def test_resize_batches_keeps_custom_dataloaders(monkeypatch):
+def test_plan_subgraphs_keeps_custom_dataloaders(monkeypatch):
     def plan(*args, **kwargs):
         raise AssertionError("batches should not be planned")
 
     monkeypatch.setattr(helpers, "plan_batch_tokens", plan)
     model = FourLayers()
     graph = torch.fx.symbolic_trace(model)
+    targets = set(model.layers)
     loader = DataLoader([{"input_ids": torch.ones(1, 4)}], batch_size=1)
     args = DatasetArguments(batch_size="auto")
-    assert resize_batches(model, graph, {model}, loader, [], args) is None
+    _, token_budget = plan_subgraphs(model, graph, targets, 1, loader, [], args)
+    assert token_budget is None
 
 
-@pytest.mark.parametrize("batch_size", [1, "auto"])
+@pytest.mark.parametrize("token_budget", [None, 8])
 @patch(f"{_PIPELINE}.infer_sequential_targets", return_value=["Linear"])
-@patch(f"{_PIPELINE}.resize_batches")
-@patch(f"{_PIPELINE}.partition_subgraphs")
+@patch(f"{_PIPELINE}.plan_subgraphs")
 @patch(f"{_PIPELINE}.find_modules_outside_graph", return_value={})
 @patch(f"{_PIPELINE}.trace_graph")
-def test_pipeline_resizes_batches_only_for_auto(
+def test_pipeline_applies_token_budget(
     mock_trace,
     mock_outside,
-    mock_partition,
-    mock_resize,
+    mock_plan,
     mock_targets,
-    batch_size,
+    token_budget,
     fake_pipeline_inputs,
 ):
     graph, targets = MagicMock(), {MagicMock()}
     mock_trace.return_value = (graph, targets)
-    mock_partition.return_value = [_FakeSubgraph()]
+    mock_plan.return_value = ([_FakeSubgraph()], token_budget)
     model, dataloader = fake_pipeline_inputs
+    dataloader.batch_sampler.set_token_budget = MagicMock()
 
-    dataset_args = DatasetArguments(batch_size=batch_size)
-    SequentialPipeline()(model, dataloader, dataset_args, RestructureHandler(model))
+    SequentialPipeline()(
+        model, dataloader, DatasetArguments(), RestructureHandler(model)
+    )
 
-    if batch_size == "auto":
-        mock_resize.assert_called_once_with(
-            model, graph, targets, dataloader, ANY, dataset_args
-        )
+    # the budget is applied to the sampler only when plan_subgraphs returns one
+    if token_budget is None:
+        dataloader.batch_sampler.set_token_budget.assert_not_called()
     else:
-        mock_resize.assert_not_called()
+        dataloader.batch_sampler.set_token_budget.assert_called_once_with(8)
