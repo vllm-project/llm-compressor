@@ -22,15 +22,9 @@ __all__ = [
     "fuse_weight_observers",
     "ema_reduce",
     "ACTIVATION_OBS",
-    "TOKENS_PER_SAMPLE",
 ]
 
 ACTIVATION_OBS = ("input", "output", "q", "k", "v")
-
-# A moving-average observation per token rather than per sample makes a factor of
-# this many more updates for a sample of this length, so per-token defaults are the
-# per-sample defaults divided by it
-TOKENS_PER_SAMPLE = 2048
 
 
 def flatten_for_calibration(

@@ -11,7 +11,7 @@ from llmcompressor.observers.grid_search import (
     _grid_search_observer,
     _resolve_grid_type,
 )
-from llmcompressor.observers.helpers import TOKENS_PER_SAMPLE, ema_reduce
+from llmcompressor.observers.helpers import ema_reduce
 
 __all__ = ["MovingAverageMSEObserver"]
 
@@ -117,9 +117,8 @@ class MovingAverageMSEObserver(Observer):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.avg_constant = self.args.observer_kwargs.get(
-            "averaging_constant", 0.01 / TOKENS_PER_SAMPLE
-        )
+        # per-token default, equivalent to ~0.01 over a 2048-token sample
+        self.avg_constant = self.args.observer_kwargs.get("averaging_constant", 5e-6)
         observer_kwargs = self.args.observer_kwargs
         self.maxshrink = observer_kwargs.get("maxshrink", 0.20)
         self.patience = observer_kwargs.get("patience", 5)
