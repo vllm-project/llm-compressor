@@ -52,4 +52,4 @@ setup). In particular:
 - Pull requests require a human attestation — the original author posting
   "I have reviewed this PR" as a comment or review — before they can be merged.
 - Pull requests must follow the [pull request template](.github/PULL_REQUEST_TEMPLATE.md)
-  (summary, purpose, changes, and testing).
+  (summary, changes, and testing).

@@ -83,7 +83,7 @@ When a human opens a pull request that was authored with the help of an agent:
 1. The pull request must be opened **in draft mode**; only a human may mark it ready
    for review.
 2. The pull request must follow the [pull request template](.github/PULL_REQUEST_TEMPLATE.md),
-   filling in the **Summary**, **Purpose**, **Changes**, and **Testing** sections.
+   filling in the **Summary**, **Changes**, and **Testing** sections.
 3. After opening the pull request, **the original author must comment** on it
    with:
 
@@ -96,12 +96,11 @@ without review.
 ### Pull Request Template
 
 All pull requests must use the [pull request template](.github/PULL_REQUEST_TEMPLATE.md),
-which is applied automatically when opening a pull request. It contains four sections:
+which is applied automatically when opening a pull request. It contains three sections:
 
 | Section | Content |
 |---------|---------|
 | **Summary** | A high-level overview of the pull request. |
-| **Purpose** | Why the changes are relevant, valuable, or useful. |
 | **Changes** | What changes were made to the code. |
 | **Testing** | What experiments were run, including benchmarks and validation. |
 
