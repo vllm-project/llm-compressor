@@ -20,6 +20,7 @@ from llmcompressor.observers.fused_mappings import get_fused_layers
 __all__ = [
     "flatten_for_calibration",
     "fuse_weight_observers",
+    "ema_reduce",
     "ACTIVATION_OBS",
 ]
 
@@ -212,3 +213,51 @@ def fuse_weight_observers(model: Module, modules: list[Module] | None = None):
 def lerp(start: torch.Tensor, end: torch.Tensor, weight: float) -> torch.Tensor:
     """Linear interpolation — torch.lerp is not implemented for all dtypes."""
     return (start * (1.0 - weight)) + (end * weight)
+
+
+def ema_reduce(
+    prior: torch.Tensor | None,
+    per_token: torch.Tensor,
+    averaging_constant: float,
+) -> torch.Tensor:
+    """
+    Apply the moving average once per token, in order, along the first dimension of
+    `per_token`. This makes the result independent of how tokens are grouped into
+    samples, batches, or packed rows: a token contributes the same whether it is
+    observed alone or alongside others.
+
+    Equivalent to, but computed in closed form rather than token by token::
+
+        value = prior  # or the first token when prior is None
+        for token in per_token:
+            value = lerp(value, token, averaging_constant)
+
+    :param prior: running statistic before this observation, or None if the first
+    :param per_token: per-token statistics of shape (num_tokens, *qparam_shape)
+    :param averaging_constant: moving-average weight of each token
+    :return: the updated running statistic of shape (*qparam_shape)
+    """
+    num_tokens = per_token.size(0)
+    # averaging produces fractional values, so integer observations become float
+    dtype = per_token.dtype if per_token.is_floating_point() else torch.float32
+    per_token = per_token.float()
+
+    if averaging_constant >= 1.0:
+        # keep only the most recent token, matching the non-averaging update
+        return per_token[-1].to(dtype=dtype)
+
+    # token t (counting from the last) carries weight averaging_constant * decay**t
+    decay = 1.0 - averaging_constant
+    exponents = torch.arange(num_tokens - 1, -1, -1, device=per_token.device)
+    weights = averaging_constant * decay ** exponents.float()
+
+    if prior is None:
+        # the first token initializes the statistic, so it keeps the leftover weight
+        weights[0] = decay ** (num_tokens - 1)
+        result = torch.zeros_like(per_token[0])
+    else:
+        result = decay**num_tokens * prior.float()
+
+    weights = weights.reshape(num_tokens, *([1] * (per_token.dim() - 1)))
+    result = result + (weights * per_token).sum(dim=0)
+    return result.to(dtype=dtype)

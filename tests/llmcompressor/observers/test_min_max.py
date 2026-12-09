@@ -62,8 +62,14 @@ def test_min_max_observer_value_update():
     ]
 
     num_bits = 8
+    # one token per observation, so the per-token moving average reduces to one update
+    # per call; pin averaging_constant rather than rely on the per-token default
     args = QuantizationArgs(
-        num_bits=num_bits, strategy="tensor", symmetric=True, observer="minmax"
+        num_bits=num_bits,
+        strategy="tensor",
+        symmetric=True,
+        observer="minmax",
+        observer_kwargs={"averaging_constant": 0.01},
     )
     observer = Observer.load_from_registry("minmax", base_name="input", args=args)
     curr_max = 1

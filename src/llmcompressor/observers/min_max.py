@@ -2,7 +2,7 @@ import torch
 from torch import distributed as dist
 
 from llmcompressor.observers.base import MinMaxTuple, Observer
-from llmcompressor.observers.helpers import lerp
+from llmcompressor.observers.helpers import ema_reduce
 
 __all__ = ["MemorylessMinMaxObserver", "StaticMinMaxObserver", "MinMaxObserver"]
 
@@ -44,7 +44,9 @@ class StaticMinMaxObserver(MemorylessMinMaxObserver):
 @Observer.register("minmax")
 class MinMaxObserver(Observer):
     """
-    Compute quantization parameters by taking the moving average of min/max values.
+    Compute quantization parameters by taking the moving average of min/max values,
+    updated once per token so that the result does not depend on the calibration batch
+    size or on how tokens are packed into rows.
     """
 
     _act_sync_dict = {
@@ -54,17 +56,20 @@ class MinMaxObserver(Observer):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.avg_constant = self.args.observer_kwargs.get("averaging_constant", 0.01)
+        # per-token default, equivalent to ~0.01 over a 2048-token sample
+        self.avg_constant = self.args.observer_kwargs.get("averaging_constant", 5e-6)
 
     def update_statistics_from_observed(self, observed: torch.Tensor) -> None:
-        min_vals, max_vals = _get_min_max(observed)
+        # per-token min/max, keeping the observation (token) dimension
+        min_vals = torch.amin(observed, dim=-1)
+        max_vals = torch.amax(observed, dim=-1)
 
-        if hasattr(self, "min_vals") and self.avg_constant != 1.0:
-            min_vals = lerp(self.min_vals, min_vals, self.avg_constant)
-            max_vals = lerp(self.max_vals, max_vals, self.avg_constant)
-
-        self.min_vals = min_vals
-        self.max_vals = max_vals
+        self.min_vals = ema_reduce(
+            getattr(self, "min_vals", None), min_vals, self.avg_constant
+        )
+        self.max_vals = ema_reduce(
+            getattr(self, "max_vals", None), max_vals, self.avg_constant
+        )
 
 
 def _get_min_max(observed: torch.Tensor) -> MinMaxTuple:
