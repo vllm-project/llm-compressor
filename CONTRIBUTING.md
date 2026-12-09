@@ -69,6 +69,8 @@ that lands in the repository and to keep the review process meaningful.
   working on it — must be done by, or with the explicit approval of, a human.
 - Agents **must not** open pull requests without a human in the loop. A pull request
   may be opened by agents upon the request of a human.
+- Agents must open pull requests **in draft mode**. Only a human may mark a pull
+  request as ready for review.
 - A human must be reachable during review to answer questions and make changes the
   reviewers request. Agents may help with follow-up commits or responses, but the human
   remains responsible for the pull request.
@@ -78,11 +80,13 @@ that lands in the repository and to keep the review process meaningful.
 
 When a human opens a pull request that was authored with the help of an agent:
 
-1. The pull request must follow the [pull request template](.github/PULL_REQUEST_TEMPLATE.md),
+1. The pull request must be opened **in draft mode**; only a human may mark it ready
+   for review.
+2. The pull request must follow the [pull request template](.github/PULL_REQUEST_TEMPLATE.md),
    filling in the **Summary**, **Purpose**, **Changes**, and **Testing** sections.
-2. The pull request description must disclose that an agent authored or helped author
+3. The pull request description must disclose that an agent authored or helped author
    the changes, and name the tool used.
-3. After opening the pull request, **the original author must comment** on it
+4. After opening the pull request, **the original author must comment** on it
    with:
 
    > I have reviewed this PR

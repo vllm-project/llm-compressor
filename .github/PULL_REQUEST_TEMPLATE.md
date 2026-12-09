@@ -2,9 +2,10 @@
   Thank you for contributing to LLM Compressor!
 
   If this pull request was authored in whole or in part by an AI agent, make sure
-  you have read the agentic contributions policy in CONTRIBUTING.md. After opening
-  this pull request, the original author must post the following as a comment or
-  pull request review:
+  you have read the agentic contributions policy in CONTRIBUTING.md. Agents must
+  open pull requests in draft mode; only a human may mark one ready for review.
+  After opening this pull request, the original author must post the following as a
+  comment or pull request review:
 
       I have reviewed this PR
 -->
