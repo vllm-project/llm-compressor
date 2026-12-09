@@ -24,6 +24,7 @@ here.
 | [QDA: Closed-Loop LLM Quantization Design with Agents](qda-closed-loop-quantization-design.md) | 2026-11-17 | Extended as the 21-method baseline library their agent searches over | On GLM-5.3-Flash (320B MoE) NVFP4 W4A4, recovers 98.3% of FP8 accuracy vs. 96.9% for the best public checkpoint |
 | [Why Gated DeltaNet Survives 4-Bit Quantization](gated-deltanet-nvfp4-qwen3-27b.md) | 2026-09-03 | Used directly to produce an NVFP4 W4A4 + FP8 KV-cache checkpoint of a 27B hybrid model | Matches BF16 within seed noise, 2.9x smaller, 14-19% faster prefill |
 | [The Structure of Quantization Damage in LLMs](quantization-damage-structure.md) | 2026-11-15 | Used as the GPTQ/AWQ W4A16 quantization implementation for a 9-model damage-localization study | Granularity (how finely bits are spent) drives ~5x more of the 4-bit accuracy gain than algorithm choice (GPTQ vs. AWQ) |
+| [OSFP4: Joint Optimization of Diagonal Smoothing and Block Scales for NVFP4 Quantization](osfp4-nvfp4-diagonal-smoothing.md) | 2026-10-06 | Ships an add-on package for LLM Compressor implementing the method and exporting vLLM-compatible checkpoints | On Llama-3.1-8B-Instruct W4A4, improves average accuracy from 76.34% (GPTQ) to 77.03% |
 
 ## Adding an entry
 
@@ -36,7 +37,13 @@ Each entry should state:
   models, and whether it is a direct dependency or just a citation.
 - The paper's own headline quantitative result, in the paper's own terms.
 
-Verify claims against the paper's own text before summarizing them; do not
-rely on search snippets or abstracts alone. If a paper merely cites LLM
-Compressor in related work without using it or reporting LLM-Compressor-based
-results, it is not a good fit for this list.
+Verify claims against the paper's own full text before summarizing them; do
+not rely on search snippets or the abstract alone. Several confirmed papers in
+this list (e.g. OSFP4) mention LLM Compressor only in an implementation
+paragraph or experimental setup section, not in the abstract or related work,
+so an abstract-only or title/keyword search will miss real usage. Fetch the
+full PDF or HTML and search the body text for "LLM Compressor",
+"llm-compressor", "llmcompressor", and "compressed-tensors" before concluding
+a paper does not qualify. If a paper merely cites LLM Compressor in related
+work without using it or reporting LLM-Compressor-based results, it is not a
+good fit for this list.
