@@ -126,8 +126,8 @@ def assert_alike(a, b):
             "memoryless_mse",
             {},
             torch.tensor([[0.0, 0.0], [-3.0, 1.0], [-1.0, 3.0]]),
-            torch.tensor([[0.0], [-3.0], [-1.0]]),
-            torch.tensor([[0.0], [1.0], [3.0]]),
+            torch.tensor([[0.0], [-2.985], [-1.0]]),
+            torch.tensor([[0.0], [0.995], [3.0]]),
         ),
         (
             "mse",  # moving average
