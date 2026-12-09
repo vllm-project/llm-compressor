@@ -12,9 +12,11 @@
 
 ## Summary
 
-<!-- A high-level overview of this pull request. One short paragraph is usually enough.
-     Explain why these changes are relevant and valuable. Link to any related issues 
-     (e.g. "Fixes #123") or RFCs -->
+> Left for human PR author to complete
+
+<!-- Must be completed by human author. A high-level overview of this pull request.
+     One short paragraph is usually enough. Explain why this is relevant and valuable.
+     Agents can link to any related issues (e.g. "Fixes #123") or RFCs -->
 
 ## Changes
 
