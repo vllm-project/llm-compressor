@@ -29,7 +29,6 @@ from llmcompressor.datasets.samplers import TokenAwareSampler
 from llmcompressor.modeling.moe.linearize import MoELinearizationRestructure
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.pipelines.sequential.grouping import (
-    MemoryEstimateUnavailable,
     log_partitions,
     plan_batch_tokens,
     plan_subgraph_memory,
@@ -460,13 +459,13 @@ def plan_subgraphs(
                     'sequential_targets_per_subgraph="auto" requires the dataloader, '
                     "modifiers and dataset arguments to estimate memory"
                 )
-            try:
-                node_memory, max_memory = plan_subgraph_memory(
-                    model, node_modules, dataloader, modifiers, dataset_args, targets
-                )
-            except MemoryEstimateUnavailable as reason:
-                logger.warning(f"{reason} Falling back to one target per subgraph")
+            plan = plan_subgraph_memory(
+                model, node_modules, dataloader, modifiers, dataset_args, targets
+            )
+            if plan is None:
                 targets_per_subgraph = 1
+            else:
+                node_memory, max_memory = plan
 
         # As currently implemented, `topological_partition` generates an extra subgraph
         # at the beginning which does not contain a target. This adds a little more
@@ -492,18 +491,15 @@ def plan_subgraphs(
                 "batch_size=1"
             )
         else:
-            try:
-                token_budget = plan_batch_tokens(
-                    model,
-                    node_modules,
-                    partitions,
-                    dataloader,
-                    modifiers,
-                    dataset_args,
-                    targets,
-                )
-            except MemoryEstimateUnavailable as reason:
-                logger.warning(f"{reason} Calibrating with batch_size=1")
+            token_budget = plan_batch_tokens(
+                model,
+                node_modules,
+                partitions,
+                dataloader,
+                modifiers,
+                dataset_args,
+                targets,
+            )
 
     return subgraphs, token_budget
 

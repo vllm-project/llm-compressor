@@ -26,12 +26,7 @@ if TYPE_CHECKING:
     from llmcompressor.args.dataset_arguments import DatasetArguments
     from llmcompressor.modifiers import Modifier
 
-__all__ = [
-    "plan_subgraph_memory",
-    "plan_batch_tokens",
-    "log_partitions",
-    "MemoryEstimateUnavailable",
-]
+__all__ = ["plan_subgraph_memory", "plan_batch_tokens", "log_partitions"]
 
 GiB = 1024**3
 
@@ -53,14 +48,6 @@ ModuleCosts = dict[str, tuple[int, int]]
 
 # largest batch size, longest sequence, and number of tokens including padding
 InputShapes = tuple[int, int, int]
-
-
-class MemoryEstimateUnavailable(Exception):
-    """
-    Raised when the memory an "auto" option needs cannot be estimated, so the caller
-    falls back to a fixed size. The message is the reason, which the caller logs along
-    with the fallback it takes
-    """
 
 
 @dataclass
@@ -93,11 +80,13 @@ def _measure_memory(
     dataset_args: "DatasetArguments",
     targets: set[Module] | None,
     label: str,
-) -> MemoryPlan:
+    fallback: str,
+) -> MemoryPlan | None:
     """
     Measure the inputs both memory estimates share: the device budget (less the
     activations cached on it, reduced to the smallest across ranks), the input shapes
-    and activation width, and the per-module costs
+    and activation width, and the per-module costs. Returns None and logs `label` with
+    `fallback` when any of these cannot be measured
 
     :param model: model being calibrated
     :param node_modules: map of each node to the names of the modules it onloads
@@ -105,15 +94,14 @@ def _measure_memory(
     :param modifiers: modifiers which will calibrate the subgraphs
     :param dataset_args: arguments which set the budget and where activations are cached
     :param targets: sequential target modules (see `get_activation_width`)
-    :param label: the option being planned, named in the reason (e.g. `batch_size`)
-    :raises MemoryEstimateUnavailable: if any of the shared inputs cannot be measured
-    :return: the shared inputs
+    :param label: the option being planned, named in warnings (e.g. `batch_size="auto"`)
+    :param fallback: what happens when planning fails, named in warnings
+    :return: the shared inputs, or None to fall back
     """
     device = get_main_device()
     if device.type == "cpu":
-        raise MemoryEstimateUnavailable(
-            f"{label} needs an accelerator to measure memory."
-        )
+        logger.warning(f"{label} needs an accelerator to measure memory. {fallback}")
+        return None
 
     # every rank must plan the same way, since modifiers communicate when each subgraph
     # is compressed, so ranks agree on the budget and shapes before estimating anything.
@@ -130,21 +118,23 @@ def _measure_memory(
 
     width = get_activation_width(model, targets)
     if budget is None or shapes is None or width is None:
-        raise MemoryEstimateUnavailable(
+        logger.warning(
             f"{label} needs to measure free memory, read `input_ids` from every batch "
             "of calibration data which can be read twice (not a streamed dataset), and "
-            "find a `hidden_size` in the model config."
+            f"find a `hidden_size` in the model config. {fallback}"
         )
+        return None
 
     names = {name for names in node_modules.values() for name in names}
     module_costs, unknown_modifiers = get_module_costs(
         model, names, modifiers, num_tokens=shapes[2]
     )
     if len(unknown_modifiers) > 0:
-        raise MemoryEstimateUnavailable(
+        logger.warning(
             f"{label} cannot account for the memory used by "
-            f"{', '.join(sorted(unknown_modifiers))}."
+            f"{', '.join(sorted(unknown_modifiers))}. {fallback}"
         )
+        return None
 
     largest_scratch = max((scratch for _, scratch in module_costs.values()), default=0)
     return MemoryPlan(device, budget, shapes, width, module_costs, largest_scratch)
@@ -157,7 +147,7 @@ def plan_subgraph_memory(
     modifiers: list["Modifier"],
     dataset_args: "DatasetArguments",
     targets: set[Module] | None = None,
-) -> tuple[dict[Node, int], int]:
+) -> tuple[dict[Node, int], int] | None:
     """
     Estimate the memory each node onloads and holds until its subgraph is compressed,
     and how much of it fits in a subgraph. Calibration activations cached on the
@@ -176,9 +166,8 @@ def plan_subgraph_memory(
         cached
     :param targets: sequential target modules, which set how wide the activations of
         a subgraph are (see `get_activation_width`)
-    :raises MemoryEstimateUnavailable: if the memory cannot be estimated, or no memory
-        is left for subgraphs, so the caller falls back to one target per subgraph
-    :return: map of node to bytes, and the bytes available to the nodes of a subgraph
+    :return: map of node to bytes, and the bytes available to the nodes of a subgraph,
+        or None to fall back to one target per subgraph
     """
     plan = _measure_memory(
         model,
@@ -188,7 +177,10 @@ def plan_subgraph_memory(
         dataset_args,
         targets,
         label='sequential_targets_per_subgraph="auto"',
+        fallback="Falling back to one target per subgraph",
     )
+    if plan is None:
+        return None
 
     # activations are freed before modules are compressed, so a subgraph reserves the
     # larger of its activations and the most scratch any one module needs to compress
@@ -197,12 +189,13 @@ def plan_subgraph_memory(
     reserved = max(activation_memory, plan.largest_scratch)
     max_memory = plan.budget - reserved
     if max_memory <= 0:
-        raise MemoryEstimateUnavailable(
+        logger.warning(
             f"No memory is left on {plan.device} for subgraphs within "
             f"gpu_memory_utilization={dataset_args.gpu_memory_utilization} (budget "
             f"{plan.budget / GiB:.2f} GiB, {reserved / GiB:.2f} GiB reserved for "
-            "activations and compression)."
+            "activations and compression). Falling back to one target per subgraph"
         )
+        return None
 
     logger.info(
         f"Memory budget per subgraph {plan.budget / GiB:.2f} GiB "
@@ -224,7 +217,7 @@ def plan_batch_tokens(
     modifiers: list["Modifier"],
     dataset_args: "DatasetArguments",
     targets: set[Module] | None = None,
-) -> int:
+) -> int | None:
     """
     Estimate how many tokens a calibration batch can hold, for `batch_size="auto"`. The
     largest subgraph's onloaded and held memory is taken out of the budget, and the rest
@@ -239,15 +232,15 @@ def plan_batch_tokens(
     :param modifiers: modifiers which will calibrate the subgraphs
     :param dataset_args: arguments which set the budget and where activations are cached
     :param targets: sequential target modules, see `get_activation_width`
-    :raises MemoryEstimateUnavailable: if the memory cannot be estimated, or a batch of
-        the longest sample would not fit, so the caller calibrates with batch size 1
-    :return: tokens per batch, counting padding
+    :return: tokens per batch, counting padding, or None to calibrate with batch size 1
     """
+    fallback = "Calibrating with batch_size=1"
     if dataset_args.layerwise_decompression:
-        raise MemoryEstimateUnavailable(
+        logger.warning(
             'batch_size="auto" cannot estimate memory while weights are compressed '
-            "(layerwise_decompression=True)."
+            f"(layerwise_decompression=True). {fallback}"
         )
+        return None
 
     plan = _measure_memory(
         model,
@@ -257,7 +250,10 @@ def plan_batch_tokens(
         dataset_args,
         targets,
         label='batch_size="auto"',
+        fallback=fallback,
     )
+    if plan is None:
+        return None
 
     # modules are compressed after activations are freed, so the batch's activations and
     # the most scratch any one module needs share the space left by the largest subgraph
@@ -274,12 +270,13 @@ def plan_batch_tokens(
     available = plan.budget - subgraph_memory
     max_tokens = available // (plan.width * ACTIVATION_BYTES)
     if available < plan.largest_scratch or max_tokens < plan.shapes[1]:
-        raise MemoryEstimateUnavailable(
+        logger.warning(
             f"Not enough memory on {plan.device} for a batch of the longest sample "
             f"within gpu_memory_utilization={dataset_args.gpu_memory_utilization} "
             f"(budget {plan.budget / GiB:.2f} GiB, largest subgraph "
-            f"{subgraph_memory / GiB:.2f} GiB)."
+            f"{subgraph_memory / GiB:.2f} GiB). {fallback}"
         )
+        return None
 
     logger.info(
         f'batch_size="auto": up to {max_tokens} tokens per batch, from a budget of '

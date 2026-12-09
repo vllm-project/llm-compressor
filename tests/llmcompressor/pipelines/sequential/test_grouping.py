@@ -27,7 +27,6 @@ from llmcompressor.modifiers.transform.smoothquant import SmoothQuantModifier
 from llmcompressor.pipelines.sequential import grouping, helpers
 from llmcompressor.pipelines.sequential.grouping import (
     ACTIVATION_BYTES,
-    MemoryEstimateUnavailable,
     estimate_activation_memory,
     get_activation_width,
     get_input_shapes,
@@ -459,8 +458,7 @@ def test_plan_subgraph_memory(monkeypatch, layerwise_decompression):
 
 def test_plan_subgraph_memory_without_accelerator(monkeypatch):
     monkeypatch.setattr(grouping, "get_main_device", lambda: torch.device("cpu"))
-    with pytest.raises(MemoryEstimateUnavailable):
-        plan_subgraph_memory(FourLayers(), {}, [], [], DatasetArguments())
+    assert plan_subgraph_memory(FourLayers(), {}, [], [], DatasetArguments()) is None
 
 
 @pytest.mark.parametrize(
@@ -484,16 +482,16 @@ def test_plan_subgraph_memory_reserves_activations_cached_on_device(
 
 @pytest.mark.parametrize("budget", [None, 0, 1 * 8 * 4 * ACTIVATION_BYTES])
 def test_plan_subgraph_memory_falls_back_without_budget(monkeypatch, budget):
-    with pytest.raises(MemoryEstimateUnavailable):
-        _plan(monkeypatch, budget=budget)
+    plan, _ = _plan(monkeypatch, budget=budget)
+    assert plan is None
 
 
 def test_plan_subgraph_memory_falls_back_for_unknown_memory(monkeypatch):
-    with pytest.raises(MemoryEstimateUnavailable):
-        _plan(monkeypatch, budget=10_000, modifiers=[_UnknownModifier()])
+    plan, _ = _plan(monkeypatch, budget=10_000, modifiers=[_UnknownModifier()])
+    assert plan is None
 
-    with pytest.raises(MemoryEstimateUnavailable):
-        _plan(monkeypatch, budget=10_000, batches=[{"inputs_embeds": None}])
+    plan, _ = _plan(monkeypatch, budget=10_000, batches=[{"inputs_embeds": None}])
+    assert plan is None
 
 
 def test_ranks_agree_when_activations_are_cached_on_one_rank(monkeypatch):
@@ -795,8 +793,7 @@ def test_plan_batch_tokens(monkeypatch, targets_per_subgraph, subgraph_memory):
 
 
 def test_plan_batch_tokens_without_accelerator(monkeypatch):
-    with pytest.raises(MemoryEstimateUnavailable):
-        _plan_batch(monkeypatch, budget=100_000, device="cpu")
+    assert _plan_batch(monkeypatch, budget=100_000, device="cpu") is None
 
 
 @pytest.mark.parametrize(
@@ -804,20 +801,17 @@ def test_plan_batch_tokens_without_accelerator(monkeypatch):
     [None, 8000 + 7 * 4 * ACTIVATION_BYTES],  # unmeasured, or under one 8-token sample
 )
 def test_plan_batch_tokens_falls_back_without_budget(monkeypatch, budget):
-    with pytest.raises(MemoryEstimateUnavailable):
-        _plan_batch(monkeypatch, budget=budget)
+    assert _plan_batch(monkeypatch, budget=budget) is None
 
 
 def test_plan_batch_tokens_falls_back_with_layerwise_decompression(monkeypatch):
     dataset_args = DatasetArguments(layerwise_decompression=True)
-    with pytest.raises(MemoryEstimateUnavailable):
-        _plan_batch(monkeypatch, budget=100_000, dataset_args=dataset_args)
+    assert _plan_batch(monkeypatch, budget=100_000, dataset_args=dataset_args) is None
 
 
 def test_plan_batch_tokens_falls_back_for_unknown_memory(monkeypatch):
     modifiers = [_HeldModifier(), _UnknownModifier()]
-    with pytest.raises(MemoryEstimateUnavailable):
-        _plan_batch(monkeypatch, budget=100_000, modifiers=modifiers)
+    assert _plan_batch(monkeypatch, budget=100_000, modifiers=modifiers) is None
 
 
 def test_plan_subgraphs_sets_token_budget(monkeypatch):

@@ -10,7 +10,6 @@ from transformers.modeling_outputs import MoeModelOutputWithPast
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.pipelines.sequential.ast_helpers import autowrap_forward
-from llmcompressor.pipelines.sequential.grouping import MemoryEstimateUnavailable
 from llmcompressor.pipelines.sequential.helpers import (
     INVOKED_SUBMODULES_META_KEY,
     Subgraph,
@@ -413,16 +412,10 @@ def test_plan_subgraphs_auto_groups_whole_targets(monkeypatch):
         )
         assert set(subgraph.submodule_dict(model)) == expected
 
-    # grouping more than one target per subgraph is not a target mismatch
-    warning.assert_not_called()
-
     # without a plan, "auto" falls back to one target per subgraph
-    def unavailable(*args):
-        raise MemoryEstimateUnavailable("no estimate")
-
     monkeypatch.setattr(
         "llmcompressor.pipelines.sequential.helpers.plan_subgraph_memory",
-        unavailable,
+        lambda *args: None,
     )
     fallback, _ = plan_subgraphs(model, graph, targets, "auto", *auto_args)
     assert len(fallback) == len(single)
@@ -430,6 +423,9 @@ def test_plan_subgraphs_auto_groups_whole_targets(monkeypatch):
     # "auto" cannot estimate memory without the calibration data and modifiers
     with pytest.raises(ValueError, match="dataloader"):
         plan_subgraphs(model, graph, targets, "auto")
+
+    # grouping more than one target per subgraph is not a target mismatch
+    warning.assert_not_called()
 
 
 def test_plan_subgraphs_warns_on_target_mismatch(monkeypatch):

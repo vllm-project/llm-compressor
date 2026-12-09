@@ -8,7 +8,6 @@ from llmcompressor.core import LifecycleCallbacks
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.pipelines.sequential import helpers
-from llmcompressor.pipelines.sequential.grouping import MemoryEstimateUnavailable
 
 
 @pytest.fixture
@@ -39,12 +38,8 @@ def test_split_fused_group_raises_before_calibration(
     calibration_model, monkeypatch, modifier_cls, targets_per_subgraph
 ):
     model, data = calibration_model
-
     # Exercise the auto planner's fallback to one target per subgraph too.
-    def unavailable(*args):
-        raise MemoryEstimateUnavailable("no estimate")
-
-    monkeypatch.setattr(helpers, "plan_subgraph_memory", unavailable)
+    monkeypatch.setattr(helpers, "plan_subgraph_memory", lambda *args: None)
     epochs = []
     monkeypatch.setattr(LifecycleCallbacks, "sequential_epoch_end", epochs.append)
 
