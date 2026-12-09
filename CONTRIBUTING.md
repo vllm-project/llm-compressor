@@ -84,9 +84,7 @@ When a human opens a pull request that was authored with the help of an agent:
    for review.
 2. The pull request must follow the [pull request template](.github/PULL_REQUEST_TEMPLATE.md),
    filling in the **Summary**, **Purpose**, **Changes**, and **Testing** sections.
-3. The pull request description must disclose that an agent authored or helped author
-   the changes, and name the tool used.
-4. After opening the pull request, **the original author must comment** on it
+3. After opening the pull request, **the original author must comment** on it
    with:
 
    > I have reviewed this PR
