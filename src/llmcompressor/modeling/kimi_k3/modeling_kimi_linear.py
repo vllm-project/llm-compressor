@@ -88,7 +88,9 @@ except ImportError:
     logger.warning("Plese run `pip install -U fla-core einops tiktoken`")
     rearrange = FusedRMSNormGated = ShortConvolution = chunk_kda = fused_recurrent_kda = prepare_cu_seqlens_from_mask = prepare_lens_from_mask = tensor_cache = None
 
-from llmcompressor.modeling.moe.context import get_calibrate_all_experts_flag
+from llmcompressor.modeling.restructures.moe.context import (
+    get_calibrate_all_experts_flag,
+)
 
 from .configuration_kimi_k3 import KimiLinearConfig
 
@@ -966,7 +968,9 @@ class KimiSparseMoeBlock(nn.Module):
         self.experts_per_rank = config.num_experts
         self.ep_rank = 0
 
-        from llmcompressor.modeling.moe.kimi_linear import KimiLinearLinearExperts
+        from llmcompressor.modeling.restructures.moe.kimi_linear import (
+            KimiLinearLinearExperts,
+        )
 
         self.experts = KimiLinearLinearExperts(config)
         self.gate = KimiMoEGate(config)

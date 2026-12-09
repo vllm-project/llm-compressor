@@ -4,9 +4,9 @@ import torch
 from torch.utils.data.dataloader import DataLoader
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
+from llmcompressor.modeling.restructures import RestructureHandler
 from llmcompressor.pipelines.registry import CalibrationPipeline
 from llmcompressor.pipelines.sequential import SequentialPipeline
-from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 
 __all__ = ["BasicPipeline", "run_calibration"]
 

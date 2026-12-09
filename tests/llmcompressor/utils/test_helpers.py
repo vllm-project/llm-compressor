@@ -7,12 +7,12 @@ from transformers import (
     MllamaForConditionalGeneration,
 )
 
-from llmcompressor.pipelines.sequential.offload import (
+from llmcompressor.modeling.restructures import RestructureHandler
+from llmcompressor.modeling.restructures.offload import (
     onload_and_restructure_modules,
     subgraph_offload_modules,
     subgraph_stage_modules,
 )
-from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 from llmcompressor.utils import (
     DisableQuantization,
     calibration_forward_context,

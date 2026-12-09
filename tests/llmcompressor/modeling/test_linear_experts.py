@@ -5,9 +5,9 @@ from transformers import initialization as init
 from transformers.models.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
 from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts
 
-from llmcompressor.modeling.moe.context import moe_calibration_context
-from llmcompressor.modeling.moe.helpers import MoEConfig
-from llmcompressor.modeling.moe.linear_experts import (
+from llmcompressor.modeling.restructures.moe.context import moe_calibration_context
+from llmcompressor.modeling.restructures.moe.helpers import MoEConfig
+from llmcompressor.modeling.restructures.moe.linear_experts import (
     LinearExperts2D,
     _group_tokens_by_expert,
 )

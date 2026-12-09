@@ -7,10 +7,10 @@ from transformers.models.gemma2.modeling_gemma2 import Gemma2RMSNorm
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import LifecycleCallbacks, create_session
-from llmcompressor.modeling.offset_norm import NormCalibrationModule
+from llmcompressor.modeling.restructures import RestructureHandler
+from llmcompressor.modeling.restructures.offset_norm import NormCalibrationModule
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.pipelines.data_free import DataFreePipeline
-from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 from llmcompressor.utils.dev import get_main_device
 
 
