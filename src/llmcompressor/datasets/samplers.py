@@ -9,9 +9,13 @@ rebuilding the dataloader.
 """
 
 from collections.abc import Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING
 
 from loguru import logger
 from torch.utils.data import Sampler
+
+if TYPE_CHECKING:
+    from datasets import Dataset
 
 __all__ = ["TokenAwareSampler", "LengthAwareSampler"]
 
@@ -109,22 +113,58 @@ class LengthAwareSampler(TokenAwareSampler):
     long as the batch's longest sample, which bounds the tokens that padding adds or
     truncation removes.
 
-    :param indices: calibration sample indices
-    :param lengths: number of tokens of each index, or None if lengths are unavailable
+    Reads the token length of each selected sample from its ``input_ids`` or
+    ``decoder_input_ids`` column, capping it at ``max_seq_length`` when a truncation
+    collator will truncate to it.
+
+    :param dataset: tokenized calibration dataset
+    :param num_samples: number of samples to batch, taken from the start of the dataset;
+        defaults to the whole dataset
     :param batch_size: number of samples per batch before any token budget is set
     :param max_length_spread: largest fraction by which a sample may be shorter than the
         longest sample of its batch
+    :param max_seq_length: cap each sample's counted length at this many tokens, or None
+        to count its full length
     """
 
     def __init__(
         self,
-        indices: Sequence[int],
-        lengths: Mapping[int, int] | None = None,
+        dataset: "Dataset",
+        num_samples: int | None = None,
         batch_size: int = 1,
         max_length_spread: float = 0.1,
+        max_seq_length: int | None = None,
     ):
+        count = num_samples if num_samples is not None else len(dataset)
+        indices = list(range(count))
+        lengths = self._sample_lengths(dataset, indices, max_seq_length)
         super().__init__(indices, lengths, batch_size)
         self.max_length_spread = max_length_spread
+
+    @staticmethod
+    def _sample_lengths(
+        dataset: "Dataset", indices: list[int], max_seq_length: int | None
+    ) -> dict[int, int] | None:
+        """
+        Read the number of tokens of each selected sample from its `input_ids`, capped
+        at `max_seq_length` when given. Relies on an `input_ids` or `decoder_input_ids`
+        column existing in the dataset
+
+        :return: length by dataset index, or None if lengths cannot be read
+        """
+        if "input_ids" in dataset.column_names:
+            feature_name = "input_ids"
+        elif "decoder_input_ids" in dataset.column_names:
+            feature_name = "decoder_input_ids"
+        else:
+            logger.warning(f"Could not find input ids in {dataset.column_names}")
+            return None
+
+        column = dataset[feature_name]
+        lengths = {index: len(column[index]) for index in indices}
+        if max_seq_length is not None:
+            lengths = {index: min(n, max_seq_length) for index, n in lengths.items()}
+        return lengths
 
     def _ordered_indices(self) -> list[int]:
         if self.lengths is None:

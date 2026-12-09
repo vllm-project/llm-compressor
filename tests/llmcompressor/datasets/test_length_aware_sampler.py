@@ -47,13 +47,12 @@ class TestTokenAwareSampler:
 @pytest.mark.unit
 class TestLengthAwareSampler:
     def test_orders_by_descending_length(self):
-        lengths = {0: 100, 1: 300, 2: 200}
-        sampler = LengthAwareSampler([0, 1, 2], lengths, batch_size=1)
+        sampler = LengthAwareSampler(_dataset([100, 300, 200]), batch_size=1)
         assert list(sampler) == [[1], [2], [0]]
 
     def test_token_budget_groups_similar_lengths(self):
-        lengths = {i: length for i, length in enumerate([100, 150, 200, 250])}
-        sampler = LengthAwareSampler(list(range(4)), lengths, max_length_spread=1.0)
+        lengths = [100, 150, 200, 250]
+        sampler = LengthAwareSampler(_dataset(lengths), max_length_spread=1.0)
         sampler.set_token_budget(500)
         # descending 250, 200, 150, 100; a batch is size * longest
         # [250] (2*250>500 stops), then [200,150] (2*200=400<=500), then [100]
@@ -62,8 +61,7 @@ class TestLengthAwareSampler:
             assert len(batch) * longest <= 500 or len(batch) == 1
 
     def test_length_spread_limits_batches(self):
-        lengths = {0: 100, 1: 100, 2: 40}
-        sampler = LengthAwareSampler([0, 1, 2], lengths, max_length_spread=0.1)
+        sampler = LengthAwareSampler(_dataset([100, 100, 40]), max_length_spread=0.1)
         sampler.set_token_budget(1000)
         # 40 is more than 10% shorter than 100, so it cannot join their batch
         assert list(sampler) == [[0, 1], [2]]

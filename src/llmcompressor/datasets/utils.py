@@ -320,35 +320,14 @@ def _make_sampler(
     if num_samples is None:
         num_samples = len(dataset)
 
-    indices = list(range(num_samples))
-    lengths = _get_sample_lengths(args, dataset, indices)
     batch_size = 1 if args.batch_size == "auto" else args.batch_size
+    # only a truncation collator truncates to max_seq_length, so only then is a sample's
+    # counted length capped
+    max_seq_length = args.max_seq_length if args.data_collator == "truncation" else None
 
-    return dataset, LengthAwareSampler(indices, lengths, batch_size)
-
-
-def _get_sample_lengths(
-    args: DatasetArguments, dataset: Dataset, indices: list[int]
-) -> dict[int, int] | None:
-    """
-    Read the number of tokens of each selected sample from its `input_ids`, capped at
-    `max_seq_length` when the truncation collator will truncate to it.
-
-    :return: length by dataset index, or None if lengths cannot be read
-    """
-    for column in ("input_ids", "decoder_input_ids"):
-        if column in dataset.column_names:
-            values = dataset.select(indices)[column]
-            lengths = {index: len(values[i]) for i, index in enumerate(indices)}
-            break
-    else:
-        logger.warning(f"Could not find input ids in {dataset.column_names}")
-        return None
-
-    max_seq_length = args.max_seq_length
-    if args.data_collator == "truncation" and max_seq_length is not None:
-        lengths = {index: min(n, max_seq_length) for index, n in lengths.items()}
-    return lengths
+    return dataset, LengthAwareSampler(
+        dataset, num_samples, batch_size, max_seq_length=max_seq_length
+    )
 
 
 class DataCollatorWithTruncation:
