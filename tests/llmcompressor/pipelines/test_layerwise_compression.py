@@ -151,7 +151,9 @@ def test_kv_cache_only_calibration_does_not_pack_weights(tmp_path, calibration_m
         sequential_targets=["LlamaDecoderLayer"],
         stage_weights_in_pinned_memory=False,
     )
-    torch.testing.assert_close(model.model.layers[0].self_attn.q_proj.weight, expected)
+    torch.testing.assert_close(
+        model.model.layers[0].self_attn.q_proj.weight.cpu(), expected
+    )
     assert hasattr(model, "ct_decompress_hook")
     with torch.no_grad():
         assert torch.isfinite(model(**next(iter(data))).logits).all()
