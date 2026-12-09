@@ -103,9 +103,16 @@ def _grid_search_observer(
     )
     best_min = min_vals.clone()
     best_max = max_vals.clone()
-    # Eager patience is shared across the tensor: improvement by any qparam
-    # resets the counter for every qparam. Triton always evaluates the full grid.
-    no_improve_count = 0
+    # Eager patience is tracked per qparam so that one qparam's search cannot be
+    # extended by another's improvements — with the per-token MSE search, a
+    # token's result must not depend on the tokens batched alongside it. A qparam
+    # that sees `patience` consecutive candidates without improvement keeps its
+    # best candidate and stops searching. Triton always evaluates the full grid.
+    no_improve_count = (
+        torch.zeros(min_vals.shape, dtype=torch.int32, device=min_vals.device)
+        if patience > 0
+        else None
+    )
 
     grid_points = _make_grid_points(maxshrink, grid, grid_type)
     for p in grid_points:
@@ -123,15 +130,15 @@ def _grid_search_observer(
         )
 
         improved = error < best_error
-        if torch.any(improved):
-            best_error = torch.where(improved, error, best_error)
-            best_min = torch.where(improved, shrink_min, best_min)
-            best_max = torch.where(improved, shrink_max, best_max)
-            no_improve_count = 0
-        else:
-            no_improve_count += 1
-            # Zero patience disables early stopping and scans the full grid.
-            if patience > 0 and no_improve_count >= patience:
+        if no_improve_count is not None:
+            # qparams that exhausted their patience keep the best candidate found
+            improved = improved & (no_improve_count < patience)
+        best_error = torch.where(improved, error, best_error)
+        best_min = torch.where(improved, shrink_min, best_min)
+        best_max = torch.where(improved, shrink_max, best_max)
+        if no_improve_count is not None:
+            no_improve_count = torch.where(improved, 0, no_improve_count + 1)
+            if bool((no_improve_count >= patience).all()):
                 break
 
     return best_min, best_max

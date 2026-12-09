@@ -11,7 +11,7 @@ from llmcompressor.observers.grid_search import (
     _grid_search_observer,
     _resolve_grid_type,
 )
-from llmcompressor.observers.helpers import ema_reduce
+from llmcompressor.observers.helpers import ema_reduce, resolve_averaging_constant
 
 __all__ = ["MovingAverageMSEObserver"]
 
@@ -38,8 +38,10 @@ class MemorylessMSEObserver(Observer):
             powers of two starting at 1 and stop before shrinking past
             ``1 - maxshrink``. Defaults to ``0.20``.
         patience (int): Number of consecutive candidates without strict
-            improvement before early stopping in the eager implementation.
-            Triton always evaluates the full grid. ``0`` scans the full grid.
+            improvement before a qparam stops searching early in the eager
+            implementation. Patience is tracked per quantization group, so one
+            group's search cannot be extended by another's improvements. Triton
+            always evaluates the full grid. ``0`` scans the full grid.
             Defaults to ``5``.
         grid (float): Search resolution and candidate budget. For a linear
             grid, adjacent multipliers differ by ``1 / grid``. For an
@@ -59,8 +61,10 @@ class MemorylessMSEObserver(Observer):
             largest absolute observed value in that quantization group.
             Defaults to ``False``.
         averaging_constant (float): Additional option for the moving-average
-            ``mse`` observer only. Controls how much each newly selected range
-            contributes to the running range; defaults to ``0.01``.
+            ``mse`` observer only. Weight of each token's newly selected range
+            in the running range, applied once per token; defaults to ``5e-6``,
+            which decays like the previous ``0.01`` per-batch default over a
+            2048-token sample. Values of at least ``1`` disable averaging.
     """
 
     _act_sync_dict = {}
@@ -117,8 +121,7 @@ class MovingAverageMSEObserver(Observer):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # per-token default, equivalent to ~0.01 over a 2048-token sample
-        self.avg_constant = self.args.observer_kwargs.get("averaging_constant", 5e-6)
+        self.avg_constant = resolve_averaging_constant(self.args.observer_kwargs)
         observer_kwargs = self.args.observer_kwargs
         self.maxshrink = observer_kwargs.get("maxshrink", 0.20)
         self.patience = observer_kwargs.get("patience", 5)
@@ -138,6 +141,22 @@ class MovingAverageMSEObserver(Observer):
             )
 
     def update_statistics_from_observed(self, observed: torch.Tensor) -> None:
+        if self.avg_constant >= 1.0:
+            # a constant of 1 disables averaging: search the whole observation at
+            # once, as this observer did before searches became per token
+            self.min_vals, self.max_vals = _grid_search_observer(
+                observed,
+                self.args,
+                self.maxshrink,
+                self.patience,
+                self.grid,
+                self.norm,
+                expand=self.expand,
+                magnitude_normalization=self.magnitude_normalization,
+                grid_type=self.grid_type,
+            )
+            return
+
         # add a leading singleton so the grid search reduces only over the group,
         # returning the optimal range of each token rather than of the whole batch
         min_vals, max_vals = _grid_search_observer(

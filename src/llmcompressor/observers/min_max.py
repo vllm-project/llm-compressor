@@ -2,7 +2,7 @@ import torch
 from torch import distributed as dist
 
 from llmcompressor.observers.base import MinMaxTuple, Observer
-from llmcompressor.observers.helpers import ema_reduce
+from llmcompressor.observers.helpers import ema_reduce, resolve_averaging_constant
 
 __all__ = ["MemorylessMinMaxObserver", "StaticMinMaxObserver", "MinMaxObserver"]
 
@@ -56,10 +56,15 @@ class MinMaxObserver(Observer):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # per-token default, equivalent to ~0.01 over a 2048-token sample
-        self.avg_constant = self.args.observer_kwargs.get("averaging_constant", 5e-6)
+        self.avg_constant = resolve_averaging_constant(self.args.observer_kwargs)
 
     def update_statistics_from_observed(self, observed: torch.Tensor) -> None:
+        if self.avg_constant >= 1.0:
+            # a constant of 1 disables averaging: keep the min/max of the whole
+            # observation, as this observer did before updates became per token
+            self.min_vals, self.max_vals = _get_min_max(observed)
+            return
+
         # per-token min/max, keeping the observation (token) dimension
         min_vals = torch.amin(observed, dim=-1)
         max_vals = torch.amax(observed, dim=-1)

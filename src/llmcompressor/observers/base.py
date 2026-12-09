@@ -109,6 +109,14 @@ class Observer(InternalModule, RegistryMixin):
             self.has_statistics
         ), "No statistics available. Call observer(value) first."
 
+        observed_dtype = getattr(self, "_observed_dtype", None)
+        if observed_dtype is not None and observed_dtype.is_floating_point:
+            # per-token moving averages accumulate above the observed precision
+            # so sub-resolution updates are not rounded away; restore the
+            # observed dtype before computing qparams
+            self.min_vals = self.min_vals.to(dtype=observed_dtype)
+            self.max_vals = self.max_vals.to(dtype=observed_dtype)
+
         global_scale = self.get_global_scale()
 
         scale, zero_point = calculate_qparams(
@@ -138,6 +146,9 @@ class Observer(InternalModule, RegistryMixin):
             return self
 
         observed = flatten_for_calibration(observed, self.base_name, self.args)
+        # remembered so get_qparams can cast accumulated statistics back to the
+        # dtype of the observations (moving averages accumulate at fp32)
+        self._observed_dtype = observed.dtype
         self.update_statistics_from_observed(observed)
 
         self.fusion_handler.get_fused_statistics()

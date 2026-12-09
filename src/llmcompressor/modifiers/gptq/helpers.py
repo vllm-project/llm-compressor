@@ -74,9 +74,7 @@ def accumulate_hessian(
             )
             inp = unfold(inp).permute([1, 0, 2]).flatten(1)
 
-    # count the token observations that enter the Hessian, not the batch rows, so the
-    # normalized Hessian does not depend on the calibration batch size or packing
-    num_samples += inp.shape[-1]
+    num_samples += inp.shape[-1]  # num_samples == kept_tokens
     inp = math.sqrt(2) * inp.to(dtype=GPTQ_PRECISION)
     hessian += inp.matmul(inp.t())
     return hessian, num_samples
@@ -104,7 +102,10 @@ def prepare_batch(
     for module in batch:
         hessian = hessians_by_module.pop(module)
         num_samples = num_samples_by_module.pop(module).to(device=hessian.device)
-        hessian_list.append(hessian / num_samples)
+        # a fully masked batch or an empty MoE input accumulates zero tokens;
+        # keep its zero Hessian as zero — caught as dead columns downstream —
+        # rather than dividing by zero into NaN
+        hessian_list.append(hessian / num_samples.clamp(min=1))
     hessians = torch.stack(hessian_list)
     del hessian_list
 

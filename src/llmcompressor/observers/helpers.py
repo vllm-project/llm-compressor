@@ -7,6 +7,8 @@ effects and understanding model behavior during quantization and
 pruning operations.
 """
 
+import warnings
+
 import torch
 from compressed_tensors.quantization import QuantizationArgs, QuantizationStrategy
 from compressed_tensors.quantization.utils import (
@@ -21,6 +23,7 @@ __all__ = [
     "flatten_for_calibration",
     "fuse_weight_observers",
     "ema_reduce",
+    "resolve_averaging_constant",
     "ACTIVATION_OBS",
 ]
 
@@ -232,32 +235,74 @@ def ema_reduce(
         for token in per_token:
             value = lerp(value, token, averaging_constant)
 
+    The running statistic is kept at fp32 or higher even for low-precision
+    observations, so that a single token's update — which can be smaller than the
+    resolution of the observed dtype — is not rounded away. `get_qparams` casts
+    the statistic back to the observed dtype.
+
     :param prior: running statistic before this observation, or None if the first
     :param per_token: per-token statistics of shape (num_tokens, *qparam_shape)
     :param averaging_constant: moving-average weight of each token
     :return: the updated running statistic of shape (*qparam_shape)
     """
     num_tokens = per_token.size(0)
-    # averaging produces fractional values, so integer observations become float
-    dtype = per_token.dtype if per_token.is_floating_point() else torch.float32
-    per_token = per_token.float()
+    # averaging produces fractional values, so integer observations become float;
+    # bf16/fp16 statistics would round away the sub-resolution per-token updates
+    # of the default constant, stalling the average and making the result depend
+    # on how tokens are batched
+    dtype = torch.promote_types(per_token.dtype, torch.float32)
+    per_token = per_token.to(dtype=dtype)
 
     if averaging_constant >= 1.0:
-        # keep only the most recent token, matching the non-averaging update
-        return per_token[-1].to(dtype=dtype)
+        # a weight of 1 keeps only the most recent token. The averaging observers
+        # never reach this branch: they treat a constant >= 1 as "no averaging"
+        # and keep the statistic of the whole observation, which is what the
+        # pre-per-token observers did for averaging_constant == 1.0.
+        return per_token[-1]
 
     # token t (counting from the last) carries weight averaging_constant * decay**t
     decay = 1.0 - averaging_constant
     exponents = torch.arange(num_tokens - 1, -1, -1, device=per_token.device)
-    weights = averaging_constant * decay ** exponents.float()
+    weights = averaging_constant * decay ** exponents.to(dtype=dtype)
 
     if prior is None:
         # the first token initializes the statistic, so it keeps the leftover weight
         weights[0] = decay ** (num_tokens - 1)
         result = torch.zeros_like(per_token[0])
     else:
-        result = decay**num_tokens * prior.float()
+        result = decay**num_tokens * prior.to(dtype=dtype)
 
     weights = weights.reshape(num_tokens, *([1] * (per_token.dim() - 1)))
     result = result + (weights * per_token).sum(dim=0)
-    return result.to(dtype=dtype)
+    return result
+
+
+def resolve_averaging_constant(observer_kwargs: dict) -> float:
+    """
+    Resolve ``averaging_constant`` for a moving-average observer, warning when it
+    is set explicitly.
+
+    The moving average is applied once per token rather than once per calibration
+    batch, so a value tuned for the previous per-batch semantics (e.g. ``0.01``)
+    now weights *every token* that heavily: a single 2048-token sample would
+    leave the prior statistic with a weight of ``0.99 ** 2048``. The default
+    keeps the decay of the old ``0.01`` per-batch default over a 2048-token
+    sample.
+
+    :param observer_kwargs: the observer's resolved observer_kwargs
+    :return: the moving-average weight applied to each token
+    """
+    if "averaging_constant" in observer_kwargs:
+        warnings.warn(
+            f"averaging_constant={observer_kwargs['averaging_constant']!r} is "
+            "applied once per token instead of once per calibration batch; a "
+            "value tuned for the previous per-batch semantics (e.g. 0.01) will "
+            "behave much more aggressively under per-token updates. The "
+            "per-token default is 5e-6, which decays like 0.01 over a "
+            "2048-token sample.",
+            UserWarning,
+            stacklevel=2,
+        )
+        return observer_kwargs["averaging_constant"]
+    # per-token default, equivalent to ~0.01 over a 2048-token sample
+    return 5e-6

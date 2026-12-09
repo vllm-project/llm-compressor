@@ -47,9 +47,11 @@ class IMatrixMSEObserver(Observer):
         maxshrink (float): Maximum fraction of range to shrink. Defaults to
             ``0.95``.
         patience (int): Number of consecutive candidates without a strict
-            improvement before early stopping in the eager implementation.
-            Triton always evaluates the full grid. ``0`` runs the full eager
-            search. Defaults to ``5``.
+            improvement before a qparam stops searching early in the eager
+            implementation. Tracked per quantization group, so one group's
+            search cannot be extended by another's improvements. Triton always
+            evaluates the full grid. ``0`` runs the full eager search.
+            Defaults to ``5``.
         grid (float): Linear grid resolution or exponential candidate budget.
             Defaults to ``100``.
         norm (float): Power applied to absolute QDQ error before importance

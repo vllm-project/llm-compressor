@@ -17,7 +17,7 @@ def _load(name, base_name, strategy, **observer_kwargs):
     return Observer.load_from_registry(name, base_name=base_name, args=args)
 
 
-def _samples(base_name, lengths, hidden=32, num_heads=4, head_dim=8):
+def _samples(base_name, lengths, hidden=32, num_heads=4, head_dim=8, dtype=None):
     torch.manual_seed(0)
     samples = []
     for index, length in enumerate(lengths):
@@ -26,7 +26,7 @@ def _samples(base_name, lengths, hidden=32, num_heads=4, head_dim=8):
             shape = (1, num_heads, length, head_dim)
         else:
             shape = (1, length, hidden)
-        samples.append((torch.randn(shape, dtype=torch.float64) * scale))
+        samples.append((torch.randn(shape, dtype=dtype or torch.float64) * scale))
     return samples
 
 
@@ -36,6 +36,7 @@ def _seq_dim(base_name):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("name", ["minmax", "mse"])
+@pytest.mark.parametrize("dtype", [torch.float64, torch.bfloat16])
 @pytest.mark.parametrize(
     "base_name,strategy",
     [
@@ -47,11 +48,13 @@ def _seq_dim(base_name):
 )
 @pytest.mark.parametrize("batch_size", [2, 4])
 def test_moving_average_independent_of_batch_size(
-    name, base_name, strategy, batch_size
+    name, base_name, strategy, batch_size, dtype
 ):
     # the same samples, of the same length, give the same statistics whether observed
-    # one at a time or concatenated along the batch dimension
-    samples = _samples(base_name, [7] * 8)
+    # one at a time or concatenated along the batch dimension. The running average
+    # is accumulated at fp32 even for low-precision observations, so equality holds
+    # at bf16 too, where rounding the statistic after every batch would not.
+    samples = _samples(base_name, [7] * 8, dtype=dtype)
 
     one_at_a_time = _load(name, base_name, strategy, averaging_constant=0.1)
     for sample in samples:
@@ -67,15 +70,18 @@ def test_moving_average_independent_of_batch_size(
 
 @pytest.mark.unit
 @pytest.mark.parametrize("name", ["minmax", "mse"])
+@pytest.mark.parametrize("dtype", [torch.float64, torch.bfloat16])
 @pytest.mark.parametrize(
     "base_name,strategy", [("input", "tensor"), ("k", "tensor"), ("v", "attn_head")]
 )
 @pytest.mark.parametrize("lengths", [[7, 7, 7, 7], [3, 11, 1, 6]])
-def test_moving_average_independent_of_packing(name, base_name, strategy, lengths):
+def test_moving_average_independent_of_packing(
+    name, base_name, strategy, lengths, dtype
+):
     # samples of different lengths packed into one row (concatenated along the sequence
     # dimension) give the same statistics as observing them one at a time, with no
     # need to tell the observer where the samples begin
-    samples = _samples(base_name, lengths)
+    samples = _samples(base_name, lengths, dtype=dtype)
     seq_dim = _seq_dim(base_name)
 
     one_at_a_time = _load(name, base_name, strategy, averaging_constant=0.1)
@@ -113,6 +119,33 @@ def test_other_minmax_observers_observe_whole_batch(name):
 
     assert observer.min_vals.item() == -3.0
     assert observer.max_vals.item() == 5.0
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", ["minmax", "mse"])
+def test_moving_average_advances_below_observed_dtype_resolution(name):
+    # The default per-token constant moves a statistic of magnitude 1 by
+    # ~0.0013 per 256-token batch, below bf16's half-ULP of 0.0039: rounding the
+    # running average back to bf16 after every batch would discard each update
+    # and stall the statistic at its initialization, and larger batches would
+    # advance while batch_size=1 stalls. The average is instead accumulated at
+    # fp32 and only cast back to the observed dtype when qparams are computed.
+    length = 256
+    observed = torch.ones((1, length, 2), dtype=torch.bfloat16)
+    observed[..., 0] = -1.0
+
+    observer = _load(name, "input", "tensor")  # default averaging_constant 5e-6
+    observer(observed)
+    for _ in range(3):
+        observer(2 * observed)
+
+    assert observer.min_vals.dtype == torch.float32
+    assert observer.max_vals.dtype == torch.float32
+    # the first call initializes from the first batch; the next 768 tokens pull
+    # toward the shifted range, leaving the initial value with decay ** 768
+    expected = 2.0 - (1.0 - 5e-6) ** 768
+    assert torch.allclose(observer.max_vals, torch.tensor(expected), rtol=1e-4)
+    assert torch.allclose(observer.min_vals, torch.tensor(-expected), rtol=1e-4)
 
 
 @pytest.mark.unit

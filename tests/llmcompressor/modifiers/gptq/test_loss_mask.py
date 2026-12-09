@@ -6,7 +6,11 @@ from transformers import AutoModelForCausalLM
 from llmcompressor import oneshot
 from llmcompressor.core import active_session, reset_session
 from llmcompressor.modifiers.gptq import GPTQModifier
-from llmcompressor.modifiers.gptq.helpers import accumulate_hessian, make_empty_hessian
+from llmcompressor.modifiers.gptq.helpers import (
+    accumulate_hessian,
+    make_empty_hessian,
+    prepare_batch,
+)
 
 
 def _accumulate(inp, module, mask=None):
@@ -62,6 +66,31 @@ def test_conv1d_mask():
 
     expected, _ = _accumulate(inp[mask.bool()], module)
     torch.testing.assert_close(hessian, expected)
+
+
+@torch.no_grad()
+def test_zero_token_hessian_normalizes_to_zeros():
+    module = torch.nn.Linear(16, 8)
+    inp = torch.randn(2, 10, 16)
+    mask = torch.zeros(2, 10, dtype=torch.long)  # every token masked out
+
+    hessian, num_samples = _accumulate(inp, module, mask=mask)
+    assert num_samples == 0
+    assert torch.equal(hessian, torch.zeros(16, 16))
+
+    # an expert that no tokens were routed to also contributes zero observations
+    hessian, num_samples = _accumulate(torch.randn(0, 16), module)
+    assert num_samples == 0
+
+    # a module whose every token was masked must normalize to a zero Hessian
+    # (fully dead columns downstream) rather than to NaN
+    _, hessians, _, _, _ = prepare_batch(
+        [module],
+        [{"scale": torch.ones(1), "zero_point": torch.zeros(1), "global_scale": None}],
+        {module: hessian},
+        {module: num_samples},
+    )
+    assert torch.equal(hessians[0], torch.zeros(16, 16))
 
 
 def test_mask_shape_mismatch_raises():

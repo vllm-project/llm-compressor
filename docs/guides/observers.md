@@ -70,7 +70,7 @@ Best used for:
 - Most standard activation quantization scenarios with static/local quantization (FP8, NVFP4)
 
 #### [minmax](https://github.com/vllm-project/llm-compressor/blob/main/src/llmcompressor/observers/min_max.py)
-Computes min/max using an exponential moving average across observations, controlled by `averaging_constant`. This smooths out batch-to-batch variance while still adapting to new observations.
+Computes min/max using an exponential moving average applied once per token, controlled by `averaging_constant`. This smooths out token-to-token variance while still adapting to new observations, and makes the result independent of the calibration batch size and of how samples are packed into rows.
 
 Best used for:
 - Scenarios with static/local activation quantization where there are infrequent outliers we'd like to average out but MSE observers are too slow.
@@ -88,7 +88,7 @@ Best used when:
 - Minimizing quantization error is more important than calibration speed
 
 #### [mse](https://github.com/vllm-project/llm-compressor/blob/main/src/llmcompressor/observers/mse.py)
-Performs an MSE grid search and maintains a moving average of the resulting min/max values across observations, controlled by `averaging_constant`.
+Performs an MSE grid search per token and maintains a moving average of the resulting min/max values, applied once per token and controlled by `averaging_constant`. A token's selected range does not depend on the other tokens observed alongside it.
 
 Best used when:
 - Calibration accuracy is critical across multiple batches
@@ -222,24 +222,24 @@ Observers can be configured with optional keyword arguments via `QuantizationArg
 
 | Argument             | Default | Description |
 |----------------------|---------|-------------|
-| `averaging_constant` | `0.01`  | EMA weight for moving average observers. Only applies to `minmax`. Higher values weight recent observations more heavily. |
+| `averaging_constant` | `5e-6`  | EMA weight for the moving average, applied once per token. Only applies to `minmax`. Higher values weight recent tokens more heavily; the default decays like the previous `0.01` per-batch default over a 2048-token sample. Values >= 1 disable averaging and keep the observation's min/max. |
 
 ### MSE observers (`mse`, `memoryless_mse`)
 
 Both observers use the same search options described in the
 [`MemorylessMSEObserver` docstring](https://github.com/vllm-project/llm-compressor/blob/main/src/llmcompressor/observers/mse.py).
-`mse` additionally smooths successive ranges with `averaging_constant`;
+`mse` additionally smooths the per-token selected ranges with `averaging_constant`;
 `memoryless_mse` processes each observed tensor independently. The expanded
 observer inherits these options but overrides some defaults as described above.
 
 | Argument             | Default | Description |
 |----------------------|---------|-------------|
 | `maxshrink`          | `0.20`  | Maximum shrink amount in grid steps. Number of search steps is `int(maxshrink * grid)`. |
-| `patience`           | `5`     | Number of consecutive steps without strict improvement before early stopping in the eager implementation. Triton always evaluates the full grid. |
+| `patience`           | `5`     | Number of consecutive steps without strict improvement before a qparam stops searching early in the eager implementation. Tracked per quantization group, so one group's search cannot be extended by another's improvements. Triton always evaluates the full grid. |
 | `grid`               | `100.0` | Resolution of the shrink search. Higher values give finer granularity. |
 | `norm`               | `2.4`   | Exponent used when computing the error. `norm=2` approximates MSE. |
 | `expand`             | `1.0`   | Multiplier for the initial min/max range. Must be at least `1.0`; the NVFP4 expanded MSE observer defaults to `1.8`. |
-| `averaging_constant` | `0.01`  | EMA weight for moving average. Only applies to `mse`. |
+| `averaging_constant` | `5e-6`  | EMA weight for the moving average, applied once per token. Only applies to `mse`. Values >= 1 disable averaging and keep the observation's search result. |
 | `grid_type` | `None` | `"linear"`, `"exponential"`. default spacing is exponential when MX scales are generated (E8M0), linear otherwise. Exponential candidates are `1, 1/2, 1/4, ...`. |
 | `magnitude_normalization` | `False` | Multiply each powered error by `sqrt(w² + group_absmax²)`, where `group_absmax` is the maximum absolute observed weight in the quantization group. |
 
@@ -255,7 +255,7 @@ range, grid, norm, and patience.
 | Argument      | Default | Description |
 |---------------|---------|-------------|
 | `maxshrink`   | `0.95`  | Maximum shrink factor for the grid search. The search evaluates `int(maxshrink * grid)` shrink steps. |
-| `patience`    | `5`     | Number of consecutive steps without strict improvement before early stopping in the eager implementation. Triton always evaluates the full grid. |
+| `patience`    | `5`     | Number of consecutive steps without strict improvement before a qparam stops searching early in the eager implementation. Tracked per quantization group. Triton always evaluates the full grid. |
 | `grid`        | `100`   | Number of grid steps. Higher values give finer granularity at the cost of speed. |
 | `norm`        | `2.8`   | Exponent used when computing the importance-weighted error. |
 | `expand`      | `1.0`   | Multiplier for the initial min/max range. Must be at least `1.0`; `nvfp4_expanded_imatrix` defaults to `1.8`. |
@@ -327,7 +327,7 @@ quantization_stage:
         observer_kwargs:
           maxshrink: 0.1
           patience: 10
-          averaging_constant: 0.05
+          averaging_constant: 2.5e-5 # per-token; ~0.05 per 2048-token sample
           grid: 128.0
           norm: 2.0
         num_bits: 4
