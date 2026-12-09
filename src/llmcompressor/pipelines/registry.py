@@ -10,7 +10,7 @@ from llmcompressor.modifiers import Modifier
 
 if TYPE_CHECKING:
     from llmcompressor.args.dataset_arguments import DatasetArguments
-    from llmcompressor.pipelines.sequential.restructure import RestructureHandler
+    from llmcompressor.modeling.restructures import RestructureHandler
 
 __all__ = ["CalibrationPipeline"]
 

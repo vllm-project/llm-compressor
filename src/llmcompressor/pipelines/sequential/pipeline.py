@@ -11,6 +11,13 @@ from torch.utils.data.dataloader import DataLoader
 from tqdm import tqdm
 
 from llmcompressor.core import LifecycleCallbacks, active_session
+from llmcompressor.modeling.restructures import RestructureHandler
+from llmcompressor.modeling.restructures.offload import (
+    _submit_subgraph_staging,
+    onload_and_restructure_modules,
+    subgraph_offload_modules,
+    subgraph_stage_modules,
+)
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.pipelines.cache import IntermediatesCache
 from llmcompressor.pipelines.registry import CalibrationPipeline
@@ -25,15 +32,6 @@ from llmcompressor.pipelines.sequential.helpers import (
     partition_subgraphs,
     trace_graph,
     validate_subgraphs,
-)
-from llmcompressor.pipelines.sequential.offload import (
-    _submit_subgraph_staging,
-    onload_and_restructure_modules,
-    subgraph_offload_modules,
-    subgraph_stage_modules,
-)
-from llmcompressor.pipelines.sequential.restructure import (
-    RestructureHandler,
 )
 from llmcompressor.utils.dev import get_main_device
 from llmcompressor.utils.helpers import DisableQuantization, calibration_forward_context

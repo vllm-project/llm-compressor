@@ -39,13 +39,14 @@ from llmcompressor.args import parse_args
 from llmcompressor.core.session_functions import active_session
 from llmcompressor.datasets import get_calibration_dataloader
 from llmcompressor.entrypoints.utils import post_process, pre_process
-from llmcompressor.modeling.moe.context import moe_calibration_context
-from llmcompressor.modeling.moe.linearize import get_non_linearized_moes, linearize_moe
+from llmcompressor.modeling.restructures import RestructureHandler
+from llmcompressor.modeling.restructures.moe.context import moe_calibration_context
+from llmcompressor.modeling.restructures.moe.linearize import (
+    get_non_linearized_moes,
+    linearize_moe,
+)
 from llmcompressor.modifiers.quantization.quantization.mixin import QuantizationMixin
 from llmcompressor.pipelines import CalibrationPipeline
-from llmcompressor.pipelines.sequential.restructure import (
-    RestructureHandler,
-)
 from llmcompressor.recipe import Recipe
 from llmcompressor.transformers.compression.mtp import (
     has_mtp_in_checkpoint,
@@ -309,7 +310,8 @@ class Oneshot:
         ):
             logger.warning(
                 "Detected an MoE model which has not been linearized. First load "
-                "model `with llmcompressor.modeling.moe.linearize.load_quantizable_moe`"
+                "model `with llmcompressor.modeling.restructures.moe.linearize."
+                "load_quantizable_moe`"
                 " before passing to `oneshot`. Falling back to post-load linearization."
             )
             linearize_moe(self.model)

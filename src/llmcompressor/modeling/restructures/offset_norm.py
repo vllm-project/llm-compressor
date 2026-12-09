@@ -1,5 +1,5 @@
 """
-Calibration restructuring for offset-norm layers.
+Temporary calibration restructuring and restoration for offset-norm layers.
 
 Some architectures (Gemma, Qwen3Next) use an offset normalization pattern where
 the forward pass computes ``output * (1 + weight)`` instead of the standard
@@ -21,7 +21,7 @@ from abc import ABC, abstractmethod
 import torch
 from compressed_tensors.registry import RegistryMixin, standardize_lookup_name
 
-from llmcompressor.modeling.module_restructure import (
+from llmcompressor.modeling.restructures.base import (
     ModuleRestructure,
     replace_module_references,
     transfer_module_state,

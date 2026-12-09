@@ -14,6 +14,7 @@ from transformers import LlamaConfig, LlamaForCausalLM
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import Event, EventType, State, create_session
 from llmcompressor.entrypoints.oneshot import Oneshot
+from llmcompressor.modeling.restructures import RestructureHandler
 from llmcompressor.modifiers import ModifierFactory
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.qad import QADModifier
@@ -21,7 +22,6 @@ from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.modifiers.transform.awq import AWQModifier
 from llmcompressor.pipelines.cache import IntermediatesCache, IntermediateValue
 from llmcompressor.pipelines.sequential.pipeline import SequentialPipeline
-from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 from llmcompressor.utils.dev import get_main_device
 from llmcompressor.utils.helpers import DisableQuantization
 

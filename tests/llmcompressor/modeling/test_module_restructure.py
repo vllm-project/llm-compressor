@@ -5,7 +5,7 @@ from compressed_tensors.quantization import (
     initialize_module_for_quantization,
 )
 
-from llmcompressor.modeling.module_restructure import transfer_module_state
+from llmcompressor.modeling.restructures.base import transfer_module_state
 from llmcompressor.utils.helpers import DisableQuantization
 
 

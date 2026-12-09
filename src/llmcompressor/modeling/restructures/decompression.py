@@ -1,11 +1,11 @@
-"""Restore compressed input modules before initializing new compression recipes."""
+"""Decompress checkpoints on meta, then repeat on their onloaded source weights."""
 
 import torch
 from compressed_tensors.compressors import decompress_module
 from compressed_tensors.quantization import QuantizationMetadata, QuantizationStatus
 from torch.nn import Embedding, Linear, Module, Parameter
 
-from llmcompressor.modeling.module_restructure import (
+from llmcompressor.modeling.restructures.base import (
     ModuleRestructure,
     transfer_module_state,
 )

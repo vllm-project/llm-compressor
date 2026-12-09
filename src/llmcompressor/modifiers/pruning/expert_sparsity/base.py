@@ -28,8 +28,8 @@ from torch import distributed as dist
 from transformers import PreTrainedModel
 
 from llmcompressor.core import Event, State
-from llmcompressor.modeling.moe.helpers import MoEConfig
-from llmcompressor.modeling.moe.linear_experts import ExpertMLP
+from llmcompressor.modeling.restructures.moe.helpers import MoEConfig
+from llmcompressor.modeling.restructures.moe.linear_experts import ExpertMLP
 from llmcompressor.modifiers import Modifier
 from llmcompressor.modifiers.pruning.expert_sparsity.utils import (
     get_experts_router,

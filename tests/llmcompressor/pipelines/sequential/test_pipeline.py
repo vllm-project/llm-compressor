@@ -2,8 +2,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import torch
 
-import llmcompressor.pipelines.sequential.offload as offload
-from llmcompressor.pipelines.sequential.restructure import RestructureHandler
+import llmcompressor.modeling.restructures.offload as offload
+from llmcompressor.modeling.restructures import RestructureHandler
 
 
 def test_submit_subgraph_staging_runs_for_disjoint_modules(monkeypatch):

@@ -9,8 +9,8 @@ from torch.utils.data import DataLoader
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import active_session
+from llmcompressor.modeling.restructures import RestructureHandler
 from llmcompressor.pipelines.sequential.pipeline import SequentialPipeline
-from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 
 # known signal and noise for predictable SQNR
 SIGNAL = torch.tensor([[1.0, 2.0, 3.0, 4.0]])

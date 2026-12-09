@@ -16,15 +16,15 @@ from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts
 
 from llmcompressor import oneshot
 from llmcompressor.core import State
-from llmcompressor.modeling.decompression import DecompressionRestructure
-from llmcompressor.modeling.moe.linear_experts import LinearExperts2D
-from llmcompressor.modeling.moe.linearize import linearize_moe
-from llmcompressor.modifiers.gptq import GPTQModifier
-from llmcompressor.modifiers.quantization import QuantizationModifier
-from llmcompressor.pipelines.sequential.offload import (
+from llmcompressor.modeling.restructures import RestructureHandler
+from llmcompressor.modeling.restructures.decompression import DecompressionRestructure
+from llmcompressor.modeling.restructures.moe.linear_experts import LinearExperts2D
+from llmcompressor.modeling.restructures.moe.linearize import linearize_moe
+from llmcompressor.modeling.restructures.offload import (
     onload_and_restructure_modules,
 )
-from llmcompressor.pipelines.sequential.restructure import RestructureHandler
+from llmcompressor.modifiers.gptq import GPTQModifier
+from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.utils.helpers import DisableQuantization
 
 

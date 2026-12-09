@@ -19,6 +19,7 @@ from transformers import (
 from llmcompressor import oneshot
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import active_session
+from llmcompressor.modeling.restructures import RestructureHandler
 from llmcompressor.modifiers import Modifier
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.quantization import QuantizationModifier
@@ -42,7 +43,6 @@ from llmcompressor.pipelines.sequential.helpers import (
     topological_partition,
 )
 from llmcompressor.pipelines.sequential.pipeline import SequentialPipeline
-from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 from llmcompressor.utils.dev import get_main_device
 from tests.testing_utils import requires_gpu
 

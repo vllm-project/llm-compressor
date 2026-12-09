@@ -1,3 +1,5 @@
+"""Restructure interface and direct module-state transfer utilities."""
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -7,7 +9,13 @@ from torch.nn import Module
 
 
 class ModuleRestructure(ABC):
-    """Apply one model-wide restructure and repeat it on selected real sources."""
+    """Define a conversion on meta targets and their retained real sources.
+
+    Target restructuring runs once, before modifier initialization and tracing.
+    Source restructuring runs for each subgraph after its sources are onloaded.
+    Temporary conversions can implement ``restore`` to recover the native module
+    before offload; permanent conversions inherit the no-op implementation.
+    """
 
     @abstractmethod
     def restructure_targets(
@@ -15,7 +23,12 @@ class ModuleRestructure(ABC):
         model: Module,
         mapping: dict[Module, dict],
     ) -> Module:
-        """Restructure the meta model and record operations on retained sources."""
+        """Restructure the meta model and return its possibly replaced root.
+
+        ``mapping`` is the handler's shared target-to-source dictionary. Register
+        this operation in an entry's ``restructures`` list. A replacement must
+        move its entry to the new target and update any child entries it replaces.
+        """
 
     @abstractmethod
     def restructure_and_transfer_sources(
@@ -26,9 +39,12 @@ class ModuleRestructure(ABC):
     ) -> None:
         """Restructure onloaded sources and transfer state to initialized targets.
 
-        An in-place operation can defer transfer to a later restructure in the entry.
-        Release the entry's source after transfer. Temporary restructures own any
-        source modules they retain for restoration.
+        ``targets`` contains only pending entries registered for this operation.
+        Modify their sources, then transfer direct tensor state into the existing
+        live targets, preserving modifier hooks and target module identities.
+        Delete each entry's ``source`` after transfer; temporary restructures own
+        any sources they retain for restoration. ``offload_kwargs`` carries cache
+        settings keyed by FQN, including settings for newly generated children.
         """
 
     def restore(
@@ -36,7 +52,12 @@ class ModuleRestructure(ABC):
         model: Module,
         modules: dict[str, Module],
     ) -> Module:
-        """Restore temporary conversions, leaving permanent restructures unchanged."""
+        """Restore temporary conversions within the supplied FQN-to-module dict.
+
+        Update both the model and ``modules`` when replacing a target, so the next
+        offload operates on the restored object. Tensor residency is managed by
+        the pipeline's onload/offload helpers. Return the possibly replaced root.
+        """
         return model
 
 
