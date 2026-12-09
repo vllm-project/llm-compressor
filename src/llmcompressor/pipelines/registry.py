@@ -10,6 +10,7 @@ from llmcompressor.modifiers import Modifier
 
 if TYPE_CHECKING:
     from llmcompressor.args.dataset_arguments import DatasetArguments
+    from llmcompressor.modeling.restructures import RestructureHandler
 
 __all__ = ["CalibrationPipeline"]
 
@@ -21,6 +22,7 @@ class CalibrationPipeline(ABC, RegistryMixin):
         model: torch.nn.Module,
         dataloader: DataLoader,
         dataset_args: "DatasetArguments",
+        restructure_handler: "RestructureHandler",
     ):
         raise NotImplementedError()
 
@@ -36,6 +38,10 @@ class CalibrationPipeline(ABC, RegistryMixin):
         :param user: pipeline name passed by user
         :return: CalibrationPipeline instance to be called with data (if not datafree)
         """
+        if not modifiers:
+            logger.warning("No modifiers, defaulting to datafree pipeline")
+            return cls.load_from_registry("datafree")
+
         user = standardize_lookup_name(user) if user else None
         inferred = standardize_lookup_name(cls._infer_pipeline(modifiers))
         independent = standardize_lookup_name("independent")
@@ -73,14 +79,19 @@ class CalibrationPipeline(ABC, RegistryMixin):
     def _deferred_transform_precedes_quantization(
         modifiers: list[Modifier],
     ) -> str | None:
-        """Name a late-applied scaling transform followed by a quantizer."""
+        """Name a calibration-time transform followed by a quantizer."""
         from llmcompressor.modifiers.quantization.quantization import QuantizationMixin
         from llmcompressor.modifiers.transform.awq import AWQModifier
+        from llmcompressor.modifiers.transform.quip import QuIPModifier
         from llmcompressor.modifiers.transform.smoothquant import SmoothQuantModifier
+        from llmcompressor.modifiers.transform.spinquant import SpinQuantModifier
 
         transforms = []
         for modifier in modifiers:
-            if isinstance(modifier, (AWQModifier, SmoothQuantModifier)):
+            if isinstance(
+                modifier,
+                (AWQModifier, SmoothQuantModifier, QuIPModifier, SpinQuantModifier),
+            ):
                 transforms.append(type(modifier).__name__)
             elif transforms and isinstance(modifier, QuantizationMixin):
                 return ", ".join(transforms)

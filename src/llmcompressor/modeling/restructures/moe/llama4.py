@@ -1,9 +1,4 @@
 import torch
-from compressed_tensors.offload import (
-    get_cache_init_kwargs,
-    get_execution_device,
-    offload_module,
-)
 from transformers.activations import ACT2FN
 from transformers.models.llama4.configuration_llama4 import (
     Llama4Config,
@@ -11,8 +6,13 @@ from transformers.models.llama4.configuration_llama4 import (
 )
 from transformers.models.llama4.modeling_llama4 import Llama4TextExperts
 
-from llmcompressor.modeling.moe.context import get_calibrate_all_experts_flag
-from llmcompressor.modeling.moe.linear_experts import ExpertMLPWithGate, LinearExperts2D
+from llmcompressor.modeling.restructures.moe.context import (
+    get_calibrate_all_experts_flag,
+)
+from llmcompressor.modeling.restructures.moe.linear_experts import (
+    ExpertMLPWithGate,
+    LinearExperts2D,
+)
 from llmcompressor.utils.dev import skip_weights_initialize
 
 
@@ -39,7 +39,7 @@ class Llama4LinearExperts(LinearExperts2D):
         experts.has_bias = cls.has_bias
         experts.has_gate = cls.has_gate
 
-        construction_device = get_execution_device(experts)
+        construction_device = next(experts.parameters()).device
         with torch.device(construction_device), skip_weights_initialize():
             self = cls(
                 experts.num_experts,
@@ -55,11 +55,6 @@ class Llama4LinearExperts(LinearExperts2D):
             expert.copy_from_experts_module(experts, index)
 
         self._record_source_metadata(experts, config)
-
-        # copy offloading from original
-        offload_kwargs = get_cache_init_kwargs(experts)
-        for module in self.modules():
-            offload_module(module, **offload_kwargs)
 
         return self
 
