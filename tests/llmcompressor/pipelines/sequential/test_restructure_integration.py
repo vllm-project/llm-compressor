@@ -25,14 +25,15 @@ from transformers import LlamaConfig, LlamaForCausalLM, Qwen3MoeConfig
 from transformers.models.gemma2.modeling_gemma2 import Gemma2RMSNorm
 from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
 
-import llmcompressor.pipelines.sequential.offload as offload
+import llmcompressor.modeling.restructures.offload as offload
 import llmcompressor.pipelines.sequential.pipeline as sequential
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import create_session
-from llmcompressor.modeling.decompression import DecompressionRestructure
-from llmcompressor.modeling.moe.linear_experts import LinearExperts2D
-from llmcompressor.modeling.moe.linearize import linearize_moe
-from llmcompressor.modeling.offset_norm import (
+from llmcompressor.modeling.restructures import RestructureHandler
+from llmcompressor.modeling.restructures.decompression import DecompressionRestructure
+from llmcompressor.modeling.restructures.moe.linear_experts import LinearExperts2D
+from llmcompressor.modeling.restructures.moe.linearize import linearize_moe
+from llmcompressor.modeling.restructures.offset_norm import (
     CalibrationOffsetNorm,
     NormCalibrationModule,
     OffsetNormRestructure,
@@ -41,7 +42,6 @@ from llmcompressor.modifiers import Modifier
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.pipelines import IndependentPipeline
-from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 from llmcompressor.utils.dev import get_main_device
 from tests.testing_utils import requires_gpu, torchrun
 

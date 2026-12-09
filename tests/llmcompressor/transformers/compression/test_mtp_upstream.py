@@ -30,7 +30,7 @@ from transformers import (
 )
 
 from llmcompressor import oneshot, reset_session
-from llmcompressor.modeling.moe.linearize import linearize_moe
+from llmcompressor.modeling.restructures.moe.linearize import linearize_moe
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.transformers.compression.mtp import (
     _mtp_weights,

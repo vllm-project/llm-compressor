@@ -9,9 +9,9 @@ from transformers import LlamaConfig, LlamaForCausalLM
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import LifecycleCallbacks, create_session
+from llmcompressor.modeling.restructures import RestructureHandler
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.pipelines.basic import BasicPipeline, run_calibration
-from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 from llmcompressor.pytorch.utils.helpers import tensors_to_device
 from llmcompressor.utils.dev import get_main_device
 from llmcompressor.utils.helpers import DisableQuantization, calibration_forward_context

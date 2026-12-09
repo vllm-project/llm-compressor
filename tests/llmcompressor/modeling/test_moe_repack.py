@@ -16,12 +16,12 @@ from transformers.core_model_loading import (
     revert_weight_conversion,
 )
 
-from llmcompressor.modeling.moe.helpers import FusedExpertsProtocol
-from llmcompressor.modeling.moe.linear_experts import (
+from llmcompressor.modeling.restructures.moe.helpers import FusedExpertsProtocol
+from llmcompressor.modeling.restructures.moe.linear_experts import (
     CompressedFusedLinear,
     LinearExperts2D,
 )
-from llmcompressor.modeling.moe.linearize import linearize_moe, repack_moe
+from llmcompressor.modeling.restructures.moe.linearize import linearize_moe, repack_moe
 from llmcompressor.utils.dev import skip_weights_initialize
 
 
@@ -501,7 +501,7 @@ def test_llama4_from_experts_accepts_text_config(device):
     )
     from transformers.models.llama4.modeling_llama4 import Llama4TextExperts
 
-    from llmcompressor.modeling.moe.llama4 import Llama4LinearExperts
+    from llmcompressor.modeling.restructures.moe.llama4 import Llama4LinearExperts
 
     text_config = Llama4TextConfig(
         hidden_size=64,

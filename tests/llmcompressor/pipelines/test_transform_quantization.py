@@ -9,6 +9,7 @@ from transformers import LlamaConfig, LlamaForCausalLM
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import create_session
+from llmcompressor.modeling.restructures import RestructureHandler
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.modifiers.transform import (
@@ -19,7 +20,6 @@ from llmcompressor.modifiers.transform import (
     SpinQuantModifier,
 )
 from llmcompressor.pipelines import CalibrationPipeline
-from llmcompressor.pipelines.sequential.restructure import RestructureHandler
 from llmcompressor.utils.dev import get_main_device
 
 _MODULE_NAME = "model.layers.0.self_attn.q_proj"
