@@ -146,6 +146,7 @@ def test_dense_save_removes_packed_weight_metadata(tmp_path):
     oneshot(
         model=model,
         recipe=QuantizationModifier(scheme="W4A16", ignore=["lm_head"]),
+        layerwise_compression=True,
     )
     assert hasattr(model.model.layers[0].self_attn.q_proj, "weight_packed")
 

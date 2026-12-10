@@ -4,7 +4,6 @@ Tests that compression algorithms work correctly with disk-offloaded models.
 
 import pytest
 import torch
-from compressed_tensors import ModelCompressor
 from compressed_tensors.offload import get_device_map
 from compressed_tensors.quantization import (
     QuantizationArgs,
@@ -55,8 +54,6 @@ def dataset():
 
 
 def _get_weight_snapshot(model):
-    if hasattr(model, "ct_decompress_hook"):
-        ModelCompressor.from_pretrained_model(model).decompress_model(model)
     return {
         name: param.detach().clone().float().cpu()
         for name, param in model.named_parameters()

@@ -145,8 +145,6 @@ def _quantized_weights(num_masked, use_loss_mask):
         num_calibration_samples=4,
         max_seq_length=32,
         use_loss_mask=use_loss_mask,
-        # Compare GPTQ's unpacked weights, independently of checkpoint packing.
-        layerwise_compression=False,
     )
     weights = {
         name: module.weight.detach().clone()

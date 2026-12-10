@@ -163,12 +163,7 @@ def test_basic_pipeline_quantization_matches_direct_calibration():
                 LifecycleCallbacks.sequential_epoch_end(dict(candidate.named_modules()))
                 LifecycleCallbacks.calibration_end()
             else:
-                BasicPipeline()(
-                    candidate,
-                    dataloader,
-                    DatasetArguments(layerwise_compression=False),
-                    handler,
-                )
+                BasicPipeline()(candidate, dataloader, DatasetArguments(), handler)
                 assert not handler.mapping
             session.finalize()
 

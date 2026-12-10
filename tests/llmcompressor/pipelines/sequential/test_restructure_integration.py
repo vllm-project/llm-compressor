@@ -130,10 +130,7 @@ def _calibrate(model, handler, recipe, *, recompress=False):
     with create_session() as session:
         session.initialize(model=model, recipe=recipe, start=-1)
         sequential.SequentialPipeline()(
-            model,
-            DataLoader(_samples(), batch_size=None),
-            args,
-            handler,
+            model, DataLoader(_samples(), batch_size=None), args, handler
         )
         session.finalize()
     assert not handler.mapping
@@ -449,7 +446,6 @@ def test_independent_reuses_handler_without_replaying_restructures(
         sequential_targets=[type(model.model.layers[0]).__name__],
         sequential_targets_per_subgraph=1,
         propagate_error=True,
-        layerwise_compression=False,
     )
     with create_session() as session:
         session.initialize(

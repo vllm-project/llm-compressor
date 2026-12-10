@@ -360,11 +360,11 @@ class DatasetArguments(CustomDatasetArguments):
         },
     )
     layerwise_compression: bool = field(
-        default=True,
+        default=False,
         metadata={
-            "help": "Pack calibrated weights before offloading each subgraph. "
-            "Set False to defer packing until saving, or to avoid packing when "
-            "using save_compressed=False. Default True."
+            "help": "When True, each layer is compressed after propagation in the "
+            "sequential pipeline. Reduces peak memory by keeping only the "
+            "active layer decompressed. Default False."
         },
     )
 

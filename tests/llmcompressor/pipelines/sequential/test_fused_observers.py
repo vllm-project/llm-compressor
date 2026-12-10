@@ -104,6 +104,7 @@ def test_supported_fusion_boundaries(
         sequential_targets=targets,
         sequential_targets_per_subgraph=targets_per_subgraph,
         stage_weights_in_pinned_memory=False,
+        layerwise_compression=True,
     )
     assert all(not tensor.is_meta for tensor in model.state_dict().values())
     if scheme == "NVFP4A16":

@@ -1,4 +1,4 @@
-"""Exercise default layerwise packing through calibration and checkpoint saving."""
+"""Exercise layerwise packing through calibration and checkpoint saving."""
 
 import json
 from unittest.mock import Mock, patch
@@ -148,6 +148,7 @@ def test_kv_cache_only_calibration_does_not_pack_weights(tmp_path, calibration_m
         dataset=data,
         recipe=QuantizationModifier(kv_cache_scheme={"num_bits": 8, "type": "float"}),
         pipeline="sequential",
+        layerwise_compression=True,
         sequential_targets=["LlamaDecoderLayer"],
         stage_weights_in_pinned_memory=False,
     )
