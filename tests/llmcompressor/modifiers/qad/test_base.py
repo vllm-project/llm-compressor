@@ -240,7 +240,6 @@ def test_real_llama_sequential_pipeline(kind, scheme):
         }
     qad = QADModifier(num_epochs=1, lr=0.001)
     args = DatasetArguments(
-        layerwise_compression=False,
         sequential_targets=["LlamaDecoderLayer"],
         sequential_targets_per_subgraph=1,
     )
@@ -530,6 +529,7 @@ def test_quantized_weights_outside_targets_keep_quantizer_result(tmp_path, monke
             model=model,
             recipe=[quantizer, qad],
             pipeline="sequential",
+            layerwise_compression=True,
         )
     with create_session(), _capture_logs() as logs:
         entrypoint.apply_recipe_modifiers(calibration_dataloader=data)
@@ -551,7 +551,6 @@ def test_subgraph_targets_train_jointly(per_subgraph, expected):
     data = [{"input_ids": torch.randint(0, 64, (1, 8))} for _ in range(4)]
     qad = QADModifier(num_epochs=1, lr=0.001)
     args = DatasetArguments(
-        layerwise_compression=False,
         sequential_targets_per_subgraph=per_subgraph,
     )
     with create_session() as session:

@@ -211,6 +211,7 @@ def test_oneshot_recalibrates_packed_inputs_with_decompression_enabled(
             pipeline=pipeline,
             sequential_targets=["LlamaDecoderLayer"],
             layerwise_decompression=True,
+            layerwise_compression=True,
         )
         assert all(not tensor.is_meta for tensor in candidate.state_dict().values())
     torch.testing.assert_close(
