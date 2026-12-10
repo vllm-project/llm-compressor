@@ -840,7 +840,7 @@ def test_pipeline_resizes_batches_before_partitioning(
     mock_resize.return_value = resized
 
     dataset_args = DatasetArguments(batch_size=batch_size)
-    SequentialPipeline()(model, dataloader, dataset_args)
+    SequentialPipeline()(model, dataloader, dataset_args, RestructureHandler(model))
 
     # subgraphs are planned from the batches that will be calibrated on
     if batch_size == "auto":

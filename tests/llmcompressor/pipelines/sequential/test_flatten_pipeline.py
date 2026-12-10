@@ -14,6 +14,7 @@ from transformers import (
 from llmcompressor import oneshot
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.datasets.utils import DataCollatorWithFlattening
+from llmcompressor.modeling.restructures import RestructureHandler
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.pipelines.sequential import helpers, pipeline
 from llmcompressor.pipelines.sequential.helpers import resize_batches
@@ -72,7 +73,9 @@ def test_flattening_is_refused_with_autoround(monkeypatch):
 
     module, _ = _traced("flex_attention")
     with pytest.raises(ValueError, match="AutoRoundModifier"):
-        SequentialPipeline()(module, _packed_dataloader(), DatasetArguments())
+        SequentialPipeline()(
+            module, _packed_dataloader(), DatasetArguments(), RestructureHandler(module)
+        )
 
 
 @pytest.mark.unit
@@ -87,7 +90,9 @@ def test_sequential_pipeline_forbids_transformers_flattening_collator(monkeypatc
     )
     module, _ = _traced("flex_attention")
     with pytest.raises(ValueError, match='data_collator="flatten"'):
-        SequentialPipeline()(module, loader, DatasetArguments())
+        SequentialPipeline()(
+            module, loader, DatasetArguments(), RestructureHandler(module)
+        )
 
 
 def _calibrate(tmp_path, **oneshot_kwargs):
@@ -188,25 +193,66 @@ def test_auto_batching_preserves_custom_single_sample_collator():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("implementation", ["sdpa", "eager"])
-def test_packed_sequences_have_independent_logits(implementation):
+@pytest.mark.parametrize(
+    "implementation,device",
+    [
+        ("sdpa", "cpu"),
+        ("eager", "cpu"),
+        pytest.param(
+            "flex_attention",
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="FlexAttention requires CUDA"
+            ),
+        ),
+    ],
+)
+def test_packed_sequences_have_independent_logits(implementation, device):
     torch.manual_seed(0)
     config = LlamaConfig(
         vocab_size=24,
-        hidden_size=16,
-        intermediate_size=32,
+        hidden_size=64,
+        intermediate_size=128,
         num_attention_heads=2,
         num_key_value_heads=2,
         num_hidden_layers=2,
     )
-    model = AutoModelForCausalLM.from_config(
-        config, attn_implementation=implementation
-    ).eval()
+    model = (
+        AutoModelForCausalLM.from_config(config, attn_implementation=implementation)
+        .eval()
+        .to(device)
+    )
     collate = DataCollatorWithFlattening()
-    samples = [{"input_ids": [1, 2, 3]}, {"input_ids": [4, 5]}]
+
+    def pack(*samples):
+        return {key: value.to(device) for key, value in collate(samples).items()}
+
+    first = {"input_ids": [1, 2, 3]}
+    second = {"input_ids": [4, 5]}
+    changed_first = {"input_ids": [6, 7, 8]}
+    second_start = len(first["input_ids"])
+
     with torch.no_grad():
-        packed = model(**collate(samples), use_cache=False).logits
-        separate = torch.cat(
-            [model(**collate([s]), use_cache=False).logits for s in samples], dim=1
+        packed = pack(first, second)
+        changed = pack(changed_first, second)
+        packed_logits = model(**packed, use_cache=False).logits
+        changed_logits = model(**changed, use_cache=False).logits
+        separate_logits = torch.cat(
+            [
+                model(**pack(sample), use_cache=False).logits
+                for sample in (first, second)
+            ],
+            dim=1,
         )
-    torch.testing.assert_close(packed, separate)
+        torch.testing.assert_close(packed_logits, separate_logits, atol=1e-5, rtol=1e-4)
+        torch.testing.assert_close(
+            packed_logits[:, second_start:], changed_logits[:, second_start:]
+        )
+
+        # Remove the sequence boundary to verify that changing the first sample
+        # would affect the second if cross-sequence attention were allowed.
+        positions = torch.arange(packed["input_ids"].size(1), device=device)[None, :]
+        packed["position_ids"] = changed["position_ids"] = positions
+        unmasked = model(**packed, use_cache=False).logits[:, second_start:]
+        unmasked_changed = model(**changed, use_cache=False).logits[:, second_start:]
+        assert not torch.allclose(unmasked, unmasked_changed, atol=1e-5, rtol=1e-4)
