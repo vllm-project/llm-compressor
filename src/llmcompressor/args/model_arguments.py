@@ -71,6 +71,19 @@ class ModelArguments:
         default=True,
         metadata={"help": "Whether to compress models during save"},
     )
+    streaming_save: bool = field(
+        default=False,
+        metadata={
+            "help": (
+                "Write compressed sequential subgraphs directly to model checkpoint "
+                "shards during offload. Sequential checkpoint writes require "
+                "output_dir, save_compressed=True, and layerwise_compression=True. "
+                "Streaming consumes the final model's tensor storage; reload the "
+                "checkpoint to reuse the model. "
+                "Data-free execution uses the normal save path."
+            )
+        },
+    )
     model_revision: str = field(
         default="main",
         metadata={

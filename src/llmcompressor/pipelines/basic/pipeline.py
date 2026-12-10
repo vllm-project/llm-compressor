@@ -19,6 +19,11 @@ class BasicPipeline(CalibrationPipeline):
         dataloader: DataLoader,
         dataset_args: DatasetArguments | None,
         restructure_handler: RestructureHandler,
+        *,
+        streaming_save: bool = False,
+        output_dir: str | None = None,
+        stage: str | None = None,
+        save_compressed: bool = True,
     ):
         """
         Run a basic data pipeline.
@@ -30,6 +35,10 @@ class BasicPipeline(CalibrationPipeline):
         :param dataloader: loads data for calibration
         :param dataset_args: dataset arguments relevant to pipelines
         :param restructure_handler: handler prepared before modifier initialization
+        :param streaming_save: write checkpoint shards during the final calibration pass
+        :param output_dir: base checkpoint directory
+        :param stage: optional recipe-stage subdirectory
+        :param save_compressed: whether the saved checkpoint is compressed
         """
         dataset_args = replace(
             dataset_args if dataset_args is not None else DatasetArguments(),
@@ -38,7 +47,16 @@ class BasicPipeline(CalibrationPipeline):
             propagate_error=False,
             log_sequential_error=False,
         )
-        SequentialPipeline()(model, dataloader, dataset_args, restructure_handler)
+        SequentialPipeline()(
+            model,
+            dataloader,
+            dataset_args,
+            restructure_handler,
+            streaming_save=streaming_save,
+            output_dir=output_dir,
+            stage=stage,
+            save_compressed=save_compressed,
+        )
 
 
 def run_calibration(

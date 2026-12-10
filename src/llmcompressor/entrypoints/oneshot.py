@@ -365,6 +365,10 @@ class Oneshot:
                 calibration_dataloader,
                 session.state.dataset_args,
                 restructure_handler=restructure_handler,
+                streaming_save=self.model_args.streaming_save,
+                output_dir=self.output_dir,
+                stage=self.recipe_args.stage,
+                save_compressed=self.model_args.save_compressed,
             )
 
         session.finalize()

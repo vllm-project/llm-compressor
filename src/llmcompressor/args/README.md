@@ -31,7 +31,7 @@ These input arguments can be overloaded into the function signature and will be 
 
 
 ## ModelArguments
-Handles model loading and saving. For example, `ModelArguments.model` can be a Hugging Face model identifier or an instance of `AutoModelForCausalLM`. The `save_compressed` flag is a boolean that determines whether the model is saved in compressed safetensors format to minimize disk usage.
+Handles model loading and saving. For example, `ModelArguments.model` can be a Hugging Face model identifier or an instance of `AutoModelForCausalLM`. The `save_compressed` flag is a boolean that determines whether the model is saved in compressed safetensors format to minimize disk usage. `streaming_save=True` writes checkpoint shards during the final sequential calibration pass, including execution through the basic or independent pipeline. That sequential pass requires `output_dir`, `save_compressed=True`, and `layerwise_compression=True`. The pipeline owns and stops its writer before session finalization; checkpoint tensors are then read-only. Data-free execution keeps its ordinary offload and save behavior.
 
 ## DataArguments
 Manages data loading and preprocessing. The dataset argument can specify a Hugging Face dataset stub or a local dataset compatible with [`load_dataset`](https://github.com/huggingface/datasets/blob/3a4e74a9ace62ecd5c9cde7dcb6bcabd65cc7857/src/datasets/load.py#L1905).

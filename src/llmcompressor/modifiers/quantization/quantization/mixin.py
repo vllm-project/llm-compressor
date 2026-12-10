@@ -266,10 +266,8 @@ class QuantizationMixin(HooksMixin):
         self.remove_hooks(self._calibration_hooks)
         modules = dict(match_named_modules(model, self.resolved_targets, self.ignore))
 
-        # observer statistics are consumed when qparams are updated. Modules which
-        # still have statistics were never passed to `on_sequential_epoch_end`, for
-        # example modules which are traced through rather than called by a sequential
-        # subgraph (e.g. attention when using `sequential_targets="Linear"`)
+        # Subgraph calibration consumes observer statistics before offloading the
+        # same modules. Remaining statistics indicate incomplete calibration.
         remaining = {
             name: module
             for name, module in modules.items()
@@ -284,7 +282,8 @@ class QuantizationMixin(HooksMixin):
                 "calibrated but not quantized. This can occur when setting highly "
                 "granular sequential targets. Consider setting less granular "
                 "sequential targets for better performance. Quantizing remaining "
-                "modules now."
+                "modules now. Final checkpoint shards may be inaccurate when "
+                "streaming_save=True."
             )
             self.on_sequential_epoch_end(
                 active_session().state,
