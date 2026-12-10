@@ -7,6 +7,7 @@ from compressed_tensors.quantization import (
     DynamicType,
     QuantizationArgs,
     QuantizationStatus,
+    QuantizationType,
 )
 from compressed_tensors.quantization.lifecycle.forward import forward_quantize
 from compressed_tensors.utils import (
@@ -62,6 +63,7 @@ def materialize_qparams(module: Module, device: torch.device) -> None:
 def initialize_observer(
     module: Module,
     base_name: str,
+    observer_kwargs: dict[str, Any] | None = None,
 ):
     """
     Initialize observer module and attach as submodule.
@@ -69,10 +71,12 @@ def initialize_observer(
     The name is then used to load the observer from the registry and attached
     to the module. The name of the observer uses the base_name provided.
 
-    This function always initializes memoryless observers for weights
+    Weight observers use memoryless variants where available. Codebook weights
+    use dedicated codebook fitting observers.
 
     :param module: torch.nn.Module that the observer is being attached to
     :param base_name: str used to name the observer attribute
+    :param observer_kwargs: optional constructor options for the selected observer
 
     """
     if base_name == "weight":
@@ -86,6 +90,26 @@ def initialize_observer(
         module, f"quantization_scheme.{arg_name}", None
     )
     if args is None or args.dynamic is True:
+        return
+
+    if args.type == QuantizationType.CODEBOOK:
+        if base_name != "weight":
+            raise ValueError("Codebook quantization currently supports weights only")
+        observer = {
+            None: "codebook_mse",
+            "memoryless_minmax": "codebook_mse",
+            "memoryless_mse": "codebook_mse",
+            "mse": "codebook_mse",
+            "imatrix_mse": "codebook_imatrix",
+        }.get(args.observer, args.observer)
+        observer = Observer.load_from_registry(
+            observer,
+            base_name=base_name,
+            args=args,
+            **(observer_kwargs or {}),
+        )
+        module.register_module(f"{base_name}_observer", observer)
+        observer.attach(module)
         return
 
     observer = args.observer
@@ -108,7 +132,7 @@ def initialize_observer(
             log_once=True,
         )
 
-    if args is not None and args.dynamic is not True:
+    if args is not None and args.dynamic is not True and observer is not None:
         observer = Observer.load_from_registry(observer, base_name=base_name, args=args)
         module.register_module(f"{base_name}_observer", observer)
         observer.attach(module)
