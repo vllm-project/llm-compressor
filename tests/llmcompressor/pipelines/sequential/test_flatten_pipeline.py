@@ -202,7 +202,9 @@ def test_auto_batching_preserves_custom_single_sample_collator():
             "flex_attention",
             "cuda",
             marks=pytest.mark.skipif(
-                not torch.cuda.is_available(), reason="FlexAttention requires CUDA"
+                not torch.accelerator.is_available()
+                or torch.accelerator.current_accelerator().type != "cuda",
+                reason="FlexAttention requires CUDA",
             ),
         ),
     ],
