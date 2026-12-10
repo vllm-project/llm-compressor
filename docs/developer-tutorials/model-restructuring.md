@@ -45,7 +45,7 @@ from llmcompressor.modeling.restructures import (
 )
 from llmcompressor.modeling.restructures.offload import (
     onload_and_restructure_modules,
-    subgraph_offload_modules,
+    offload_modules,
     subgraph_stage_modules,
 )
 ```
@@ -89,8 +89,10 @@ weight values belong in source conversion.
 
 ## Sequential lifecycle
 
-The following pseudocode omits activation caching, error propagation, and recipe
-details, but preserves the lifecycle order:
+The following pseudocode uses synchronous `offload_modules` and omits activation
+caching, error propagation, and recipe details, but preserves the lifecycle order.
+The sequential pipeline batches final offloads through its writer and closes it
+before `calibration_end()`.
 
 ```python
 # Oneshot preparation: configure source caches before making meta placeholders.
@@ -118,18 +120,18 @@ for subgraph in subgraphs:
     propagate_if_requested(subgraph)
     compress_if_requested(modules)
     handler.restore_modules(modules)
-    subgraph_offload_modules(modules, offload_settings)
+    offload_modules(modules, offload_settings)
 
 handler.restore_modules(persistent)
-subgraph_offload_modules(persistent, persistent_offload)
+offload_modules(persistent, persistent_offload)
 calibration_end()
 ```
 
 Persistent modules supply state outside traced subgraphs, such as direct root
 parameters and buffers. They are materialized before partitioning so the automatic
 planner can account for their memory. A whole-model subgraph can own the root
-itself. Staging may overlap with calibration of a different subgraph; overlapping
-live modules or source holders disable that prefetch.
+itself. Staging may overlap with calibration of a different subgraph. Sequential
+prefetch assumes subgraphs do not reuse live modules or source holders.
 
 ### Materializing one subgraph
 

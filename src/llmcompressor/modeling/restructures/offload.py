@@ -9,7 +9,6 @@ They manage tensor residency; individual restructures manage model conversions.
 
 from __future__ import annotations
 
-from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 import torch
@@ -31,11 +30,13 @@ from llmcompressor.modifiers.quantization.calibration import materialize_qparams
 
 if TYPE_CHECKING:
     from llmcompressor.modeling.restructures import RestructureHandler
+    from llmcompressor.pipelines.sequential.async_writer import AsyncWriter
 
 __all__ = [
     "subgraph_stage_modules",
     "onload_and_restructure_modules",
     "subgraph_offload_modules",
+    "offload_modules",
 ]
 
 
@@ -55,36 +56,12 @@ def subgraph_stage_modules(
     restructure_handler: RestructureHandler,
     pin_memory: bool = False,
 ) -> None:
-    """Stage retained sources or previously materialized modules in CPU memory."""
+    """Stage original CT caches; completed subgraphs are never staged again."""
     with disk_load_context():
         for module in _source_modules(modules, restructure_handler).values():
             cache = module._parameters
             if isinstance(cache, OffloadCache) and not cache.is_staged:
                 stage_module_offload(module, pin_memory=pin_memory)
-
-
-def _submit_subgraph_staging(
-    executor: ThreadPoolExecutor,
-    modules: dict[str, Module],
-    current_modules: dict[str, Module],
-    restructure_handler: RestructureHandler,
-    pin_memory: bool,
-) -> tuple[dict[str, Module], Future] | None:
-    """Prefetch only when both live modules and retained sources are disjoint."""
-    if set(modules.values()) & set(current_modules.values()):
-        return None
-    sources = _source_modules(modules, restructure_handler)
-    current_sources = _source_modules(current_modules, restructure_handler)
-    if set(sources.values()) & set(current_sources.values()):
-        return None
-
-    future = executor.submit(
-        subgraph_stage_modules,
-        modules,
-        restructure_handler,
-        pin_memory=pin_memory,
-    )
-    return modules, future
 
 
 def onload_and_restructure_modules(
@@ -141,28 +118,40 @@ def onload_and_restructure_modules(
     return offload_kwargs
 
 
-def subgraph_offload_modules(
+def _get_offload_kwargs(
+    name: str, module: Module, offload_kwargs: dict[str, dict], default: dict | None
+) -> dict:
+    offload_name = name
+    while offload_name not in offload_kwargs and offload_name:
+        offload_name = offload_name.rpartition(".")[0]
+    if offload_name in offload_kwargs:
+        return offload_kwargs[offload_name].copy()
+    settings = get_cache_init_kwargs(module)
+    if default is not None:
+        settings.update(default)
+    return settings
+
+
+def offload_modules(
     modules: dict[str, Module],
     offload_kwargs: dict[str, dict],
     default: dict | None = None,
 ) -> None:
-    """Offload exactly the supplied modules using saved or inherited settings.
-
-    Modules without settings for themselves or an ancestor retain the device-based
-    fallback, overridden by ``default`` when provided.
-    """
-
-    def get_offload_kwargs(name: str, module: Module) -> dict:
-        offload_name = name
-        while offload_name not in offload_kwargs and offload_name:
-            offload_name = offload_name.rpartition(".")[0]
-
-        if offload_name in offload_kwargs:
-            return offload_kwargs[offload_name]
-        module_kwargs = get_cache_init_kwargs(module)
-        if default is not None:
-            module_kwargs.update(default)
-        return module_kwargs
-
+    """Synchronous CT offloading used by data-free execution and restructuring."""
     for name, module in modules.items():
-        offload_module(module, **get_offload_kwargs(name, module))
+        offload_module(
+            module, **_get_offload_kwargs(name, module, offload_kwargs, default)
+        )
+
+
+def subgraph_offload_modules(
+    modules: dict[str, Module],
+    offload_kwargs: dict[str, dict],
+    async_writer: AsyncWriter,
+    default: dict | None = None,
+) -> None:
+    """Offload subgraph tensors through the pipeline's background disk writer."""
+    with async_writer.batch():
+        for name, module in modules.items():
+            settings = _get_offload_kwargs(name, module, offload_kwargs, default)
+            async_writer.offload(module, settings)

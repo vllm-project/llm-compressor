@@ -23,8 +23,8 @@ from llmcompressor.entrypoints.oneshot import Oneshot, oneshot
 from llmcompressor.modeling.restructures import RestructureHandler
 from llmcompressor.modeling.restructures.moe.linearize import linearize_moe
 from llmcompressor.modeling.restructures.offload import (
+    offload_modules,
     onload_and_restructure_modules,
-    subgraph_offload_modules,
     subgraph_stage_modules,
 )
 from llmcompressor.modifiers import Modifier
@@ -356,7 +356,7 @@ def test_source_caches_materialize_without_executing_source_forward(
     assert not isinstance(model[0]._parameters, OffloadCache)
     assert not source._parameters  # Retained parents no longer keep the real tensors.
     assert not source._buffers
-    subgraph_offload_modules({"0": model[0]}, kwargs)
+    offload_modules({"0": model[0]}, kwargs)
     assert isinstance(model[0]._parameters, OffloadCache)
     torch.testing.assert_close(model[0](inputs.to(device)).cpu(), expected)
     assert calls == ["target", "target"]
@@ -558,7 +558,7 @@ def test_persistent_container_leaves_future_subgraph_sources_offloaded(
     kwargs = onload_and_restructure_modules(modules, handler, device)
     assert str(kwargs["0"]["offload_device"]) == offload_device
     assert kwargs["1"]["onload_device"] == device
-    subgraph_offload_modules(modules, kwargs)
+    offload_modules(modules, kwargs)
     torch.testing.assert_close(model(torch.ones(2, 4)).cpu(), expected)
 
 
@@ -588,7 +588,7 @@ def test_imatrix_statistics_stay_real_during_materialization_and_offload():
     torch.testing.assert_close(
         observer._imatrix_sum, torch.full((4,), 3.0, device=device)
     )
-    subgraph_offload_modules(dict(model.named_modules()), kwargs)
+    offload_modules(dict(model.named_modules()), kwargs)
     assert observer._imatrix_sum is importance_sum
     assert observer._imatrix_count is count
     assert not dict(observer.named_buffers())
@@ -648,7 +648,7 @@ def test_norm_restore_updates_same_mapping_before_offload(
     outputs = restored(inputs)
     torch.testing.assert_close(outputs, inputs * (1 + expected) / (1 + 1e-5) ** 0.5)
     assert target not in handler.mapping
-    subgraph_offload_modules(modules, offload_kwargs)
+    offload_modules(modules, offload_kwargs)
     assert isinstance(restored._parameters, OffloadCache)
     assert str(restored._parameters.offload_device) == offload_device
     assert restored._parameters.onload_device == device
