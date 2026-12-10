@@ -30,6 +30,10 @@ class DataFreePipeline(CalibrationPipeline):
         restructure_handler: "RestructureHandler",
         *,
         restore: bool = True,
+        streaming_save: bool = False,
+        output_dir: str | None = None,
+        stage: str | None = None,
+        save_compressed: bool = True,
     ):
         """
         A pipeline for data-free calibration
@@ -39,6 +43,11 @@ class DataFreePipeline(CalibrationPipeline):
         :param dataset_args: dataset arguments relevant to pipelines
         :param restructure_handler: handler prepared before modifier initialization
         :param restore: restore temporary module conversions after calibration
+        :param streaming_save: accepted for composition; data-free offloads and saving
+            keep their existing synchronous behavior
+        :param output_dir: base checkpoint directory (unused)
+        :param stage: optional recipe stage (unused)
+        :param save_compressed: whether the saved checkpoint is compressed (unused)
         """
         # some ops are still performed on the model by modifiers
         # we want those ops to occur on the GPU

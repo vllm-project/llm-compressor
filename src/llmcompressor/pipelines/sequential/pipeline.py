@@ -26,6 +26,7 @@ from llmcompressor.pipelines.sequential.helpers import (
     handle_sequential_oom,
     partition_subgraphs,
     trace_graph,
+    validate_streaming_checkpoint,
     validate_subgraphs,
 )
 from llmcompressor.pipelines.sequential.offload import (
@@ -71,6 +72,10 @@ class SequentialPipeline(CalibrationPipeline):
         restructure_handler: RestructureHandler,
         *,
         restore: bool = True,
+        streaming_save: bool = False,
+        output_dir: str | None = None,
+        stage: str | None = None,
+        save_compressed: bool = True,
     ):
         """
         Run a sequential data pipeline according to the following steps:
@@ -96,7 +101,21 @@ class SequentialPipeline(CalibrationPipeline):
         :param dataset_args: dataset arguments relevant to pipelines
         :param restructure_handler: handler prepared before modifier initialization
         :param restore: restore temporary conversions before offloading each subgraph
+        :param streaming_save: write checkpoint shards during the final calibration pass
+        :param output_dir: base checkpoint directory
+        :param stage: optional recipe-stage subdirectory
+        :param save_compressed: whether the saved checkpoint is compressed
         """
+        if streaming_save:
+            if not dataset_args.layerwise_compression:
+                raise ValueError("streaming_save requires layerwise_compression=True")
+            if not save_compressed:
+                raise ValueError("streaming_save requires save_compressed=True")
+            if getattr(model, "_hf_peft_config_loaded", False):
+                raise ValueError(
+                    "streaming_save does not support PEFT adapter checkpoints"
+                )
+
         _logger = logger.patch(lambda r: r.update(function="SequentialPipeline"))
         session = active_session()
 
@@ -149,7 +168,11 @@ class SequentialPipeline(CalibrationPipeline):
         num_subgraphs = len(subgraphs)
 
         with contextlib.ExitStack() as stack:
-            async_writer = stack.enter_context(AsyncWriter())
+            async_writer = stack.enter_context(
+                AsyncWriter(
+                    output_dir=output_dir, stage=stage, streaming_save=streaming_save
+                )
+            )
             stack.enter_context(calibration_forward_context(model))
             stack.enter_context(DisableQuantization(model))
             # prepare intermediates cache
@@ -335,3 +358,7 @@ class SequentialPipeline(CalibrationPipeline):
             )
             # Finish persistent-module writes before later pipelines read caches.
             async_writer.close()
+            staged_index = validate_streaming_checkpoint(model, async_writer)
+            if streaming_save:
+                # Keep the index unpublished until post-processing saves metadata.
+                session.state.streaming_checkpoint_index = staged_index
