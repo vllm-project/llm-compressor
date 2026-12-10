@@ -309,13 +309,21 @@ def factorize_hessian(
 ) -> torch.Tensor:
     """Dampen and factorize Hessians in place into GPTQ update factors.
 
-    Dead columns are zeroed in ``weights``. Non-positive-definite Hessians are
-    replaced with identity factors and marked for RTN fallback. Small batches
-    use per-item linear algebra because it is faster than batched CUDA calls.
+    Dead columns are zeroed in ``weights``. Hessians which are entirely dead
+    (the module observed no tokens, e.g. they were all masked out) and
+    non-positive-definite Hessians are replaced with identity factors and
+    marked for RTN fallback. Small batches use per-item linear algebra
+    because it is faster than batched CUDA calls.
     """
     batch_size, _, num_columns = weights.shape
     diag = torch.diagonal(hessians, dim1=-2, dim2=-1)
     dead = diag == 0
+    # An entirely dead Hessian means the module observed no tokens at all (for
+    # example, a loss mask excluded every token it saw). Leave it unfactorizable
+    # so it fails below and falls back to RTN with its weights intact, instead
+    # of zeroing every column like a partially dead Hessian would.
+    empty = dead.all(dim=-1)
+    dead &= ~empty.unsqueeze(-1)
     if dead.any():
         diag.masked_fill_(dead, 1.0)
         weights.masked_fill_(dead.unsqueeze(1), 0)
