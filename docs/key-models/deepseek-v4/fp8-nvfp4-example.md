@@ -28,7 +28,7 @@ MODEL_ID = "RedHatAI/DeepSeek-V4-Flash-BF16"
 
 with load_context():
     model = AutoModelForCausalLM.from_pretrained(MODEL_ID, device_map="cpu")
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 ```
 
 ### 2. Configure Quantization Recipe

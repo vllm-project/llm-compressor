@@ -18,7 +18,7 @@ with load_context():
         device_map="auto",
         torch_dtype=torch.bfloat16,
     )
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
 # Start from the NVFP4A16 preset (FP4 weights with group size 16), then use
 # the expanded imatrix observer to choose ranges with activation importance.
