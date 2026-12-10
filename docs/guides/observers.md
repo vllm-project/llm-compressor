@@ -95,6 +95,8 @@ Best used when:
 - Quantization error needs to be tightly controlled (e.g., 4-bit weight quantization)
 - You are doing NVFP4 (see expanded observer below) or integer quantization
 
+The per-token search allocates statistics shaped `(num_tokens, *qparam_shape)` — per-token selected ranges, grid-search bookkeeping, and the moving-average update — on the order of 30 bytes per token x quantization group. This is negligible for ordinary calibration batches (a few MiB for a 2048-token batch at hidden 4096), but it approaches the size of the observed tensor for batches with very large token counts and small group sizes; chunk such batches if calibration is memory-bound.
+
 #### [NVFP4 expanded MSE](https://github.com/vllm-project/llm-compressor/blob/main/src/llmcompressor/observers/mse.py) (`nvfp4_expanded_mse`)
 
 `nvfp4_expanded_mse` is a memoryless MSE observer with defaults tuned for NVFP4
