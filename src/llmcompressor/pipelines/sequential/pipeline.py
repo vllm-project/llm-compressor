@@ -31,6 +31,7 @@ from llmcompressor.pipelines.sequential.helpers import (
     handle_sequential_oom,
     partition_subgraphs,
     trace_graph,
+    validate_streaming_checkpoint,
     validate_subgraphs,
 )
 from llmcompressor.utils.dev import get_main_device
@@ -69,6 +70,11 @@ class SequentialPipeline(CalibrationPipeline):
         dataloader: DataLoader,
         dataset_args: "DatasetArguments",
         restructure_handler: RestructureHandler,
+        *,
+        streaming_save: bool = False,
+        output_dir: str | None = None,
+        stage: str | None = None,
+        save_compressed: bool = True,
     ):
         """
         Run a sequential data pipeline according to the following steps:
@@ -93,7 +99,22 @@ class SequentialPipeline(CalibrationPipeline):
         :param dataloader: loads data for calibration
         :param dataset_args: dataset arguments relevant to pipelines
         :param restructure_handler: handler prepared before modifier initialization
+        :param streaming_save: write checkpoint shards during the final calibration pass
+        :param output_dir: base checkpoint directory
+        :param stage: optional recipe-stage subdirectory
+        :param save_compressed: whether the saved checkpoint is compressed
         """
+        if streaming_save:
+            if not dataset_args.layerwise_compression:
+                raise ValueError("streaming_save requires layerwise_compression=True")
+            if not save_compressed:
+                raise ValueError("streaming_save requires save_compressed=True")
+            if getattr(model, "_hf_peft_config_loaded", False):
+                raise ValueError(
+                    "streaming_save does not support PEFT adapter checkpoints"
+                )
+
+        model.__dict__.pop(AsyncWriter.MODEL_ATTRIBUTE, None)
         _logger = logger.patch(lambda r: r.update(function="SequentialPipeline"))
         session = active_session()
 
@@ -146,7 +167,11 @@ class SequentialPipeline(CalibrationPipeline):
         num_subgraphs = len(subgraphs)
 
         with contextlib.ExitStack() as stack:
-            async_writer = stack.enter_context(AsyncWriter())
+            async_writer = stack.enter_context(
+                AsyncWriter(
+                    output_dir=output_dir, stage=stage, streaming_save=streaming_save
+                )
+            )
             stack.enter_context(calibration_forward_context(model))
             stack.enter_context(DisableQuantization(model))
             # prepare intermediates cache
@@ -319,6 +344,12 @@ class SequentialPipeline(CalibrationPipeline):
                 persistent_offload_kwargs,
                 async_writer=async_writer,
             )
-            # Finish disk writes before callbacks and later pipelines read caches.
+            # Finish disk writes before boundary callbacks. Regular offload caches
+            # are then readable; streamed tensors remain terminal meta placeholders.
             async_writer.close()
             LifecycleCallbacks.calibration_end()
+            validate_streaming_checkpoint(model, async_writer)
+            if streaming_save:
+                # save_pretrained() publishes the weight map and totals after
+                # model config and recipe metadata have been saved successfully.
+                setattr(model, AsyncWriter.MODEL_ATTRIBUTE, async_writer)

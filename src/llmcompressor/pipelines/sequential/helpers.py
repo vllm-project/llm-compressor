@@ -8,8 +8,13 @@ from types import FunctionType, MethodType
 from typing import TYPE_CHECKING, Any, Callable
 
 import torch
+import torch.distributed as dist
 from compressed_tensors.compressors import compress_module
-from compressed_tensors.distributed import is_distributed, replace_module_parallel
+from compressed_tensors.distributed import (
+    get_source_rank,
+    is_distributed,
+    replace_module_parallel,
+)
 from compressed_tensors.offload import disable_onloading
 from compressed_tensors.quantization.lifecycle.initialize import _is_attention_module
 from compressed_tensors.quantization.utils import is_module_quantized
@@ -29,6 +34,7 @@ from llmcompressor.modeling.restructures.moe.linearize import (
     MoELinearizationRestructure,
 )
 from llmcompressor.modifiers.utils.hooks import HooksMixin
+from llmcompressor.pipelines.sequential.async_writer import AsyncWriter
 from llmcompressor.pipelines.sequential.grouping import (
     log_partitions,
     plan_subgraph_memory,
@@ -46,6 +52,31 @@ if TYPE_CHECKING:
     from llmcompressor.modifiers import Modifier
 
 __all__ = ["trace_subgraphs", "Subgraph", "handle_sequential_oom"]
+
+
+def validate_streaming_checkpoint(
+    model: torch.nn.Module,
+    async_writer: AsyncWriter,
+) -> None:
+    """Check streamed tensor coverage and report failures to every rank."""
+    if not async_writer.streaming_save:
+        return
+
+    writer_error = None
+    if async_writer.is_source:
+        try:
+            with disable_onloading():
+                expected_tensor_names = set(model.state_dict(keep_vars=True))
+            async_writer.validate_coverage(expected_tensor_names)
+        except Exception as error:
+            writer_error = str(error)
+    if is_distributed():
+        payload = [writer_error]
+        dist.broadcast_object_list(payload, src=get_source_rank())
+        writer_error = payload[0]
+    if writer_error is not None:
+        raise RuntimeError(f"Streaming checkpoint preparation failed: {writer_error}")
+
 
 # Node.meta key listing modules which ran while HFTracer executed a node on meta
 # tensors. Modules called inside wrapped functions (e.g. `embed_tokens` inside an
