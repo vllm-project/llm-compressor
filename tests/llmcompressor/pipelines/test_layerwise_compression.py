@@ -41,6 +41,23 @@ def calibration_model(tmp_path):
     return model, data
 
 
+def test_oneshot_compresses_by_default(calibration_model):
+    model, data = calibration_model
+    oneshot(
+        model=model,
+        processor=Mock(),
+        dataset=data,
+        recipe=GPTQModifier(scheme="W8A8", ignore=["lm_head"]),
+        sequential_targets=["LlamaDecoderLayer"],
+        stage_weights_in_pinned_memory=False,
+    )
+
+    projection = model.model.layers[0].self_attn.q_proj
+    assert projection.quantization_status == QuantizationStatus.COMPRESSED
+    assert projection.weight.dtype == torch.int8
+    assert model.ct_decompress_hook.id in model._forward_pre_hooks
+
+
 @pytest.mark.parametrize("independent", [False, True])
 @pytest.mark.parametrize("save_compressed", [False, True])
 @pytest.mark.parametrize("layerwise_compression", [False, True])
