@@ -30,7 +30,7 @@ with load_context(KimiK3ForConditionalGeneration), patch_kimi_k3_ignore():
         max_memory={},
         offload_folder="offload_folder",
     )
-processor = AutoProcessor.from_pretrained(MODEL_ID, trust_remote_code=True)
+    processor = AutoProcessor.from_pretrained(MODEL_ID, trust_remote_code=True)
 
 # Decompress model upfront before calibrating
 ModelCompressor.from_pretrained_model(model).decompress_model(model)

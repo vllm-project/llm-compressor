@@ -404,17 +404,21 @@ def _chat_template(model_key: str, model_revision: str) -> str:
 
     from transformers import AutoProcessor, AutoTokenizer
 
+    from llmcompressor.utils import load_context
+
     try:
-        processor = AutoProcessor.from_pretrained(
-            repo_id, revision=revision, trust_remote_code=True
-        )
+        with load_context():
+            processor = AutoProcessor.from_pretrained(
+                repo_id, revision=revision, trust_remote_code=True
+            )
         template = getattr(processor, "chat_template", None)
         if template is None and getattr(processor, "tokenizer", None) is not None:
             template = processor.tokenizer.chat_template
     except Exception:
-        tokenizer = AutoTokenizer.from_pretrained(
-            repo_id, revision=revision, trust_remote_code=True
-        )
+        with load_context():
+            tokenizer = AutoTokenizer.from_pretrained(
+                repo_id, revision=revision, trust_remote_code=True
+            )
         template = tokenizer.chat_template
     if isinstance(template, dict):
         template = template.get("default") or next(iter(template.values()))
@@ -637,15 +641,15 @@ def _load_quant_model(model_key: str, revision: str):
             device_map="auto",
             trust_remote_code=True,
         )
-    if model_key == "qwen38_27b":
-        processor = transformers.AutoProcessor.from_pretrained(
+        if model_key == "qwen38_27b":
+            processor = transformers.AutoProcessor.from_pretrained(
+                spec["id"], revision=revision, trust_remote_code=True
+            )
+            return model, {"processor": processor}
+        tokenizer = transformers.AutoTokenizer.from_pretrained(
             spec["id"], revision=revision, trust_remote_code=True
         )
-        return model, {"processor": processor}
-    tokenizer = transformers.AutoTokenizer.from_pretrained(
-        spec["id"], revision=revision, trust_remote_code=True
-    )
-    return model, {"tokenizer": tokenizer}
+        return model, {"tokenizer": tokenizer}
 
 
 def quantize_one(
