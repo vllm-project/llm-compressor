@@ -1,5 +1,10 @@
 import pytest
 import torch
+from compressed_tensors.quantization import (
+    QuantizationArgs,
+    QuantizationScheme,
+    fake_quantize,
+)
 from datasets import Dataset
 from transformers import AutoModelForCausalLM
 
@@ -7,6 +12,10 @@ from llmcompressor import oneshot
 from llmcompressor.core import active_session, reset_session
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.gptq.helpers import accumulate_hessian, make_empty_hessian
+from llmcompressor.modifiers.quantization.calibration import (
+    initialize_observer,
+    observe,
+)
 
 
 def _accumulate(inp, module, mask=None):
@@ -101,6 +110,58 @@ def test_calibrate_module_reads_mask_from_state():
     expected, _ = _accumulate(kept, module)
     torch.testing.assert_close(modifier._hessians[module], expected)
     assert modifier._num_samples[module] == 4
+
+
+@torch.no_grad()
+def test_fully_masked_module_falls_back_to_rtn():
+    """A module which observes no tokens because a loss mask excluded every
+    one of them (e.g. an expert which is only ever routed masked tokens) must
+    fall back to RTN instead of silently having its weights zeroed."""
+    reset_session()
+    quant_args = QuantizationArgs(
+        num_bits=4, symmetric=True, strategy="group", group_size=16
+    )
+    expert = torch.nn.Linear(32, 16, bias=False)
+    expert.quantization_scheme = QuantizationScheme(
+        targets=["Linear"], weights=quant_args
+    )
+    initialize_observer(expert, "weight")
+    observe(expert, "weight")
+    # compress writes qparams back through update_offload_parameter, which
+    # requires the destination attributes to already exist
+    expert.weight_scale = torch.nn.Parameter(
+        torch.empty(16, 32 // 16), requires_grad=False
+    )
+    expert.weight_zero_point = torch.nn.Parameter(
+        torch.empty(16, 32 // 16, dtype=quant_args.zp_dtype), requires_grad=False
+    )
+    weight = expert.weight.detach().clone()
+
+    modifier = GPTQModifier()
+    module_name = "model.layers.0.mlp.experts.3.down_proj"
+    modifier._module_names[expert] = module_name
+
+    state = active_session().state
+    state.loss_masks = [torch.zeros(2, 8, dtype=torch.long)]
+    try:
+        state.current_batch_idx = 0
+        modifier.calibrate_module(expert, (torch.randn(2, 8, 32),), None)
+        # every observed token was masked out, leaving an empty Hessian
+        assert torch.equal(modifier._hessians[expert], torch.zeros(32, 32))
+        modifier.compress_modules()
+    finally:
+        reset_session()
+
+    # the module had no calibration signal, so it must be flagged for
+    # round-to-nearest rather than GPTQ-fit against an empty Hessian
+    assert module_name in modifier._rtn_fallback_module_names
+    assert not torch.all(expert.weight == 0)
+    # compress writes the observer's qparams back to the module, so
+    # RTN-quantizing the original weight with them must reproduce the result
+    zero_point = None if quant_args.symmetric else expert.weight_zero_point
+    expected_rtn = fake_quantize(weight, expert.weight_scale, zero_point, quant_args)
+    torch.testing.assert_close(expert.weight, expected_rtn)
+    assert expert.weight_scale.shape == (16, 32 // 16)
 
 
 def _calibration_dataset(num_samples, seq_len, num_masked):
