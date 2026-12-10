@@ -115,7 +115,9 @@ only if a comment from the original pull request author contains:
 The phrase may appear anywhere in the comment and is matched case-insensitively.
 The check fails by default on newly opened pull requests and turns green once the
 attestation comment is posted. It exists to enforce the human-in-the-loop requirement
-above and applies to **all** pull requests, not only agent-authored ones.
+above and applies to **all** pull requests, not only agent-authored ones. A
+maintainer can force the check to pass by adding the `attestation-override` label;
+removing the label restores the requirement.
 
 All contributions, must also pass the project's quality checks described in
 [Setup for development](#setup-for-development).
