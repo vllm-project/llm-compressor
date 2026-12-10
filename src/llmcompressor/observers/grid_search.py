@@ -391,6 +391,7 @@ def _grid_search_observer_triton(
             SCALE_ROUND_TYPE=scale_round_type,
             OBSERVED_DTYPE=observed_dtype,
             USE_FP8_E4B15=use_fp8_e4b15,
+            SAFE_OFFSETS=observed.numel() <= 2**31,
         )
         _grid_search_observer_triton_split_reduce_kernel[(num_qparams,)](
             partial_errors,
@@ -447,10 +448,13 @@ def _grid_search_observer_triton_packed_kernel(
     value_mask = qparam_mask[:, None] & (
         value_offsets[None, :] < num_observations * group_size
     )
+    # element offsets exceed int32 once the observed tensor passes 2**31
+    # elements, so accumulate them in int64
+    qparam_offsets = qparams.to(tl.int64) * group_size
     values = tl.load(
         observed_ptr
-        + obs_idx[None, :] * num_qparams * group_size
-        + qparams[:, None] * group_size
+        + obs_idx[None, :].to(tl.int64) * num_qparams * group_size
+        + qparam_offsets[:, None]
         + group_idx[None, :],
         mask=value_mask,
         other=0.0,
@@ -464,7 +468,7 @@ def _grid_search_observer_triton_packed_kernel(
     zp = tl.load(zp_base_ptr + qparams, mask=qparam_mask, other=0.0).to(tl.float32)
     if HAS_IMPORTANCE:
         importance = tl.load(
-            importance_ptr + qparams[:, None] * group_size + group_idx[None, :],
+            importance_ptr + qparam_offsets[:, None] + group_idx[None, :],
             mask=value_mask,
             other=0.0,
         ).to(tl.float32)
@@ -578,6 +582,7 @@ def _grid_search_observer_triton_split_kernel(
     SCALE_ROUND_TYPE: tl.constexpr,
     OBSERVED_DTYPE: tl.constexpr,
     USE_FP8_E4B15: tl.constexpr,
+    SAFE_OFFSETS: tl.constexpr,
 ):
     """Compute every candidate's partial error for one 512-value qparam chunk."""
     pid = tl.program_id(0)
@@ -588,14 +593,26 @@ def _grid_search_observer_triton_split_kernel(
     obs_idx = flat_offsets // group_size
     group_idx = flat_offsets % group_size
     value_mask = qparam_mask & (flat_offsets < num_observations * group_size)
-    values = tl.load(
-        observed_ptr
-        + obs_idx * num_qparams * group_size
-        + qparam * group_size
-        + group_idx,
-        mask=value_mask,
-        other=0.0,
-    ).to(tl.float32)
+    if SAFE_OFFSETS:
+        values = tl.load(
+            observed_ptr
+            + obs_idx * num_qparams * group_size
+            + qparam * group_size
+            + group_idx,
+            mask=value_mask,
+            other=0.0,
+        ).to(tl.float32)
+    else:
+        # element offsets exceed int32 once the observed tensor passes 2**31
+        # elements, so accumulate them in int64
+        values = tl.load(
+            observed_ptr
+            + obs_idx.to(tl.int64) * num_qparams * group_size
+            + qparam.to(tl.int64) * group_size
+            + group_idx,
+            mask=value_mask,
+            other=0.0,
+        ).to(tl.float32)
     min_base = tl.load(min_base_ptr + qparam, mask=qparam_mask, other=0.0).to(
         tl.float32
     )
@@ -605,7 +622,7 @@ def _grid_search_observer_triton_split_kernel(
     zp = tl.load(zp_base_ptr + qparam, mask=qparam_mask, other=0.0).to(tl.float32)
     if HAS_IMPORTANCE:
         importance = tl.load(
-            importance_ptr + qparam * group_size + group_idx,
+            importance_ptr + qparam.to(tl.int64) * group_size + group_idx,
             mask=value_mask,
             other=0.0,
         ).to(tl.float32)
@@ -658,8 +675,12 @@ def _grid_search_observer_triton_split_kernel(
             COMPUTE_DTYPE=OBSERVED_DTYPE,
         )
         error = tl.sum(tl.where(value_mask, diff_pow, 0.0))
+        # the partial-error index can exceed int32 for very large observed
+        # tensors, so accumulate it in int64
         tl.store(
-            partial_error_ptr + (step * num_qparams + qparam) * NUM_CHUNKS + chunk,
+            partial_error_ptr
+            + (step * num_qparams + qparam).to(tl.int64) * NUM_CHUNKS
+            + chunk,
             error,
             mask=qparam_mask,
         )
@@ -682,8 +703,12 @@ def _grid_search_observer_triton_split_reduce_kernel(
     best_error = tl.full([], float("inf"), tl.float32)
     best_step = 0
     for step in tl.static_range(0, TOTAL_STEPS):
+        # the partial-error index can exceed int32 for very large observed
+        # tensors, so accumulate it in int64
         partials = tl.load(
-            partial_error_ptr + (step * num_qparams + qparam) * NUM_CHUNKS + chunks,
+            partial_error_ptr
+            + (step * num_qparams + qparam).to(tl.int64) * NUM_CHUNKS
+            + chunks,
             mask=qparam_mask & chunk_mask,
             other=0.0,
         )

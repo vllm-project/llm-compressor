@@ -15,6 +15,7 @@ from llmcompressor.observers import MovingAverageMSEObserver, Observer
 from llmcompressor.observers.helpers import flatten_for_calibration
 from llmcompressor.observers.mse import MemorylessMSEObserver
 from llmcompressor.utils.triton_utils import quantize_dequantize
+from tests.testing_utils import requires_gpu_mem
 
 
 @pytest.mark.parametrize(
@@ -130,6 +131,58 @@ def test_mse_triton_matches_eager_for_realistic_schemes(
     )
     assert torch.equal(eager[0], triton[0])
     assert torch.equal(eager[1], triton[1])
+
+
+@pytest.mark.parametrize("device", ["cuda", "xpu"])
+@requires_gpu_mem(6)
+def test_mse_triton_no_int32_offset_overflow(device):
+    """The Triton grid search must address observed tensors past 2**31 elements.
+
+    Before the int64 offset fix, the packed kernel computed
+    ``qparam * group_size`` and the split kernel computed
+    ``obs_idx * num_qparams * group_size`` in int32, so both the per-token
+    search (``observed.unsqueeze(0)``) and the whole-batch search crashed
+    with a CUDA illegal memory access once ``observed.numel()`` exceeded
+    2**31. 524,289 tokens x hidden 4096 is the smallest hidden-4096 shape
+    that crosses the old INT32_MAX offset bound.
+    """
+    device_module = getattr(torch, device, None)
+    if device_module is None or not device_module.is_available():
+        pytest.skip(f"{device} is not available")
+
+    torch.manual_seed(0)
+    tokens = 524_289  # tokens * 4096 == 2**31 + 4096 observed elements
+    observed = torch.randn(tokens, 4096, device=device, dtype=torch.bfloat16)
+    observed = observed.reshape(tokens, 4096 // 128, 128)
+
+    args = QuantizationArgs(
+        num_bits=8,
+        strategy="group",
+        symmetric=False,
+        group_size=128,
+        observer="mse",
+    )
+    # a few grid candidates are enough to exercise the addressing: the crash
+    # happened in the first load of either kernel
+    search_args = (0.05, 0, 100.0, 2.4)
+    search_kwargs = {"expand": 1.0}
+
+    # whole-batch search -> split kernel
+    _, batch_max = ImplBackend.call(
+        "_grid_search_observer_triton", observed, args, *search_args, **search_kwargs
+    )
+    # per-token search -> packed kernel
+    _, token_max = ImplBackend.call(
+        "_grid_search_observer_triton",
+        observed.unsqueeze(0),
+        args,
+        *search_args,
+        **search_kwargs,
+    )
+    assert batch_max.shape == (4096 // 128,)
+    assert token_max.shape == (tokens, 4096 // 128)
+    assert torch.isfinite(batch_max).all()
+    assert torch.isfinite(token_max).all()
 
 
 @triton.jit
