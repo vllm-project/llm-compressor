@@ -12,7 +12,7 @@ with load_context():
     model = AutoModelForCausalLM.from_pretrained(
         model_id, device_map="disk", offload_folder="offload_folder"
     )
-tokenizer = AutoTokenizer.from_pretrained(model_id)
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
 
 # Prune the 25% least salient experts from every layer (128 -> 96 experts).
 # Per-expert statistics are written to qwen3_report.json along the way, which

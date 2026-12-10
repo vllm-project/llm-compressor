@@ -11,7 +11,7 @@ from llmcompressor.utils import load_context
 MODEL_ID = "Qwen/Qwen1.5-MoE-A2.7B-Chat"
 with load_context():
     model = AutoModelForCausalLM.from_pretrained(MODEL_ID, dtype=torch.bfloat16)
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
 # define a llmcompressor recipe for W416 quantization with a group size of 128
 # since the MoE gate layers are sensitive to quantization, we add them to the ignore

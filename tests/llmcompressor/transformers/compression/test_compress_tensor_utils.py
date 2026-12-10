@@ -15,7 +15,7 @@ from compressed_tensors.quantization import (
     quantize,
 )
 from torch import nn
-from transformers import AutoModelForCausalLM
+from transformers import AutoModelForCausalLM, LlamaConfig, LlamaForCausalLM
 
 from llmcompressor import oneshot
 from llmcompressor.transformers.compression.compressed_tensors_utils import (
@@ -105,6 +105,39 @@ def test_model_reload(offload, dtype, tie_word_embeddings, device, tmp_path):
 )
 def test_model_reload_gpu(offload, dtype, tie_word_embeddings, device, tmp_path):
     test_model_reload(offload, dtype, tie_word_embeddings, device, tmp_path)
+
+
+def test_save_copies_generation_config(tmp_path):
+    """The generation config is copied byte-for-byte from the base model.
+
+    Transformers regenerates ``generation_config.json`` on save, which can
+    reorder fields or drop those matching defaults. The wrapped save must
+    instead preserve the original file exactly.
+    """
+    source_dir = tmp_path / "source"
+    model = LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size=128,
+            hidden_size=64,
+            intermediate_size=128,
+            num_hidden_layers=1,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+        )
+    )
+    model.save_pretrained(source_dir)
+
+    # compact formatting plus a default-valued field, neither of which would
+    # survive transformers re-serialization
+    generation_config = '{"do_sample": false, "max_new_tokens": 64}'
+    (source_dir / "generation_config.json").write_text(generation_config)
+
+    model = AutoModelForCausalLM.from_pretrained(source_dir)
+    modify_save_pretrained(model)
+    model.save_pretrained(tmp_path / "destination")
+
+    saved = (tmp_path / "destination" / "generation_config.json").read_text()
+    assert saved == generation_config
 
 
 def _saved_weight_keys(save_path):
