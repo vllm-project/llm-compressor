@@ -32,25 +32,28 @@ EXTRA_MODEL_CONTEXTS = {
     "inference-optimization/Llama-4-Scout-1.7B-0.4B-Instruct": patch_llama4_image_outputs,  # noqa: E501
 }
 
+# TODO: re-enable the skipped cases below once downloads of Meta (Llama-family)
+# models work in CI again
+SKIP_META_MODELS = pytest.mark.skip(
+    reason=(
+        "temporarily disabled: Meta (Llama-family) models cannot be fetched "
+        "from the Hub in CI (huggingface_hub.errors.LocalEntryNotFoundError)"
+    ),
+)
+
 
 @requires_hf_token
 @pytest.mark.parametrize(
     "model_id,model_class,targets,modality,backends",
     [
         # --- text ---
-        # TODO: re-enable once Hub access to this gated repo is restored in CI
         pytest.param(
             "meta-llama/Meta-Llama-3-8B-Instruct",
             "AutoModelForCausalLM",
             None,
             "text",
             [],
-            marks=pytest.mark.skip(
-                reason=(
-                    "temporarily disabled: model files cannot be fetched from the Hub "
-                    "in CI (huggingface_hub.errors.LocalEntryNotFoundError)"
-                ),
-            ),
+            marks=[SKIP_META_MODELS],
         ),
         (
             "inference-optimization/gemma-4-1B-0.8B-tiny",
@@ -73,12 +76,13 @@ EXTRA_MODEL_CONTEXTS = {
             "text",
             [],
         ),
-        (
+        pytest.param(
             "inference-optimization/Llama-3.2-0.5B-Instruct",
             "AutoModelForCausalLM",
             None,
             "text",
             [],
+            marks=[SKIP_META_MODELS],
         ),
         (
             "inference-optimization/GLM-5.2-0.8B-A0.8B",
@@ -137,12 +141,13 @@ EXTRA_MODEL_CONTEXTS = {
             [],
         ),
         # --- vision ---
-        (
+        pytest.param(
             "inference-optimization/Llama-4-Scout-1.7B-0.4B-Instruct",
             "Llama4ForConditionalGeneration",
             ["Llama4TextDecoderLayer"],
             "vision",
             [],
+            marks=[SKIP_META_MODELS],
         ),
         (
             "inference-optimization/Qwen3-VL-1.0B-A0.4B-Instruct",
