@@ -25,7 +25,6 @@ here.
 | [Why Gated DeltaNet Survives 4-Bit Quantization](gated-deltanet-nvfp4-qwen3-27b.md) | 2026-09-03 | Used directly to produce an NVFP4 W4A4 + FP8 KV-cache checkpoint of a 27B hybrid model | Matches BF16 within seed noise, 2.9x smaller, 14-19% faster prefill |
 | [The Structure of Quantization Damage in LLMs](quantization-damage-structure.md) | 2026-11-15 | Used as the GPTQ/AWQ W4A16 quantization implementation for a 9-model damage-localization study | Granularity (how finely bits are spent) drives ~5x more of the 4-bit accuracy gain than algorithm choice (GPTQ vs. AWQ) |
 | [OSFP4: Joint Optimization of Diagonal Smoothing and Block Scales for NVFP4 Quantization](osfp4-nvfp4-diagonal-smoothing.md) | 2026-10-06 | Ships an add-on package for LLM Compressor implementing the method and exporting vLLM-compatible checkpoints | On Llama-3.1-8B-Instruct W4A4, improves average accuracy from 76.34% (GPTQ) to 77.03% |
-| [Replay the Curvature: Accurate and Scalable NVFP4 Quantization](replay-the-curvature-nvfp4-infra.md) | 2026-09-29 | Benchmarks LLM Compressor's distributed GPTQ infrastructure as a performance baseline (not an accuracy baseline) | On Qwen3.5-397B-A17B, reports 23.14x lower steady-layer GPTQ time than LLM Compressor |
 
 ## Adding an entry
 
