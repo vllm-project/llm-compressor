@@ -14,8 +14,8 @@ MODEL_ID = "Qwen/Qwen3.5-9B"
 
 with load_context(Qwen3_5ForConditionalGeneration, load_mtp=False):
     model = Qwen3_5ForConditionalGeneration.from_pretrained(MODEL_ID)
-processor = AutoProcessor.from_pretrained(MODEL_ID)
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+    processor = AutoProcessor.from_pretrained(MODEL_ID)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
 # Select calibration dataset.
 DATASET_ID = "HuggingFaceH4/ultrachat_200k"

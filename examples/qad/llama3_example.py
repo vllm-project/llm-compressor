@@ -70,17 +70,17 @@ def main():
     if output.exists() and any(output.iterdir()):
         raise ValueError(f"Output directory is not empty: {output}")
     set_seed(42)
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
-    dataset = prepare_dataset(
-        tokenizer,
-        args.dataset,
-        args.split,
-        args.samples,
-        args.max_seq_length,
-        args.text_column,
-    )
-    # Resolve dataset access before loading model weights.
     with load_context():
+        tokenizer = AutoTokenizer.from_pretrained(args.model)
+        dataset = prepare_dataset(
+            tokenizer,
+            args.dataset,
+            args.split,
+            args.samples,
+            args.max_seq_length,
+            args.text_column,
+        )
+        # Resolve dataset access before loading model weights.
         model = AutoModelForCausalLM.from_pretrained(args.model, dtype=torch.bfloat16)
     kwargs = dict(targets="Linear", scheme="NVFP4A16", ignore=["lm_head"])
     quantizer = (

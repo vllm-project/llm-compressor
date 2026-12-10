@@ -52,9 +52,8 @@ with load_context():
         dtype="auto",
         device_map="auto_offload",
     )
+    tokenizer = AutoTokenizer.from_pretrained(MODEL)
 logger.info(f"[Rank {rank}] Loaded in {time.perf_counter() - load_start:.1f}s")
-
-tokenizer = AutoTokenizer.from_pretrained(MODEL)
 
 ###### DATASET #####
 os.environ["AR_DISABLE_DATASET_SUBPROCESS"] = "1"

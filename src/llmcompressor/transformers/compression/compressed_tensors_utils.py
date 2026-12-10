@@ -20,7 +20,7 @@ from transformers.utils import http_user_agent
 
 from llmcompressor.core import active_session
 from llmcompressor.modeling.restructures.moe.helpers import NUM_EXPERTS_CONFIG_KEYS
-from llmcompressor.pytorch.model_load.helpers import copy_python_files_from_model_cache
+from llmcompressor.pytorch.model_load.helpers import copy_files_from_model_cache
 from llmcompressor.sentinel import Sentinel
 from llmcompressor.transformers.compression.mtp import (
     has_mtp_in_checkpoint,
@@ -99,7 +99,8 @@ def modify_save_pretrained(model: PreTrainedModel):
 
     1. Saves the model state, potentially in a compressed format
     2. Saves the recipe, appending any current recipes to existing recipe files
-    3. Copies any necessary python files from the model cache
+    3. Copies any necessary python files and the generation config from the
+       model cache
     """
 
     def save_pretrained_compressed(save_pretrained_method):
@@ -187,8 +188,9 @@ def modify_save_pretrained(model: PreTrainedModel):
                     # update existing recipe
                     update_and_save_recipe(model.name_or_path, save_dir)
 
-                    # copy python files from cache dir to save_path if any
-                    copy_python_files_from_model_cache(model, save_dir)
+                    # copy python files and generation config from cache dir to
+                    # save_path if any
+                    copy_files_from_model_cache(model, save_dir)
 
                     if source_mtp is not None:
                         logger.info(

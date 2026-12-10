@@ -12,7 +12,7 @@ MODEL_ID = "Qwen/Qwen3.5-122B-A10B"
 # Load model.
 with load_context(Qwen3_5MoeForConditionalGeneration):
     model = Qwen3_5MoeForConditionalGeneration.from_pretrained(MODEL_ID)
-processor = AutoProcessor.from_pretrained(MODEL_ID)
+    processor = AutoProcessor.from_pretrained(MODEL_ID)
 
 # No need to ignore mtp layers as they are not loaded
 # through Qwen3_5MoeForConditionalGeneration
