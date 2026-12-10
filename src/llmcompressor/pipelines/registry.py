@@ -25,6 +25,10 @@ class CalibrationPipeline(ABC, RegistryMixin):
         restructure_handler: "RestructureHandler",
         *,
         restore: bool = True,
+        streaming_save: bool = False,
+        output_dir: str | None = None,
+        stage: str | None = None,
+        save_compressed: bool = True,
     ):
         """Calibrate, deferring packing and restoration for intermediate passes."""
         raise NotImplementedError()
