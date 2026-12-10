@@ -38,12 +38,19 @@ EXTRA_MODEL_CONTEXTS = {
     "model_id,model_class,targets,modality,backends",
     [
         # --- text ---
-        (
+        # TODO: re-enable once Hub access to this gated repo is restored in CI
+        pytest.param(
             "meta-llama/Meta-Llama-3-8B-Instruct",
             "AutoModelForCausalLM",
             None,
             "text",
             [],
+            marks=pytest.mark.skip(
+                reason=(
+                    "temporarily disabled: model files cannot be fetched from the Hub "
+                    "in CI (huggingface_hub.errors.LocalEntryNotFoundError)"
+                ),
+            ),
         ),
         (
             "inference-optimization/gemma-4-1B-0.8B-tiny",
