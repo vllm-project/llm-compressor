@@ -5,12 +5,12 @@ from compressed_tensors.offload.cache import OffloadCache
 from torch.utils.data.dataloader import DataLoader
 
 from llmcompressor.core.session_functions import LifecycleCallbacks
-from llmcompressor.modeling.restructures.offload import (
-    onload_and_restructure_modules,
-    subgraph_offload_modules,
-)
 from llmcompressor.pipelines.registry import CalibrationPipeline
 from llmcompressor.pipelines.sequential.helpers import compress_subgraph_modules
+from llmcompressor.pipelines.sequential.offload import (
+    offload_modules,
+    onload_and_restructure_modules,
+)
 from llmcompressor.utils.dev import get_main_device
 
 if TYPE_CHECKING:
@@ -54,7 +54,7 @@ class DataFreePipeline(CalibrationPipeline):
                     modules, restructure_handler, onload_device
                 )
             )
-            subgraph_offload_modules(modules, offload_kwargs)
+            offload_modules(modules, offload_kwargs)
 
         LifecycleCallbacks.calibration_start()
         LifecycleCallbacks.sequential_epoch_end(dict(model.named_modules()))
@@ -67,7 +67,7 @@ class DataFreePipeline(CalibrationPipeline):
         if restore:
             # Restore temporary conversions, then offload the restored modules again.
             restructure_handler.restore_modules(modules)
-            subgraph_offload_modules(
+            offload_modules(
                 {
                     name: module
                     for name, module in modules.items()
