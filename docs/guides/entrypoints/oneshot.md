@@ -90,7 +90,7 @@ The `oneshot` entrypoint runs three phases:
 | `preprocessing_num_workers` | `int \| None` | `None` | Number of workers for dataset preprocessing |
 | `dataloader_num_workers` | `int` | `0` | Number of workers for the DataLoader. Set to 2+ for faster loading if RAM allows |
 | `moe_calibrate_all_experts` | `bool` | `True` | Route all tokens through all experts during calibration. Required for accurate MoE quantization |
-| `min_tokens_per_module` | `float \| None` | `None` | Minimum fraction of tokens a module must receive. Logs a warning if unmet. Mainly relevant for MoE models |
+| `min_tokens_per_module` | `float \| None` | `None` | Deprecated and has no effect. Will be removed in a future release |
 
 For custom calibration data, apply formatting and tokenization with `Dataset.map()`
 before calling `oneshot(dataset=processed_dataset, ...)`. The
