@@ -16,7 +16,7 @@ steps:
   
   # Test check pipeline on XPU (only when relevant paths changed)
   - label: ":gear: llm-compressor XPU Tests"
-    if: false
+    skip: "XPU tests are temporarily disabled"
     if_changed:
       - ".buildkite/xpu-tests/**"
       - "pytest-xpu.ini"
