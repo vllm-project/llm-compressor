@@ -4,13 +4,15 @@ from transformers import AutoProcessor, WhisperForConditionalGeneration
 
 from llmcompressor import oneshot
 from llmcompressor.modifiers.quantization import QuantizationModifier
+from llmcompressor.utils import load_context
 
 MODEL_ID = "openai/whisper-large-v2"
 
 # Load model.
-model = WhisperForConditionalGeneration.from_pretrained(MODEL_ID)
+with load_context(WhisperForConditionalGeneration):
+    model = WhisperForConditionalGeneration.from_pretrained(MODEL_ID)
+    processor = AutoProcessor.from_pretrained(MODEL_ID)
 model.config.forced_decoder_ids = None
-processor = AutoProcessor.from_pretrained(MODEL_ID)
 processor.tokenizer.set_prefix_tokens(language="en", task="transcribe")
 
 # Configure the quantization algorithm and scheme.

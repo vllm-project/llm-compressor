@@ -75,6 +75,22 @@ FUSED_MODULE_MAPPINGS: tuple[FusedMapping, ...] = (
         ("q_proj", "k_proj", "v_proj", "g_proj"),
         context_names=("a_proj", "b_proj"),
     ),
+    # Bailing MoE V3 delta attention, checkpoint names then transformers names
+    # (vLLM bailing_moe_v3.py: qkvb_proj in packed_modules_mapping and the
+    # stacked mappings). f_proj is not packed, but it tells these layers apart
+    # from OLMo-Hybrid gated delta nets, whose b_proj vLLM does not pack.
+    # g_proj is not packed either. vLLM keeps b_proj separate only in block
+    # FP8 checkpoints that leave it unquantized
+    FusedMapping(
+        "qkvb_proj",
+        ("q_proj", "k_proj", "v_proj", "b_proj"),
+        context_names=("f_proj",),
+    ),
+    FusedMapping(
+        "qkvb_proj",
+        ("q_proj", "k_proj", "v_proj", "b_proj"),
+        context_names=("forget_gate.f_proj",),
+    ),
     # Multi-latent attention (DeepSeek V2/V3/V3.2, Kimi). Kimi MLA layers with
     # `mla_use_output_gate` also pack g_proj, into fused_qkv_a_g_proj
     FusedMapping(

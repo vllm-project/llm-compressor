@@ -3,12 +3,14 @@ from transformers import AutoProcessor, Qwen2_5_VLForConditionalGeneration
 
 from llmcompressor import oneshot
 from llmcompressor.modifiers.quantization import QuantizationModifier
+from llmcompressor.utils import load_context
 
 MODEL_ID = "Qwen/Qwen2.5-VL-7B-Instruct"
 
 # Load model.
-model = Qwen2_5_VLForConditionalGeneration.from_pretrained(MODEL_ID)
-processor = AutoProcessor.from_pretrained(MODEL_ID)
+with load_context(Qwen2_5_VLForConditionalGeneration):
+    model = Qwen2_5_VLForConditionalGeneration.from_pretrained(MODEL_ID)
+    processor = AutoProcessor.from_pretrained(MODEL_ID)
 
 # Configure the quantization algorithm and scheme.
 # In this case, we:

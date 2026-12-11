@@ -4,14 +4,16 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from llmcompressor import oneshot
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.transform.smoothquant import SmoothQuantModifier
+from llmcompressor.utils import load_context
 
 # Select model and load it.
 model_id = "meta-llama/Llama-3.3-70B-Instruct"
-model = AutoModelForCausalLM.from_pretrained(
-    model_id,
-    device_map=None,
-)
-tokenizer = AutoTokenizer.from_pretrained(model_id)
+with load_context():
+    model = AutoModelForCausalLM.from_pretrained(
+        model_id,
+        device_map=None,
+    )
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
 
 # Configure the quantization algorithm to run.
 #   * apply SmoothQuant to make the activations easier to quantize

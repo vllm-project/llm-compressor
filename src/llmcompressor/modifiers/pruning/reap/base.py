@@ -17,8 +17,10 @@ from torch import distributed as dist
 from transformers.modeling_utils import local_torch_dtype
 
 from llmcompressor.core import State
-from llmcompressor.modeling.moe.context import get_calibrate_all_experts_flag
-from llmcompressor.modeling.moe.linear_experts import ExpertMLP
+from llmcompressor.modeling.restructures.moe.context import (
+    get_calibrate_all_experts_flag,
+)
+from llmcompressor.modeling.restructures.moe.linear_experts import ExpertMLP
 from llmcompressor.modifiers.pruning.expert_sparsity.base import (
     ExpertPruningModifierBase,
 )

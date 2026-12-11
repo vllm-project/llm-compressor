@@ -22,8 +22,8 @@ import torch.nn.functional as F
 from torch import distributed as dist
 
 from llmcompressor.core import Event, EventType, active_session, reset_session
-from llmcompressor.modeling.moe import context as moe_context
-from llmcompressor.modeling.moe.linear_experts import ExpertMLP
+from llmcompressor.modeling.restructures.moe import context as moe_context
+from llmcompressor.modeling.restructures.moe.linear_experts import ExpertMLP
 from llmcompressor.modifiers.pruning.razor import RazorPruningModifier
 from llmcompressor.modifiers.pruning.razor.base import (
     _apply_score_function,

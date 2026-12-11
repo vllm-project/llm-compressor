@@ -6,6 +6,7 @@ from compressed_tensors.quantization import (
     QuantizationScheme,
 )
 from compressed_tensors.quantization.quant_args import QuantizationType
+from compressed_tensors.utils.match import match_targets
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from llmcompressor import oneshot
@@ -199,7 +200,16 @@ def test_oneshot_application(recipe, tmp_path):
     assert len(quantization_config.config_groups) == 1
     quant_scheme = quantization_config.config_groups["group_0"]
     assert isinstance(quant_scheme, QuantizationScheme)
-    assert quant_scheme.targets == ["re:.*model.layers.2.self_attn.q_proj$"]
+    # compressed-tensors saves the checkpoint names of the quantized modules
+    # (folded into exact regexes) rather than the targets as written, so
+    # check the modules the saved targets cover instead of the strings
+    # themselves
+    covered_modules = {
+        name
+        for name, module in model_loaded.named_modules()
+        if match_targets(name, module, quant_scheme.targets)
+    }
+    assert covered_modules == {"model.layers.2.self_attn.q_proj"}
     weight_args = quantization_config.config_groups["group_0"].weights
     assert isinstance(weight_args, QuantizationArgs)
     assert weight_args.num_bits == 4 or weight_args.num_bits == 8

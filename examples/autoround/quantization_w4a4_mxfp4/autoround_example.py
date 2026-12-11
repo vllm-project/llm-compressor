@@ -7,6 +7,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from llmcompressor import oneshot
 from llmcompressor.modifiers.autoround import AutoRoundModifier
+from llmcompressor.utils import load_context
 
 parser = argparse.ArgumentParser(description="AutoRound W4A4-MXFP4 Quantization")
 parser.add_argument(
@@ -32,8 +33,9 @@ args.model = args.model or args.model_id
 
 # Select model and load it.
 model_id = args.model
-model = AutoModelForCausalLM.from_pretrained(model_id)
-tokenizer = AutoTokenizer.from_pretrained(model_id)
+with load_context():
+    model = AutoModelForCausalLM.from_pretrained(model_id)
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
 
 # Select calibration dataset.
 NUM_CALIBRATION_SAMPLES = 128
