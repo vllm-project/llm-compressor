@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+import torch
 
 from llmcompressor.modifiers.transform.smoothquant.dynamic_mappings import (
     SMOOTHQUANT_DYNAMIC_MAPPING_REGISTRY,
@@ -424,3 +425,91 @@ def test_nanbeige_default_mapping_regex_matches_standard_module_tree():
                 f"NanbeigeForCausalLM: balance pattern {balance_pat!r} matched "
                 f"no modules; sample names: {module_names[:20]}"
             )
+
+
+_TINY_GEMMA_TEXT = dict(
+    vocab_size=64,
+    hidden_size=32,
+    intermediate_size=64,
+    num_hidden_layers=2,
+    num_attention_heads=2,
+    num_key_value_heads=1,
+    head_dim=16,
+)
+
+
+def _tiny_gemma(model_type: str) -> torch.nn.Module:
+    from transformers import (
+        AutoConfig,
+        AutoModelForCausalLM,
+        Gemma3Config,
+        Gemma3ForConditionalGeneration,
+    )
+
+    torch.manual_seed(0)
+    if model_type == "gemma3":
+        config = Gemma3Config(
+            text_config=_TINY_GEMMA_TEXT,
+            vision_config=dict(
+                hidden_size=32,
+                intermediate_size=64,
+                num_hidden_layers=1,
+                num_attention_heads=2,
+                image_size=28,
+                patch_size=14,
+            ),
+            mm_tokens_per_image=4,
+            image_token_index=63,
+            boi_token_index=61,
+            eoi_token_index=62,
+        )
+        return Gemma3ForConditionalGeneration(config).eval()
+
+    config = AutoConfig.for_model(model_type, **_TINY_GEMMA_TEXT)
+    return AutoModelForCausalLM.from_config(config).eval()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("model_type", ["gemma2", "gemma3_text", "gemma3"])
+def test_gemma_smooth_layer_output_feeds_balance_layers(model_type):
+    """SmoothQuant divides the smooth layer's weight by the scales and multiplies
+    the balance layers' weights by them. That is only an identity transform when
+    the smooth layer's output is exactly the input of every balance layer.
+
+    Gemma2/Gemma3 apply post_attention_layernorm to the attention output before
+    the residual add; the MLP reads pre_feedforward_layernorm instead.
+    """
+    from llmcompressor.modifiers.transform.smoothquant.base import (
+        SmoothQuantModifier,
+    )
+
+    model = _tiny_gemma(model_type)
+    modifier = SmoothQuantModifier()
+    modifier.mappings = modifier._infer_mappings_from_model(model)
+    resolved = modifier._resolve_mappings(model)
+    assert len(resolved) == 2 * _TINY_GEMMA_TEXT["num_hidden_layers"]
+
+    outputs, inputs, handles = {}, {}, []
+    for mapping in resolved:
+        handles.append(
+            mapping.smooth_layer.register_forward_hook(
+                lambda mod, args, out: outputs.__setitem__(mod, out)
+            )
+        )
+        for balance_layer in mapping.balance_layers:
+            handles.append(
+                balance_layer.register_forward_hook(
+                    lambda mod, args, out: inputs.__setitem__(mod, args[0])
+                )
+            )
+
+    with torch.no_grad():
+        model(torch.randint(0, 64, (1, 8)))
+    for handle in handles:
+        handle.remove()
+
+    for mapping in resolved:
+        for balance_layer in mapping.balance_layers:
+            assert torch.equal(
+                outputs[mapping.smooth_layer], inputs[balance_layer]
+            ), f"{mapping.smooth_name} does not feed a balance layer of its mapping"
