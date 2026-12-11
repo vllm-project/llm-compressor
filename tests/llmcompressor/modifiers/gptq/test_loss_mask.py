@@ -14,8 +14,8 @@ def _accumulate(inp, module, mask=None):
         hessian = make_empty_hessian(module)
     else:
         hessian = torch.zeros(inp.shape[-1], inp.shape[-1])
-    num_samples = torch.zeros(())
-    return accumulate_hessian(inp, module, hessian, num_samples, mask=mask)
+    num_tokens = torch.zeros(())
+    return accumulate_hessian(inp, module, hessian, num_tokens, mask=mask)
 
 
 @torch.no_grad()
@@ -23,13 +23,13 @@ def test_all_ones_mask_matches_unmasked():
     module = torch.nn.Linear(16, 8)
     inp = torch.randn(3, 10, 16)
 
-    hessian, num_samples = _accumulate(inp, module)
-    masked_hessian, masked_num_samples = _accumulate(
+    hessian, num_tokens = _accumulate(inp, module)
+    masked_hessian, masked_num_tokens = _accumulate(
         inp, module, mask=torch.ones(3, 10, dtype=torch.long)
     )
 
     assert torch.equal(hessian, masked_hessian)
-    assert num_samples == masked_num_samples == 3
+    assert num_tokens == masked_num_tokens == 30
 
 
 @torch.no_grad()
@@ -40,13 +40,13 @@ def test_mask_excludes_tokens():
     mask[:, :4] = 0
     mask[1, 7] = 0
 
-    hessian, num_samples = _accumulate(inp, module, mask=mask)
+    hessian, num_tokens = _accumulate(inp, module, mask=mask)
 
     kept = inp.reshape(-1, 16)[mask.reshape(-1).bool()]
     expected, _ = _accumulate(kept, module)
     torch.testing.assert_close(hessian, expected)
-    # the sample counter still counts sequences, not unmasked tokens
-    assert num_samples == 2
+    # the token counter counts kept (unmasked) tokens, not sequences
+    assert num_tokens == 11
 
 
 @torch.no_grad()
@@ -100,11 +100,12 @@ def test_calibrate_module_reads_mask_from_state():
     kept = torch.cat([b[m.bool()] for b, m in zip(batches, masks)])
     expected, _ = _accumulate(kept, module)
     torch.testing.assert_close(modifier._hessians[module], expected)
-    assert modifier._num_samples[module] == 4
+    assert modifier._num_tokens[module] == 14
 
 
 def _calibration_dataset(num_samples, seq_len, num_masked):
     generator = torch.Generator().manual_seed(0)
+    # num_samples counts calibration sequences, not tokens
     input_ids = torch.randint(0, 1000, (num_samples, seq_len), generator=generator)
     loss_mask = torch.ones(num_samples, seq_len, dtype=torch.long)
     loss_mask[:, :num_masked] = 0
