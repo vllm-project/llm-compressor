@@ -12,7 +12,7 @@ import torch.nn.functional as F
 from transformers.configuration_utils import PretrainedConfig
 
 from llmcompressor.core import State
-from llmcompressor.modeling.moe.linear_experts import LinearExperts2D
+from llmcompressor.modeling.restructures.moe.linear_experts import LinearExperts2D
 from llmcompressor.modifiers.pruning.expert_sparsity.utils import get_experts_router
 
 __all__ = [

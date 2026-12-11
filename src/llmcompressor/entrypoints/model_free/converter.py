@@ -31,6 +31,7 @@ from llmcompressor.modifiers.quantization.calibration import (
     observe,
     update_qparams,
 )
+from llmcompressor.modifiers.quantization.quantization import QuantizationMixin
 from llmcompressor.observers import FusionHandler
 
 __all__ = ["ModelFreePtqConverter", "DEFAULT_IGNORE"]
@@ -69,23 +70,29 @@ DEFAULT_IGNORE = (
 )
 
 
-def _merge_default_ignore(config: QuantizationConfig) -> QuantizationConfig:
+def apply_qconfig_defaults(config: QuantizationConfig) -> QuantizationConfig:
     """
-    Return a copy of `config` with any missing DEFAULT_IGNORE patterns appended
-    to its ignore list, so that MoE routers, lm_head and embedding layers are
-    excluded from quantization. The input config is left untouched, and
-    patterns already present are not duplicated
+    Apply model-free defaults to a quantization config.
+
+    This adds any missing DEFAULT_IGNORE patterns and fills in default weight
+    observers and their format-specific kwargs. Explicit observer choices and
+    observer kwargs on the scheme are preserved.
     """
     ignore = list(config.ignore) if config.ignore else []
     additions = [pattern for pattern in DEFAULT_IGNORE if pattern not in ignore]
-    if not additions:
-        return config
+    if additions:
+        logger.info(
+            f"Ignoring sensitive layers by default: {additions}. MoE routers, "
+            "lm_head and embedding layers are kept in their original precision"
+        )
+        config = config.model_copy(update={"ignore": ignore + additions})
 
-    logger.info(
-        f"Ignoring sensitive layers by default: {additions}. MoE routers, "
-        "lm_head and embedding layers are kept in their original precision"
-    )
-    return config.model_copy(update={"ignore": ignore + additions})
+    for scheme in config.config_groups.values():
+        QuantizationMixin.apply_weight_observer_defaults(
+            scheme, has_calibration_data=False
+        )
+
+    return config
 
 
 def _match_tensors_to_schemes(
@@ -137,7 +144,7 @@ class ModelFreePtqConverter(Converter):
             `g_proj` is fused with delta attention q/k/v/b/f_a projections on
             some layers and with MLA q_a/kv_a projections on others
         """
-        self.config = _merge_default_ignore(config)
+        self.config = apply_qconfig_defaults(config)
 
         self._checkpoint: CheckpointFusedGroups | None = None
         if weight_names is not None:

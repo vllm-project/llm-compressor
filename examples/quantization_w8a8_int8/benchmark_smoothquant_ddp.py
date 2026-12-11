@@ -57,19 +57,16 @@ def main(num_gpus: int):
     # ------------------------------------------------------------------
     if is_distributed:
         init_dist()
-        with load_context():
-            model = AutoModelForCausalLM.from_pretrained(
-                MODEL_ID,
-                device_map="auto_offload",
-            )
+        device_map = "auto_offload"
     else:
-        with load_context():
-            model = AutoModelForCausalLM.from_pretrained(
-                MODEL_ID,
-                device_map="auto",
-            )
+        device_map = "auto"
 
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+    with load_context():
+        model = AutoModelForCausalLM.from_pretrained(
+            MODEL_ID,
+            device_map=device_map,
+        )
+        tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
     # ------------------------------------------------------------------
     # Dataset — each rank gets a disjoint slice

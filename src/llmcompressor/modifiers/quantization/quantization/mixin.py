@@ -3,7 +3,6 @@ from copy import deepcopy
 from typing import Any
 
 import torch
-from compressed_tensors.compressors import NVFP4PackedCompressor
 from compressed_tensors.distributed import wait_for_comms
 from compressed_tensors.modeling import (
     IMPL_ATTR,
@@ -26,7 +25,6 @@ from compressed_tensors.quantization import (
     preset_name_to_scheme,
 )
 from compressed_tensors.quantization.utils import KV_CACHE_TARGETS
-from compressed_tensors.quantization.utils.helpers import is_module_quantized
 from compressed_tensors.utils import match_named_modules
 from loguru import logger
 from pydantic import Field, PrivateAttr, field_validator, model_validator
@@ -47,8 +45,14 @@ from llmcompressor.modifiers.quantization.calibration import (
 from llmcompressor.modifiers.quantization.group_size_validation import (
     validate_group_size_divisibility,
 )
+from llmcompressor.modifiers.quantization.helpers import (
+    get_default_weight_observer,
+    get_weight_observer_defaults,
+)
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.observers import ACTIVATION_OBS, fuse_weight_observers
+from llmcompressor.observers.base import Observer
+from llmcompressor.observers.imatrix import IMatrixMSEObserver
 from llmcompressor.utils import (
     targets_embeddings,
     untie_word_embeddings,
@@ -84,10 +88,10 @@ class QuantizationMixin(HooksMixin):
         `update_qparams(modules, base_name="weight")`.
         See QuantizationModifier.on_event method for example
 
-    NOTE: When no observer is specified, weight observers default to
-        `imatrix_mse` if calibration data is available to the session and
-        `memoryless_minmax` otherwise. Activation observers default to
-        `minmax`.
+    NOTE: When no observer is specified, weight observers default to `imatrix_mse`
+        if calibration data is available and `memoryless_minmax` otherwise, except
+        NVFP4 and MXFP4 weights without calibration data use `memoryless_mse`, while
+        FP8 always uses `memoryless_minmax`. Activation observers default to `minmax`.
 
     :param config_groups: dictionary specifying quantization schemes to apply to target
         modules. Modules not matching a scheme target will NOT be quantized.
@@ -118,8 +122,10 @@ class QuantizationMixin(HooksMixin):
     :param weight_observer: optional observer name for weight quantization.
         Overrides the default observer specified in the scheme. Valid values
         include "minmax", "mse", "static_minmax", "memoryless_minmax",
-        "memoryless_mse", and "imatrix_mse". Defaults to "imatrix_mse" when
-        calibration data is available and "memoryless_minmax" otherwise.
+        "memoryless_mse", and "imatrix_mse". Defaults to ``imatrix_mse`` when
+        calibration data is available and ``memoryless_minmax`` otherwise, except
+        NVFP4 and MXFP4 weights without calibration data use ``memoryless_mse``, while
+        FP8 always uses ``memoryless_minmax``.
     :param input_observer: optional observer name for input activation quantization.
         Overrides the default observer specified in the scheme. Valid values
         include "minmax", "mse", "static_minmax", "memoryless_minmax", "memoryless_mse".
@@ -298,33 +304,6 @@ class QuantizationMixin(HooksMixin):
 
         model.apply(enable_quantization)  # keep quantization enabled
 
-    def start_layerwise_calibration(
-        self, state: State, model: torch.nn.Module, modules: dict[str, torch.nn.Module]
-    ):
-        """
-        Set up quantization for a subset of modules after layerwise
-        decompression. Applies quantization config scoped to the given
-        modules, then initializes observers, calibration hooks, and fuses
-        weight observers.
-
-        :param state: session state, used to resolve observer defaults
-            according to ``state.has_calibration_data``
-        :param model: the full model (needed for config application)
-        :param modules: modules in the current subgraph to prepare, keyed by their
-            qualified names
-        """
-        config = self.resolve_quantization_config(
-            has_calibration_data=state.has_calibration_data
-        )
-        modules = list(modules.values())
-        apply_quantization_config(model, config, allowed_modules=modules)
-        for module in modules:
-            if is_module_quantized(module):
-                self._initialize_observers(module)
-                self._calibration_hooks |= self._initialize_hooks(module)
-                apply_calibration_status(module)
-        fuse_weight_observers(model, modules)
-
     def sync_obs_act_stats(self, modules: Iterator[torch.nn.Module]):
         """
         Synchronize the activation statistics for observers
@@ -360,9 +339,10 @@ class QuantizationMixin(HooksMixin):
 
         for scheme in self.resolve_quantization_config().config_groups.values():
             if scheme.weights is not None:
-                if scheme.weights.observer in (
-                    "imatrix_mse",
-                    "nvfp4_expanded_imatrix",
+                observer = scheme.weights.observer
+                if (
+                    observer is not None
+                    and Observer.get_value_from_registry(observer) is IMatrixMSEObserver
                 ):
                     self.requires_calibration_data = True
                     return self
@@ -398,8 +378,9 @@ class QuantizationMixin(HooksMixin):
         :param has_calibration_data: whether calibration data will be available
             to this modifier. If True, the default weight observer is
             ``imatrix_mse``, which weights quantization error by per-channel
-            activation importance; otherwise the default is
-            ``memoryless_minmax``
+            activation importance. Without calibration data, NVFP4 and MXFP4
+            default to ``memoryless_mse``; other formats default to
+            ``memoryless_minmax`` (FP8 always uses ``memoryless_minmax``).
         """
         scheme = self.scheme
         targets = self.targets
@@ -465,9 +446,10 @@ class QuantizationMixin(HooksMixin):
         or observer dict to the quantization scheme.
 
         Weight observers default to ``imatrix_mse`` when calibration data is
-        available (so that activation importance can be accumulated) and to
-        ``memoryless_minmax`` otherwise. Activation observers default to
-        ``minmax``.
+        available and ``memoryless_minmax`` otherwise, except NVFP4 and MXFP4
+        weights without calibration data use ``memoryless_mse``. FP8 always uses
+        ``memoryless_minmax``.
+        Activation observers default to ``minmax``.
 
         :param scheme: QuantizationScheme to modify
         :param has_calibration_data: whether calibration data will be available
@@ -498,10 +480,14 @@ class QuantizationMixin(HooksMixin):
             input_obs = self.observer.get("input", input_obs)
             output_obs = self.observer.get("output", output_obs)
 
-        # Apply observers to QuantizationArgs if specified
-        # (modifier arg, scheme attribute, default observer, display name)
+        if scheme.weights is not None:
+            if weight_obs is not None:
+                scheme.weights.observer = weight_obs
+            self.apply_weight_observer_defaults(scheme, has_calibration_data)
+
+        # Apply activation observers: (modifier arg, scheme attribute, default,
+        # display name).
         update_map = [
-            (weight_obs, "weights", None, "weight"),
             (input_obs, "input_activations", "minmax", "input activation"),
             (output_obs, "output_activations", "minmax", "output activation"),
         ]
@@ -510,10 +496,6 @@ class QuantizationMixin(HooksMixin):
             q_args = getattr(scheme, scheme_attr, None)
             if q_args is None:
                 continue
-            if scheme_attr == "weights":
-                default_obs = self._default_weight_observer(
-                    has_calibration_data, scheme
-                )
             if obs_value is None:
                 if (
                     q_args.observer is not None
@@ -531,29 +513,26 @@ class QuantizationMixin(HooksMixin):
 
         return scheme
 
-    def _default_weight_observer(
-        self, has_calibration_data: bool, scheme: QuantizationScheme
-    ) -> str:
-        """Select the default observer based on calibration data and weight format."""
-        if has_calibration_data:
-            modifiers = active_session().lifecycle.recipe.modifiers
-            if any(modifier is self for modifier in modifiers):
-                from llmcompressor.modifiers.transform.awq import AWQModifier
+    @staticmethod
+    def apply_weight_observer_defaults(
+        scheme: QuantizationScheme, has_calibration_data: bool
+    ) -> None:
+        """Set the default weight observer and its format-specific kwargs."""
+        args = scheme.weights
+        if args is None:
+            return
+        if args.dynamic is True:
+            raise ValueError("Dynamic weight quantization is not supported")
 
-                # AWQ spins up its own observers so the quantizations shouldn't
-                # default to imat unless AWQ is updated to use real observers
-                if any(isinstance(modifier, AWQModifier) for modifier in modifiers):
-                    return "memoryless_minmax"
+        default_observer = get_default_weight_observer(scheme, has_calibration_data)
+        if args.observer is None or "observer" not in args.model_fields_set:
+            args.observer = default_observer
+        elif args.observer != default_observer:
+            _log_observer_default_override("weight", default_observer, args.observer)
 
-            # Use the compressor's scheme predicate to keep NVFP4 detection in
-            # sync with the packed format. Linear is a supported module type.
-            if NVFP4PackedCompressor.can_compress(torch.nn.Linear, scheme):
-                return "nvfp4_expanded_imatrix"
-
-        # The imatrix observer weights quantization error by per-channel
-        # activation importance, which can only be accumulated when
-        # calibration data is available.
-        return "imatrix_mse" if has_calibration_data else "memoryless_minmax"
+        observer_kwargs = get_weight_observer_defaults(scheme)
+        observer_kwargs.update(args.observer_kwargs or {})
+        args.observer_kwargs = observer_kwargs
 
     def _initialize_observers(self, module: torch.nn.Module):
         if not hasattr(module, "quantization_scheme"):
