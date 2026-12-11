@@ -303,6 +303,7 @@ class DataCollatorWithTruncation:
     def __call__(
         self, features: list[dict[str, Any]], return_tensors: str = "pt"
     ) -> dict[str, Any]:
+        features = [feature.copy() for feature in features]
         for key in (
             "input_ids",
             "labels",
