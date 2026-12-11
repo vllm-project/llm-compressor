@@ -21,6 +21,7 @@ V4_ATTN = "layers.3.attn"
 GDN = "model.language_model.layers.5.linear_attn"
 EXAONE_MLP = "transformer.h.6.mlp"
 BAILING_ATTN = "model.layers.7.attention"
+QWEN4_PLE = "model.language_model.layers.1.ple"
 
 # fused groups of a checkpoint mixing the layer types that vLLM packs differently
 FUSED_GROUPS = [
@@ -47,6 +48,8 @@ FUSED_GROUPS = [
     [f"{EXAONE_MLP}.c_fc_0", f"{EXAONE_MLP}.c_fc_1"],
     # bailing moe v3 delta attention
     [f"{BAILING_ATTN}.{n}" for n in ("q_proj", "k_proj", "v_proj", "b_proj")],
+    # qwen4 / qwen4_exp per-layer embedding (ple)
+    [f"{QWEN4_PLE}.key_proj", f"{QWEN4_PLE}.value_proj"],
 ]
 UNFUSED = [
     f"{KDA_ATTN}.f_b_proj",
