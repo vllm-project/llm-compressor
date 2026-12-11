@@ -1,4 +1,5 @@
 import os
+from collections.abc import Sequence
 from copy import copy
 
 import torch
@@ -40,7 +41,9 @@ def quantize_weight(
     quant_args: QuantizationArgs,
     blocksize: int = 128,
     percdamp: float = 0.01,
-) -> tuple[torch.Tensor, torch.Tensor]:
+    *,
+    hessian_pairs: Sequence[tuple[int, int]] = (),
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """
     Quantize a batch of weights according to the GPTQ algorithm.
 
@@ -52,6 +55,7 @@ def quantize_weight(
     :param quant_args: quantization arguments used to find quantization parameters
     :param blocksize: chunk size of quantization updates
     :param percdamp: dampening factor on hessian diagonal
+    :param hessian_pairs: disjoint candidate pairs within a CUDA solve batch
     :return: quantized weights, per-batch losses, and RTN fallback flags
     """
     if weights.ndim != 3 or hessians.ndim != 3:
@@ -96,7 +100,7 @@ def quantize_weight(
 
     losses = torch.zeros(batch_size, num_rows, device=device)
     used_rtn_fallback = torch.zeros(batch_size, dtype=torch.bool, device=device)
-    Hinv = factorize_hessian(W, H, percdamp, used_rtn_fallback)
+    Hinv = factorize_hessian(W, H, percdamp, used_rtn_fallback, hessian_pairs)
     # See section 3.4 of https://arxiv.org/abs/2203.07259
     for i1 in range(0, num_columns, blocksize):
         i2 = min(i1 + blocksize, num_columns)
