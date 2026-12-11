@@ -4,7 +4,7 @@ from datasets import Dataset
 from transformers import AutoModelForCausalLM
 
 from llmcompressor import oneshot
-from llmcompressor.core import active_session, reset_session
+from llmcompressor.core import State, active_session, reset_session
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.gptq.helpers import accumulate_hessian, make_empty_hessian
 
@@ -101,6 +101,34 @@ def test_calibrate_module_reads_mask_from_state():
     expected, _ = _accumulate(kept, module)
     torch.testing.assert_close(modifier._hessians[module], expected)
     assert modifier._num_samples[module] == 4
+
+
+@pytest.mark.parametrize("num_kept", [0, 1])
+@torch.no_grad()
+def test_fully_masked_module_raises(num_kept):
+    reset_session()
+    model = torch.nn.Sequential(torch.nn.Linear(128, 128), torch.nn.Linear(128, 128))
+    modifier = GPTQModifier(targets="Linear", scheme="W4A16")
+    state = State(model=model)
+    modifier.on_initialize(state)
+    modifier.on_calibration_start(state, None)
+
+    mask = torch.zeros(2, 8, dtype=torch.long)
+    mask[0, :num_kept] = 1
+    active_session().state.loss_masks = [mask]
+    active_session().state.current_batch_idx = 0
+    try:
+        model(torch.randn(2, 8, 128))
+        modules = dict(model.named_modules())
+        if num_kept == 0:
+            # the Hessians are all zero, so GPTQ would zero both weights
+            with pytest.raises(ValueError, match=r"2 module\(s\) without calibration"):
+                modifier.on_sequential_epoch_end(state, None, modules)
+        else:
+            modifier.on_sequential_epoch_end(state, None, modules)
+            assert all(layer.weight.any() for layer in model)
+    finally:
+        reset_session()
 
 
 def _calibration_dataset(num_samples, seq_len, num_masked):

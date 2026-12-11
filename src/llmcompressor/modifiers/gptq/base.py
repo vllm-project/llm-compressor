@@ -22,7 +22,7 @@ from loguru import logger
 from pydantic import PrivateAttr, StrictInt, field_validator
 from torch import distributed as dist
 
-from llmcompressor.core import Event, State
+from llmcompressor.core import Event, State, active_session
 from llmcompressor.modifiers import Modifier
 from llmcompressor.modifiers.gptq.gptq_quantize import quantize_weight
 from llmcompressor.modifiers.gptq.helpers import (
@@ -360,7 +360,9 @@ class GPTQModifier(Modifier, QuantizationMixin):
         """
         ### Not Distributed
         if not is_distributed():
-            self.compress_module_list(list(self._num_samples.keys()))
+            module_list = list(self._num_samples.keys())
+            self._raise_if_fully_masked(module_list)
+            self.compress_module_list(module_list)
             return
 
         ### Distributed
@@ -373,6 +375,9 @@ class GPTQModifier(Modifier, QuantizationMixin):
             world_size,
             item_weight_fn=lambda mod: self._hessians[mod].shape[0],
         )
+
+        # every rank checks every module, so all ranks raise before the reduce
+        self._raise_if_fully_masked(module_list)
 
         # send hessians to assigned ranks
         self._reduce_hessian_to_target_rank(module_list, module_to_rank)
@@ -438,6 +443,49 @@ class GPTQModifier(Modifier, QuantizationMixin):
                     quant_args,
                 )
                 self._num_compressed_modules += len(batch)
+
+    def _raise_if_fully_masked(self, module_list: list[torch.nn.Module]):
+        """
+        Raise if token masking left a module without calibration tokens. Its Hessian
+        is then all zero, and GPTQ would zero its whole weight as dead columns. Under
+        DDP this runs on every rank before the Hessian reduce, and one all_reduce
+        tells every rank which modules kept tokens on any rank. All ranks then raise
+        the same error, and a rank whose own tokens were all masked does not raise
+        when another rank kept tokens for the module
+
+        :param module_list: modules to quantize; under DDP, all modules, in the same
+            order on every rank
+        """
+        state = active_session().state
+        if state is None or all(mask is None for mask in state.loss_masks or []):
+            return
+
+        has_tokens = [
+            torch.diagonal(self._hessians[module]).any() for module in module_list
+        ]
+        if is_distributed() and len(has_tokens) > 0:
+            # Hessian diagonals are sums of squares, so the reduced diagonal is zero
+            # only if it is zero on every rank
+            has_tokens = torch.stack(has_tokens).to(torch.int32)
+            dist.all_reduce(has_tokens, op=dist.ReduceOp.MAX)
+
+        names = [
+            self._module_names[module]
+            for module, kept in zip(module_list, has_tokens)
+            if not kept
+        ]
+        if len(names) == 0:
+            return
+
+        shown = ", ".join(names[:10])
+        if len(names) > 10:
+            shown += f", and {len(names) - 10} more"
+        raise ValueError(
+            f"use_loss_mask=True left {len(names)} module(s) without calibration "
+            f"tokens: {shown}. Their GPTQ Hessians are all zero, so quantizing them "
+            "would zero their weights. Check that the loss_mask keeps some tokens "
+            "of the calibration data, or set use_loss_mask=False"
+        )
 
     def _reduce_hessian_to_target_rank(self, module_list, module_to_rank):
         rank = dist.get_rank()
