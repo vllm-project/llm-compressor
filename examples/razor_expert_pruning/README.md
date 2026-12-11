@@ -89,6 +89,22 @@ the block's output unchanged) or `True` (every expert runs on every token, and
 the refill expert's output is already available). Both execution paths produce
 the same saliency.
 
+### Token masking
+
+When the calibration data provides a `loss_mask` field and is loaded with
+`use_loss_mask=True`, only tokens where the mask is nonzero contribute to the
+deletion-damage statistics -- e.g. only assistant responses, excluding user
+prompts and role headers (see `razor_moonlight_16b_with_masking.py`).
+Masked-out tokens still flow through the model; they are simply excluded
+from the accumulated statistics, exactly like the masking applied to the AWQ
+activation statistics, the GPTQ Hessian and the REAP saliency statistics.
+
+A masked-out token adds nothing to `sum_sq_damage` or `count`, so `S_j` is
+computed over the kept tokens only. The mask must cover exactly the tokens
+of the batch a MoE layer saw; anything else raises an error instead of
+misaligning the statistics. A layer whose tokens are all masked out is
+skipped with a `Failed to calibrate` warning and left unpruned.
+
 ## GLM-5.3-Flash example
 
 `glm53_flash_example.py` calibrates
