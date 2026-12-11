@@ -56,6 +56,26 @@ The example defaults to one UltraChat dataset for calibration and QAD. Override 
 `--dataset`, `--split`, and `--text-column`; `--samples` and `--max-seq-length`
 apply to both stages. Chat datasets use the model's chat template.
 
+## MXFP4 weights with dynamic FP8 input activations
+
+[qwen3_mxfp4xfp8_example.py](qwen3_mxfp4xfp8_example.py) runs RTN followed by
+one epoch of QAD per decoder layer on Qwen3-0.6B. It uses the
+`MXFP4xFP8` preset (group-32 weights and dynamic group-128 FP8 inputs)
+with fixed weight scales. The default calibration set consists of 16
+128-token WikiText-2 train windows sampled with seed 42. The example
+disables error propagation so each block uses the original inputs during
+calibration and distillation.
+
+Use an LLMC source install and a compressed-tensors build with the
+fake-quantization gradient fix
+from [compressed-tensors #1061](https://github.com/vllm-project/compressed-tensors/pull/1061).
+With older builds, dynamic activation fake quantization can cut off
+gradients to earlier projections in a decoder block. Run from this directory.
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python qwen3_mxfp4xfp8_example.py --output ./qwen3-mxfp4xfp8-qad
+```
+
 ## ModelOpt data mix
 
 Use `--dataset modelopt_qad_mix` to load the seven-source blend from
@@ -203,9 +223,8 @@ contract automatically.
 - Weight re-observation follows [Charles's schedule](https://github.com/vllm-project/llm-compressor/pull/3051): before training,
   after every epoch, and before final materialization. Set
   `reobserve_weights=False` for fixed weight qparams. Scales are not optimized
-  by gradient descent. QAD does not re-observe activations; current validation
-  covers weight-only quantization. Activation quantization needs separate
-  gradient and calibration validation.
+  by gradient descent. QAD does not re-observe activations. The MXFP4xFP8
+  example uses dynamic input activation scales computed during each forward.
 - Re-observation requires the preceding method to retain live weight observers.
   All modules are observed before any qparams are updated, preserving shared
   global scales in fused NVFP4 projections. Best-checkpoint restoration restores
