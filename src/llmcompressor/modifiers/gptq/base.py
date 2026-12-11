@@ -172,6 +172,7 @@ class GPTQModifier(Modifier, QuantizationMixin):
     )
     _num_compressed_modules: int = PrivateAttr(default=0)
     _rtn_fallback_module_names: list[str] = PrivateAttr(default_factory=list)
+    _unobserved_module_names: list[str] = PrivateAttr(default_factory=list)
 
     @field_validator("batched_quantization")
     @classmethod
@@ -270,6 +271,17 @@ class GPTQModifier(Modifier, QuantizationMixin):
         self.sync_obs_act_stats(modules)
         update_qparams(modules, ACTIVATION_OBS, only_update_onload=not is_src())
         observe(modules, base_name="weight")
+
+        # Give every target module of this subgraph a Hessian, including modules
+        # whose hook never fired on this rank, such as MoE experts the router never
+        # picked. Every rank then reduces the same modules, and a module whose
+        # sample count is still zero after the reduction is rounded to nearest.
+        for module in modules:
+            if self._is_calibrated(module) and module not in self._num_samples:
+                device = get_execution_device(module)
+                self._hessians[module] = make_empty_hessian(module, device=device)
+                self._num_samples[module] = torch.zeros(tuple(), device=device)
+
         self.compress_modules()
 
     def on_calibration_end(self, state: State, event: Event, **kwargs):
@@ -368,8 +380,10 @@ class GPTQModifier(Modifier, QuantizationMixin):
         world_size = dist.get_world_size()
 
         # Assign modules to ranks
+        # Hooks can register modules in a different order on each rank, so order
+        # by name before packing to give every rank the same assignment
         module_list, rank_to_modules, module_to_rank = greedy_bin_packing(
-            list(self._hessians.keys()),
+            sorted(self._hessians, key=self._module_names.__getitem__),
             world_size,
             item_weight_fn=lambda mod: self._hessians[mod].shape[0],
         )
@@ -390,6 +404,12 @@ class GPTQModifier(Modifier, QuantizationMixin):
             batch_qparams = [module.weight_observer.get_qparams() for module in batch]
             names = [self._module_names[module] for module in batch]
             logger.info(f"Quantizing {len(batch)} module(s): {names}")
+            # sample counts have been reduced across ranks by this point
+            self._unobserved_module_names.extend(
+                name
+                for module, name in zip(batch, names)
+                if self._num_samples[module].item() == 0
+            )
 
             with (
                 torch.no_grad(),
@@ -488,6 +508,26 @@ class GPTQModifier(Modifier, QuantizationMixin):
             f"calibration dataset. Affected modules: {shown}"
         )
 
+    def _log_unobserved_summary(self):
+        """Log a summary when modules received no calibration tokens."""
+        num_unobserved = len(self._unobserved_module_names)
+        if num_unobserved == 0:
+            return
+
+        shown = ", ".join(self._unobserved_module_names[:10])
+        if num_unobserved > 10:
+            shown += f", and {num_unobserved - 10} more (full list at DEBUG level)"
+            logger.debug(
+                "Modules quantized with round-to-nearest because they received no "
+                "calibration tokens: " + ", ".join(self._unobserved_module_names)
+            )
+        logger.warning(
+            f"{num_unobserved} module(s) received no calibration tokens and were "
+            "quantized with round-to-nearest. For MoE models, consider "
+            "`moe_calibrate_all_experts=True` or more calibration samples. "
+            f"Affected modules: {shown}"
+        )
+
     def on_finalize(self, state: State, **kwargs) -> bool:
         """
         disable the quantization observers used by the OBCQ algorithm
@@ -498,6 +538,7 @@ class GPTQModifier(Modifier, QuantizationMixin):
             self.on_end(state, None)
 
         self._log_rtn_fallback_summary()
+        self._log_unobserved_summary()
 
         if len(self._num_samples) > 0:
             raise ValueError(f"Failed to compress {len(self._num_samples)} modules")
@@ -509,5 +550,6 @@ class GPTQModifier(Modifier, QuantizationMixin):
         self._num_samples = dict()
         self._num_compressed_modules = 0
         self._rtn_fallback_module_names = []
+        self._unobserved_module_names = []
 
         return True

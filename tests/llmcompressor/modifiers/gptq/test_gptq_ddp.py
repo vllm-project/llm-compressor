@@ -105,3 +105,64 @@ def test_gptq_distributed_global_scale_writeback():
             ), f"{qparam_name} differs across ranks"
 
     dist.destroy_process_group()
+
+
+class _ToyExperts(nn.Module):
+    def __init__(self, hidden=HIDDEN, num_experts=3):
+        super().__init__()
+        self.experts = nn.ModuleList(
+            nn.Linear(hidden, hidden, bias=False) for _ in range(num_experts)
+        )
+
+    def forward(self, x, routed):
+        return sum(self.experts[index](x) for index in routed)
+
+
+def _check_unobserved_modules(device):
+    """Each rank routes tokens to a different expert, and no rank routes any token
+    to the last expert. Every expert must be quantized, and only the last expert
+    may be reported as having received no calibration tokens."""
+    rank = dist.get_rank()
+    torch.manual_seed(0)
+    model = _ToyExperts().to(device)
+    scheme = QuantizationScheme(
+        targets=["Linear"],
+        weights=QuantizationArgs(
+            num_bits=4, type="int", symmetric=True, strategy="group", group_size=16
+        ),
+    )
+    modifier = GPTQModifier(config_groups={"group_0": scheme}, block_size=16)
+
+    state = State(model=model)
+    modifier.on_initialize(state)
+    modifier.on_calibration_start(state, None)
+
+    torch.manual_seed(100 + rank)
+    for _ in range(4):
+        model(torch.randn(2, 8, HIDDEN, device=device), routed=[rank])
+
+    modules = {name: m for name, m in model.named_modules() if isinstance(m, nn.Linear)}
+    modifier.on_sequential_epoch_end(state, None, modules)
+
+    unobserved = [None] * dist.get_world_size()
+    dist.all_gather_object(unobserved, list(modifier._unobserved_module_names))
+    assert sorted(sum(unobserved, [])) == ["experts.2"]
+
+    # the owning rank always holds the quantized parameters
+    for name, module in modules.items():
+        quantized = torch.all(module.weight_scale > 0).to(
+            device=device, dtype=torch.int
+        )
+        dist.all_reduce(quantized, op=dist.ReduceOp.MAX)
+        assert quantized.item() == 1, f"{name} was not quantized on any rank"
+
+
+@pytest.mark.multi_gpu
+@requires_gpu(2)
+@torchrun(world_size=2)
+def test_gptq_distributed_unobserved_modules():
+    local_rank = int(os.environ["LOCAL_RANK"])
+    torch.accelerator.set_device_index(local_rank)
+    dist.init_process_group("nccl", timeout=datetime.timedelta(seconds=60))
+    _check_unobserved_modules(torch.device(f"cuda:{local_rank}"))
+    dist.destroy_process_group()
