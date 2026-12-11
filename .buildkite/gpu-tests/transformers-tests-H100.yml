@@ -43,11 +43,11 @@ steps:
                     env:
                       - name: PYTHON_VERSION
                         value: "{{matrix.python}}"
-                      - name: HF_TOKEN
+                      - name: HF_OIDC_RESOURCE
                         valueFrom:
                           secretKeyRef:
-                            name: hf-token-secret
-                            key: token
+                            name: hf-oidc-resource
+                            key: HF_OIDC_RESOURCE
 
                 volumes:
                   - name: ci-cache
