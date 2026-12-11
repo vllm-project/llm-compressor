@@ -589,6 +589,37 @@ def test_chain_caches_only_last_teacher_and_trains_every_target():
     qad.on_calibration_end(state, None)
 
 
+def test_train_mse_logging_can_be_disabled():
+    state_dicts = []
+    for qad_kwargs, expected_eval_sizes in (
+        ({}, [5, 1, 1, 5, 1]),
+        ({"log_train_mse": False}, [1, 1, 1]),
+    ):
+        model, _, batches, state, quant, qad = _prepare(lr=0.003, **qad_kwargs)
+        modules = dict(model.seq_target.named_modules())
+        with DisableQuantization(model):
+            _calibrate(model, batches, state)
+            quant.on_sequential_epoch_end(state, None, modules)
+            with (
+                patch.object(qad, "_evaluate", wraps=qad._evaluate) as evaluate,
+                _capture_logs() as logs,
+            ):
+                qad.on_sequential_epoch_end(state, None, modules)
+        qad.on_calibration_end(state, None)
+
+        # Five training batches and one held-out batch. Validation runs before
+        # training, at the end of the epoch, and after materialization.
+        assert [len(call.args[1]) for call in evaluate.call_args_list] == (
+            expected_eval_sizes
+        )
+        assert _logged_updates(logs) == {"seq_target": 5}
+        (summary,) = [log for log in logs if "final validation MSE" in log]
+        assert ("train MSE" in summary) == qad_kwargs.get("log_train_mse", True)
+        state_dicts.append(model.state_dict())
+
+    torch.testing.assert_close(*state_dicts, rtol=0, atol=0)
+
+
 def test_unchained_subgraph_targets_rejected():
     model, _, batches, state, quant, qad = _prepare(
         model_class=lambda: ChainModel(parallel=True)
