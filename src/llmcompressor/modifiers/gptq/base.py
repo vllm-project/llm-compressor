@@ -442,8 +442,12 @@ class GPTQModifier(Modifier, QuantizationMixin):
     def _reduce_hessian_to_target_rank(self, module_list, module_to_rank):
         rank = dist.get_rank()
         pending_comms = []
+        count_groups = {}
         for module in module_list:
             target_rank = module_to_rank[module]
+            count = self._num_samples[module]
+            key = (target_rank, count.device, count.dtype)
+            count_groups.setdefault(key, []).append((module, count))
             pending_comms.append(
                 dist.reduce(
                     self._hessians[module],
@@ -452,18 +456,26 @@ class GPTQModifier(Modifier, QuantizationMixin):
                     async_op=True,
                 )
             )
+            if rank != target_rank:
+                self._hessians.pop(module)
+                self._num_samples.pop(module)
+
+        # Keep the packed buffers alive until their async reductions complete.
+        packed_counts = []
+        for (target_rank, _, _), group in count_groups.items():
+            modules, counts = zip(*group)
+            packed = torch.stack(counts)
+            packed_counts.append((target_rank, modules, packed))
             pending_comms.append(
                 dist.reduce(
-                    self._num_samples[module],
-                    op=dist.ReduceOp.SUM,
-                    dst=target_rank,
-                    async_op=True,
+                    packed, op=dist.ReduceOp.SUM, dst=target_rank, async_op=True
                 )
             )
-            if rank != target_rank:
-                self._hessians.pop(module, None)
-                self._num_samples.pop(module, None)
+
         wait_for_comms(pending_comms)
+        for target_rank, modules, packed in packed_counts:
+            if target_rank == rank:
+                self._num_samples.update(zip(modules, packed.unbind(), strict=True))
 
     def _log_rtn_fallback_summary(self):
         """Log a summary when modules used RTN because GPTQ failed."""

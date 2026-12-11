@@ -105,3 +105,60 @@ def test_gptq_distributed_global_scale_writeback():
             ), f"{qparam_name} differs across ranks"
 
     dist.destroy_process_group()
+
+
+@pytest.mark.parametrize("rank", [0, 1])
+def test_reduce_packs_gptq_sample_counts_by_owner_and_dtype(rank, monkeypatch):
+    from llmcompressor.modifiers.gptq import base
+
+    modifier = GPTQModifier()
+    modules = [nn.Linear(4, 4, bias=False) for _ in range(5)]
+    owners = dict(zip(modules, (1, 0, 1, 0, 0), strict=True))
+    modifier._hessians = {
+        module: torch.full((4, 4), float(index + 1))
+        for index, module in enumerate(modules)
+    }
+    modifier._num_samples = {
+        module: torch.tensor(
+            float(index + 1), dtype=torch.float64 if index == 4 else torch.float32
+        )
+        for index, module in enumerate(modules)
+    }
+    calls = []
+
+    def reduce(tensor, *, op, dst, async_op):
+        assert op == dist.ReduceOp.SUM
+        assert async_op
+        calls.append((dst, tensor, tensor.clone()))
+        return tensor
+
+    def wait_for_comms(pending):
+        assert len(pending) == 8
+        for owner, tensor, _ in calls:
+            if owner == rank:
+                tensor.mul_(2)
+
+    monkeypatch.setattr(base.dist, "get_rank", lambda: rank)
+    monkeypatch.setattr(base.dist, "reduce", reduce)
+    monkeypatch.setattr(base, "wait_for_comms", wait_for_comms)
+
+    modifier._reduce_hessian_to_target_rank(modules, owners)
+
+    assert [(owner, tensor.shape) for owner, tensor, _ in calls[:5]] == [
+        (owners[module], torch.Size([4, 4])) for module in modules
+    ]
+    assert [(owner, value.tolist(), value.dtype) for owner, _, value in calls[5:]] == [
+        (1, [1.0, 3.0], torch.float32),
+        (0, [2.0, 4.0], torch.float32),
+        (0, [5.0], torch.float64),
+    ]
+    local = {module for module in modules if owners[module] == rank}
+    assert set(modifier._hessians) == set(modifier._num_samples) == local
+    for index, module in enumerate(modules):
+        if module in local:
+            expected = float(2 * (index + 1))
+            count = modifier._num_samples[module]
+            assert count.ndim == 0
+            assert count.dtype == (torch.float64 if index == 4 else torch.float32)
+            assert count.item() == expected
+            assert torch.equal(modifier._hessians[module], torch.full((4, 4), expected))
