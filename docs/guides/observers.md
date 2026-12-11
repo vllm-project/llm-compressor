@@ -184,7 +184,7 @@ For TENSOR_GROUP quantization schemes (e.g., NVFP4), layers that are fused at in
 
 This design eliminates the need to explicitly observe all fused modules before calling `get_qparams()` - unobserved fused modules are handled on-demand. The weak references prevent circular reference cycles between observers and modules. It also handles situations where the subgraphs being quantized at the same time don't include all fused modules.
 
-The fused layer groups are defined in `FUSED_MODULE_MAPPINGS` (`llmcompressor.observers.fused_mappings`), which `model_free_ptq` uses as well. A group applies to a parent module when all of its required layers are present, and its optional layers join when present:
+The fused layer groups are defined in `FUSED_MODULE_MAPPINGS` (`llmcompressor.observers.fused_mappings`), which `model_free_ptq` and HIGGS use as well. A group applies to a parent module when all of its required layers are present, and its optional layers join when present:
 - `gate_proj` / `up_proj`, `w1` / `w3` (MLP and MoE expert layers)
 - `c_fc_0` / `c_fc_1` (EXAONE 3 and 3.5 MLP)
 - `q_proj` / `k_proj`, optional `v_proj` (attention; Gemma 4 `attention_k_eq_v` layers have no `v_proj`)
@@ -196,6 +196,8 @@ The fused layer groups are defined in `FUSED_MODULE_MAPPINGS` (`llmcompressor.ob
 - `wq_a` / `wkv_a_with_mqa` (multi-latent attention, Mistral checkpoint names)
 - `q_a_proj` / `kv_proj` and `kv_proj` / `gate_proj` (DeepSeek V4 attention and compressors; checkpoint names `wq_a` / `wkv` and `wkv` / `wgate`)
 - `wk` / `weights_proj` (DeepSeek sparse attention indexer)
+
+`model_free_ptq` and HIGGS resolve these groups on all weight names of the checkpoint, so a layer that decides a group counts even when it is ignored or stored in another shard. Only a group's quantized layers are fused: `model_free_ptq` gives them one global scale, and HIGGS measures them with one global scale and assigns them one scheme. Weights created during conversion, such as experts split from a fused `gate_up_proj` tensor, are grouped among the tensors loaded with them.
 
 ## DDP Synchronization
 
