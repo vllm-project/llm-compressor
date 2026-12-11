@@ -101,6 +101,12 @@ def test_calibration_forward_context():
     ],
 )
 def test_disable_cache(model_cls, model_stub):
+    if model_stub == "meta-llama/Llama-3.2-11B-Vision-Instruct":
+        pytest.skip(
+            "temporarily disabled: Meta (Llama-family) models cannot be fetched "
+            "from the Hub in CI (huggingface_hub.errors.LocalEntryNotFoundError)"
+        )
+
     with skip_weights_download(model_cls):
         model = model_cls.from_pretrained(model_stub, device_map="cuda")
     inputs = {key: value.to(model.device) for key, value in model.dummy_inputs.items()}
