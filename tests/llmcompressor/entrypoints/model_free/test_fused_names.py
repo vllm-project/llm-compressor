@@ -120,7 +120,8 @@ def test_inverse_weight_maps_colocate_fused_groups(tmp_path):
         assert any(weights <= job for job in jobs), group
 
 
-def test_model_free_ptq_shares_global_scale(tmp_path):
+@pytest.mark.parametrize("observer", [None, "memoryless_minmax"])
+def test_model_free_ptq_shares_global_scale(tmp_path, observer):
     """Fused groups split across shards are quantized with one global scale"""
     src, out = tmp_path / "src", tmp_path / "out"
     src.mkdir()
@@ -149,10 +150,9 @@ def test_model_free_ptq_shares_global_scale(tmp_path):
     with open(src / "config.json", "w") as file:
         json.dump({"architectures": ["TestModel"]}, file)
 
-    # minmax derives each global scale from the absmax alone; the grid search of
-    # the default memoryless_mse can give two unfused layers the same scale
     scheme = preset_name_to_scheme("NVFP4A16", targets=["Linear"])
-    scheme.weights.observer = "memoryless_minmax"
+    if observer is not None:
+        scheme.weights.observer = observer
     model_free_ptq(src, out, scheme=scheme, device="cpu")
 
     with open(out / "model.safetensors.index.json") as file:
@@ -167,7 +167,10 @@ def test_model_free_ptq_shares_global_scale(tmp_path):
     for group in FUSED_GROUPS:
         scales = [global_scales[name] for name in group]
         assert all(torch.equal(scales[0], scale) for scale in scales), group
-    assert len({global_scales[name].item() for name in UNFUSED}) == len(UNFUSED)
+    # minmax derives each global scale from the absmax alone; the grid search of
+    # the default memoryless_mse can give two unfused layers the same scale
+    if observer == "memoryless_minmax":
+        assert len({global_scales[name].item() for name in UNFUSED}) == len(UNFUSED)
 
 
 @pytest.mark.parametrize(
