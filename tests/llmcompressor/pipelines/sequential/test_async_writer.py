@@ -1,0 +1,226 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+
+import threading
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from pathlib import Path
+
+import pytest
+import torch
+import torch.distributed as dist
+from compressed_tensors.offload import update_offload_parameter
+from compressed_tensors.offload.cache import CPUCache, DiskCache
+from compressed_tensors.offload.cache.dist_cpu import DistributedCPUCache
+from compressed_tensors.offload.cache.dist_disk import DistributedDiskCache
+from safetensors.torch import load_file
+from torch.utils.data import DataLoader
+from transformers import AutoModelForCausalLM, LlamaConfig
+
+from llmcompressor.entrypoints.oneshot import Oneshot
+from llmcompressor.modeling.restructures.offload import subgraph_offload_modules
+from llmcompressor.modifiers.quantization import QuantizationModifier
+from llmcompressor.pipelines.sequential.async_writer import AsyncWriter
+from tests.testing_utils import requires_gpu, torchrun
+
+
+def _offload(model, writer, directory, destination="disk"):
+    subgraph_offload_modules(
+        {"layer": model},
+        {
+            "layer": {
+                "onload_device": "cpu",
+                "offload_device": destination,
+                **({"offload_dir": directory} if destination == "disk" else {}),
+            }
+        },
+        writer,
+    )
+
+
+def test_writer_owns_stable_snapshots_until_serialization(tmp_path, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    write = AsyncWriter._write_atomically
+
+    def delayed_write(*args):
+        started.set()
+        assert release.wait(timeout=10)
+        write(*args)
+
+    monkeypatch.setattr(AsyncWriter, "_write_atomically", staticmethod(delayed_write))
+    model = torch.nn.Linear(4, 4)
+    model.register_buffer("scratch", torch.arange(4.0), persistent=False)
+    original = model.weight
+    expected = original.detach().clone()
+    writer = AsyncWriter()
+    try:
+        _offload(model, writer, tmp_path / "offload")
+        with torch.no_grad():
+            original.add_(100)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            close = executor.submit(writer.close)
+            try:
+                assert started.wait(timeout=5)
+                with pytest.raises(TimeoutError):
+                    close.result(timeout=0.1)
+            finally:
+                release.set()
+            close.result(timeout=5)
+        assert writer.closed
+        assert type(model._parameters) is DiskCache
+        assert not hasattr(model._parameters, "async_writer")
+        torch.testing.assert_close(model.weight, expected)
+        torch.testing.assert_close(model.scratch, torch.arange(4.0))
+    finally:
+        release.set()
+        writer.abort()
+
+
+@pytest.mark.parametrize("destination", ["cpu", "disk"])
+def test_offloading_leaves_ordinary_mutable_ct_caches(tmp_path, destination):
+    model = torch.nn.Linear(4, 4)
+    with AsyncWriter() as writer:
+        _offload(model, writer, tmp_path, destination)
+    assert writer.closed
+    assert type(model._parameters) is (CPUCache if destination == "cpu" else DiskCache)
+    model.register_parameter("packed", torch.nn.Parameter(torch.ones(2, 2)))
+    model.weight = torch.nn.Parameter(torch.full((2, 4), 3.0))
+    update_offload_parameter(model, "bias", torch.ones(4))
+    torch.testing.assert_close(model.packed, torch.ones(2, 2))
+    torch.testing.assert_close(model.weight, torch.full((2, 4), 3.0))
+    torch.testing.assert_close(model.bias, torch.ones(4))
+
+
+def test_backpressure_precedes_next_subgraph_snapshot(tmp_path, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    write = AsyncWriter._write_atomically
+
+    def delayed(*args):
+        started.set()
+        assert release.wait(timeout=10)
+        write(*args)
+
+    monkeypatch.setattr(AsyncWriter, "_write_atomically", staticmethod(delayed))
+    writer = AsyncWriter(max_queued_batches=1)
+    try:
+        for index in range(2):
+            _offload(torch.nn.Linear(4, 4), writer, tmp_path / str(index))
+        assert started.wait(timeout=5)
+        next_module = torch.nn.Linear(4, 4)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(_offload, next_module, writer, tmp_path / "next")
+            try:
+                with pytest.raises(TimeoutError):
+                    future.result(timeout=0.1)
+                assert not isinstance(next_module._parameters, (CPUCache, DiskCache))
+            finally:
+                release.set()
+            future.result(timeout=5)
+        writer.close()
+    finally:
+        release.set()
+        writer.abort()
+
+
+@requires_gpu(1)
+@pytest.mark.skipif(torch.version.cuda is None, reason="CUDA storage-reuse regression")
+@pytest.mark.parametrize("destination", ["cpu", "disk"])
+def test_cuda_offload_copies_before_reusing_source_storage(tmp_path, destination):
+    model = torch.nn.Linear(1024, 1024, bias=False, device="cuda")
+    torch.get_device_module()._sleep(20_000_000)
+    with torch.no_grad():
+        model.weight.fill_(3)
+    writer = AsyncWriter()
+    try:
+        _offload(model, writer, tmp_path / "offload", destination)
+        # D2H has finished before the next subgraph allocates GPU storage.
+        replacement = torch.zeros((1024, 1024), device="cuda")
+        writer.close()
+        weight = model.weight.cpu()
+        torch.testing.assert_close(weight, torch.full((1024, 1024), 3.0))
+        assert replacement.count_nonzero() == 0
+    finally:
+        writer.abort()
+
+
+@pytest.mark.parametrize(
+    "destination,fail_write", [("cpu", False), ("disk", False), ("disk", True)]
+)
+@torchrun(world_size=2)
+def test_distributed_ordinary_ct_caches(tmp_path, monkeypatch, destination, fail_write):
+    if not dist.is_initialized():
+        dist.init_process_group(backend="gloo")
+    paths = [str(tmp_path) if dist.get_rank() == 0 else None]
+    dist.broadcast_object_list(paths, src=0)
+    directory = Path(paths[0])
+    model = torch.nn.Linear(4, 4)
+    expected = model.weight.detach().clone()
+    dist.broadcast(expected, src=0)
+    if fail_write and dist.get_rank() == 0:
+
+        def fail(*args):
+            raise OSError("injected worker failure")
+
+        monkeypatch.setattr(AsyncWriter, "_write_batch", staticmethod(fail))
+    writer = AsyncWriter()
+    try:
+        _offload(model, writer, directory / "offload", destination)
+        if fail_write:
+            with pytest.raises(RuntimeError, match="injected worker failure"):
+                writer.close()
+        else:
+            if destination == "cpu":
+                torch.testing.assert_close(model.weight, expected)
+            writer.close()
+            expected_class = (
+                DistributedDiskCache if destination == "disk" else DistributedCPUCache
+            )
+            assert type(model._parameters) is expected_class
+            torch.testing.assert_close(model.weight, expected)
+            model.register_parameter("packed", torch.nn.Parameter(torch.ones(2, 2)))
+            torch.testing.assert_close(model.packed, torch.ones(2, 2))
+    finally:
+        writer.abort()
+
+
+@torchrun(world_size=2)
+def test_distributed_sequential_save_uses_ct_main(tmp_path):
+    if not dist.is_initialized():
+        dist.init_process_group(backend="gloo")
+    paths = [str(tmp_path) if dist.get_rank() == 0 else None]
+    dist.broadcast_object_list(paths, src=0)
+    directory = Path(paths[0])
+    config = LlamaConfig(
+        vocab_size=32,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        head_dim=8,
+        tie_word_embeddings=False,
+    )
+    if dist.get_rank() == 0:
+        config.save_pretrained(directory / "source")
+    dist.barrier()
+    torch.manual_seed(42)
+    model = AutoModelForCausalLM.from_config(config, attn_implementation="eager")
+    model.config.name_or_path = str(directory / "source")
+    run = Oneshot(
+        model=model,
+        processor=object(),
+        pipeline="sequential",
+        recipe=QuantizationModifier(
+            targets="Linear", scheme="W8A8", ignore=["lm_head"]
+        ),
+        layerwise_compression=True,
+        output_dir=str(directory / "checkpoint"),
+    )
+    run.apply_recipe_modifiers(
+        DataLoader([{"input_ids": torch.tensor([[1, 2, 3, 4]])}], batch_size=None)
+    )
+    expected = {name: tensor.clone() for name, tensor in model.state_dict().items()}
+    model.save_pretrained(directory / "checkpoint")
+    saved = {}
+    for shard in (directory / "checkpoint").glob("*.safetensors"):
+        saved.update(load_file(shard))
+    torch.testing.assert_close(saved, expected, rtol=0, atol=0)

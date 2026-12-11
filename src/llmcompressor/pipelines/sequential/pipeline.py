@@ -13,7 +13,6 @@ from tqdm import tqdm
 from llmcompressor.core import LifecycleCallbacks, active_session
 from llmcompressor.modeling.restructures import RestructureHandler
 from llmcompressor.modeling.restructures.offload import (
-    _submit_subgraph_staging,
     onload_and_restructure_modules,
     subgraph_offload_modules,
     subgraph_stage_modules,
@@ -21,6 +20,7 @@ from llmcompressor.modeling.restructures.offload import (
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.pipelines.cache import IntermediatesCache
 from llmcompressor.pipelines.registry import CalibrationPipeline
+from llmcompressor.pipelines.sequential.async_writer import AsyncWriter
 from llmcompressor.pipelines.sequential.error_logging import (
     compute_subgraph_sqnr,
     process_batch_error,
@@ -95,7 +95,6 @@ class SequentialPipeline(CalibrationPipeline):
         :param restructure_handler: handler prepared before modifier initialization
         """
         _logger = logger.patch(lambda r: r.update(function="SequentialPipeline"))
-
         session = active_session()
 
         # prepare model for sequential onloading
@@ -147,6 +146,7 @@ class SequentialPipeline(CalibrationPipeline):
         num_subgraphs = len(subgraphs)
 
         with contextlib.ExitStack() as stack:
+            async_writer = stack.enter_context(AsyncWriter())
             stack.enter_context(calibration_forward_context(model))
             stack.enter_context(DisableQuantization(model))
             # prepare intermediates cache
@@ -193,34 +193,16 @@ class SequentialPipeline(CalibrationPipeline):
 
             # Prefetch first subgraph modules
             next_subgraph_modules = subgraphs[0].submodule_dict(model)
-            prefetched_staging = _submit_subgraph_staging(
-                stage_executor,
+            prefetched_staging = stage_executor.submit(
+                subgraph_stage_modules,
                 next_subgraph_modules,
-                {},
                 restructure_handler,
-                stage_weights_in_pinned_memory,
+                pin_memory=stage_weights_in_pinned_memory,
             )
 
             for subgraph_index, subgraph in enumerate(subgraphs):
                 subgraph_modules = subgraph.submodule_dict(model)
-                if prefetched_staging is None:
-                    subgraph_stage_modules(
-                        subgraph_modules,
-                        restructure_handler,
-                        pin_memory=stage_weights_in_pinned_memory,
-                    )
-                    warnings.warn(
-                        "Subgraph prefetching failed for subgraphs "
-                        f"{subgraph_index - 1} to {subgraph_index}. "
-                        "This may be due to overlapping modules between subgraphs. ",
-                        UserWarning,
-                        stacklevel=2,
-                    )
-                else:
-                    _, stage_future = prefetched_staging
-                    # block until stage complete
-                    stage_future.result()
-                prefetched_staging = None
+                prefetched_staging.result()
 
                 # prepare tqdm description texts
                 calib_desc = f"({subgraph_index + 1}/{num_subgraphs}): Calibrating"
@@ -238,12 +220,11 @@ class SequentialPipeline(CalibrationPipeline):
                     next_subgraph_modules = subgraphs[
                         subgraph_index + 1
                     ].submodule_dict(model)
-                    prefetched_staging = _submit_subgraph_staging(
-                        stage_executor,
+                    prefetched_staging = stage_executor.submit(
+                        subgraph_stage_modules,
                         next_subgraph_modules,
-                        subgraph_modules,
                         restructure_handler,
-                        stage_weights_in_pinned_memory,
+                        pin_memory=stage_weights_in_pinned_memory,
                     )
 
                 #######################
@@ -321,7 +302,11 @@ class SequentialPipeline(CalibrationPipeline):
                     compress_subgraph_modules(subgraph_modules)
 
                 restructure_handler.restore_modules(subgraph_modules)
-                subgraph_offload_modules(subgraph_modules, offload_kwargs)
+                subgraph_offload_modules(
+                    subgraph_modules,
+                    offload_kwargs,
+                    async_writer=async_writer,
+                )
                 #######################
                 #### END OF ONLOAD ####
                 #######################
@@ -329,7 +314,11 @@ class SequentialPipeline(CalibrationPipeline):
             # Restore temporary conversions that weren't part of a traced subgraph,
             # such as persistent modules.
             restructure_handler.restore_modules(persistent_modules)
-            subgraph_offload_modules(persistent_modules, persistent_offload_kwargs)
-
-            # redundant, finish any remaining compression
+            subgraph_offload_modules(
+                persistent_modules,
+                persistent_offload_kwargs,
+                async_writer=async_writer,
+            )
+            # Finish disk writes before callbacks and later pipelines read caches.
+            async_writer.close()
             LifecycleCallbacks.calibration_end()
