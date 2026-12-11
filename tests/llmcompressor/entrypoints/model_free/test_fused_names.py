@@ -149,7 +149,11 @@ def test_model_free_ptq_shares_global_scale(tmp_path):
     with open(src / "config.json", "w") as file:
         json.dump({"architectures": ["TestModel"]}, file)
 
-    model_free_ptq(src, out, scheme="NVFP4A16", device="cpu")
+    # minmax derives each global scale from the absmax alone; the grid search of
+    # the default memoryless_mse can give two unfused layers the same scale
+    scheme = preset_name_to_scheme("NVFP4A16", targets=["Linear"])
+    scheme.weights.observer = "memoryless_minmax"
+    model_free_ptq(src, out, scheme=scheme, device="cpu")
 
     with open(out / "model.safetensors.index.json") as file:
         output_map = json.load(file)["weight_map"]
