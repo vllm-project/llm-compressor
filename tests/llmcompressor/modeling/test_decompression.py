@@ -158,16 +158,16 @@ def test_decompression_preserves_new_recipe_state(
 
 
 @pytest.mark.parametrize(
-    "modifier_class,pipeline,recompress",
+    "modifier_class,pipeline",
     [
-        (QuantizationModifier, "basic", False),
-        (QuantizationModifier, "datafree", False),
-        (QuantizationModifier, "sequential", True),
-        (GPTQModifier, "sequential", True),
+        (QuantizationModifier, "basic"),
+        (QuantizationModifier, "datafree"),
+        (QuantizationModifier, "sequential"),
+        (GPTQModifier, "sequential"),
     ],
 )
 def test_oneshot_recalibrates_packed_inputs_with_decompression_enabled(
-    tmp_path, modifier_class, pipeline, recompress
+    tmp_path, modifier_class, pipeline
 ):
     config = LlamaConfig(
         vocab_size=32,
@@ -211,7 +211,7 @@ def test_oneshot_recalibrates_packed_inputs_with_decompression_enabled(
             pipeline=pipeline,
             sequential_targets=["LlamaDecoderLayer"],
             layerwise_decompression=True,
-            layerwise_compression=recompress,
+            layerwise_compression=True,
         )
         assert all(not tensor.is_meta for tensor in candidate.state_dict().values())
     torch.testing.assert_close(

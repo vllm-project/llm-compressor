@@ -1,3 +1,4 @@
+import pytest
 from compressed_tensors.quantization.lifecycle.initialize import (
     initialize_module_for_quantization,
 )
@@ -12,7 +13,15 @@ from llmcompressor.modifiers.quantization.calibration import (
 )
 
 
-def test_set_module_for_calibration():
+@pytest.mark.parametrize(
+    "status",
+    [
+        QuantizationStatus.CALIBRATION,
+        QuantizationStatus.FROZEN,
+        QuantizationStatus.COMPRESSED,
+    ],
+)
+def test_set_module_for_calibration(status):
     num_bits = 8
     quantization_scheme = QuantizationScheme(
         targets=["*"],
@@ -23,7 +32,7 @@ def test_set_module_for_calibration():
     layer = Linear(4, 4)
 
     initialize_module_for_quantization(layer, quantization_scheme)
-    layer.quantization_status = QuantizationStatus.CALIBRATION
+    layer.quantization_status = status
     initialize_observer(layer, "weight")
 
     # should have both input and weight observer after initalizing
@@ -34,4 +43,9 @@ def test_set_module_for_calibration():
     assert not hasattr(layer, "input_observer")
     assert not hasattr(layer, "weight_observer")
 
-    assert layer.quantization_status == QuantizationStatus.FROZEN
+    expected = (
+        QuantizationStatus.COMPRESSED
+        if status == QuantizationStatus.COMPRESSED
+        else QuantizationStatus.FROZEN
+    )
+    assert layer.quantization_status == expected

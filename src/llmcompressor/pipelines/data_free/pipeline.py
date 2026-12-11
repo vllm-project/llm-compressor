@@ -10,6 +10,7 @@ from llmcompressor.modeling.restructures.offload import (
     subgraph_offload_modules,
 )
 from llmcompressor.pipelines.registry import CalibrationPipeline
+from llmcompressor.pipelines.sequential.helpers import compress_subgraph_modules
 from llmcompressor.utils.dev import get_main_device
 
 if TYPE_CHECKING:
@@ -54,6 +55,8 @@ class DataFreePipeline(CalibrationPipeline):
 
         # Restore temporary conversions, then offload the restored modules again.
         modules = dict(model.named_modules())
+        if dataset_args.layerwise_compression:
+            compress_subgraph_modules(modules)
         restructure_handler.restore_modules(modules)
         subgraph_offload_modules(
             {

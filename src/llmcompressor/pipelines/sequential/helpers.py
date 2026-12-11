@@ -11,6 +11,7 @@ import torch
 from compressed_tensors.compressors import compress_module
 from compressed_tensors.distributed import is_distributed, replace_module_parallel
 from compressed_tensors.offload import disable_onloading
+from compressed_tensors.quantization import QuantizationStatus
 from compressed_tensors.quantization.lifecycle.initialize import _is_attention_module
 from compressed_tensors.quantization.utils import is_module_quantized
 from compressed_tensors.utils import patch_attr
@@ -172,7 +173,10 @@ def _create_whole_model_subgraph(input_names: set[str]) -> Subgraph:
 def compress_subgraph_modules(modules: dict[str, Module]) -> None:
     """Compress quantized modules owned by one subgraph."""
     quantized_modules = [
-        module for module in modules.values() if is_module_quantized(module)
+        module
+        for module in dict.fromkeys(modules.values())
+        if is_module_quantized(module)
+        and module.quantization_status != QuantizationStatus.COMPRESSED
     ]
     if is_distributed():
         replace_module_parallel(

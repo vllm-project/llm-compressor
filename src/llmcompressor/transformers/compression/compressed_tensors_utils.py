@@ -130,9 +130,8 @@ def modify_save_pretrained(model: PreTrainedModel):
             :param save_directory: output directory to save model to
             :param quantization_format: optional compression format override. If none
                 is provided, the compression format will be inferred from the model
-            :param save_compressed: whether or not to compress the model. If true,
-                weights will be compressed. Otherwise, weights will remain in full
-                precision in the "FROZEN" state.
+            :param save_compressed: save packed weights, repacking if a forward has
+                decompressed them. If False, export dense, dequantized weights.
             :param kwargs: additional kwargs to pass on to model.save_pretrained
             """
 
@@ -149,7 +148,8 @@ def modify_save_pretrained(model: PreTrainedModel):
 
             # Use `ModelCompressor` to construct a quantization config
             compressor = ModelCompressor.from_pretrained_model(
-                model, quantization_format=quantization_format
+                model,
+                quantization_format=quantization_format if save_compressed else None,
             )
 
             # Add expert sparsity to quantization config
@@ -158,10 +158,20 @@ def modify_save_pretrained(model: PreTrainedModel):
                     model, compressor.quantization_config
                 )
 
-            # TODO: remove use of `ModelCompressor` and instead rely on
-            # modifiers and pipelines to perform layerwise compression
             if save_compressed:
-                compressor.compress_model(model, skip_compressed=True)
+                # Packed models retain this hook until their first forward.
+                # Without it, packing was deferred or the weights were decompressed.
+                if not hasattr(model, "ct_decompress_hook"):
+                    compressor.compress_model(model, skip_compressed=True)
+            else:
+                if hasattr(model, "ct_decompress_hook"):
+                    compressor.decompress_model(model)
+                if compressor.quantization_config is not None:
+                    compressor.quantization_config.format = CompressionFormat.dense
+                for module in model.modules():
+                    # CT retains this packing metadata after unpacking.
+                    if hasattr(module, "weight_shape"):
+                        del module.weight_shape
 
             # Re-tie input and output embeddings before offload conversion so a
             # shared table is written once. Offloading splits a tied weight into
