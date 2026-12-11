@@ -579,7 +579,7 @@ def test_compress_module_list_batches_same_shape(tmp_path):
         modifier._hessians[module] = _make_spd_hessian(
             module.weight.shape[1], module.weight.device, seed=idx
         )
-        modifier._num_samples[module] = torch.tensor(1.0)
+        modifier._num_tokens[module] = torch.tensor(1.0)
 
     # force pure eager+single path so CPU runs deterministically cover the
     # batching decision logic, not the kernel
@@ -598,7 +598,7 @@ def test_compress_module_list_batches_same_shape(tmp_path):
         m: _make_spd_hessian(m.weight.shape[1], m.weight.device, seed=i)
         for i, m in enumerate(modules_b)
     }
-    modifier._num_samples = {m: torch.tensor(1.0) for m in modules_b}
+    modifier._num_tokens = {m: torch.tensor(1.0) for m in modules_b}
     modifier.batched_quantization = 3
     modifier.compress_modules()
     assert modifier._num_compressed_modules == 4
