@@ -4,9 +4,9 @@ Linearized experts module for Kimi-K3 (kimi_linear) MoE layers.
 Kimi-K3's native experts are per-expert ``KimiBlockSparseMLP`` modules with
 ``w1``/``w2``/``w3`` projections and a (possibly latent) MoE hidden size which
 differs from the model hidden size (``routed_expert_hidden_size``). The class
-here is the :class:`~llmcompressor.modeling.moe.linear_experts.LinearExperts2D`
-replacement used during calibration: it constructs ``ExpertMLPWithGate`` experts
-at the latent MoE width and supports the ``situ`` activation, which is not in
+here replaces ``LinearExperts2D`` during calibration: it constructs
+``ExpertMLPWithGate`` experts at the latent MoE width and supports the ``situ``
+activation, which is not in
 ``ACT2FN``.
 
 ``KimiLinearExperts`` (in
@@ -25,8 +25,8 @@ from llmcompressor.modeling.kimi_k3.modeling_kimi_linear import (
     SituAndMul,
     _get_situ_activation_params,
 )
-from llmcompressor.modeling.moe.helpers import MoEConfig
-from llmcompressor.modeling.moe.linear_experts import LinearExperts2D
+from llmcompressor.modeling.restructures.moe.helpers import MoEConfig
+from llmcompressor.modeling.restructures.moe.linear_experts import LinearExperts2D
 
 __all__ = ["KimiLinearLinearExperts"]
 

@@ -10,8 +10,15 @@ from compressed_tensors.utils import deprecated, patch_attr
 from huggingface_hub import snapshot_download
 from loguru import logger
 from safetensors.torch import save_file
-from transformers import AutoModelForCausalLM, PreTrainedModel
+from transformers import (
+    AutoModelForCausalLM,
+    AutoProcessor,
+    AutoTokenizer,
+    PreTrainedModel,
+)
 from transformers.conversion_mapping import extract_weight_conversions_for_model
+
+from llmcompressor.typing import Processor
 
 try:
     # Transformers < v5 support
@@ -32,8 +39,74 @@ __all__ = [
 
 
 @contextlib.contextmanager
+def _disable_hub_kernels_on_load(
+    model_cls: type[PreTrainedModel] = AutoModelForCausalLM,
+):
+    """
+    Context manager under which `from_pretrained` defaults to loading models
+    without hf hub kernels (`use_kernels=False`).
+
+    transformers>=5.25.0 enables hub kernels by default at load time, which both
+    crashes loads which resolve to the meta device (e.g. non-source distributed
+    ranks and `device_map="meta"`) and swaps module forwards with kernel
+    implementations, bypassing the hooks and autowrapping added by LLM Compressor.
+    An explicit `use_kernels` value passed by the caller is respected.
+    """
+    original_from_pretrained = model_cls.from_pretrained
+
+    @classmethod
+    @wraps(original_from_pretrained)
+    def patched(cls, *args, **kwargs):
+        kwargs.setdefault("use_kernels", False)
+        return original_from_pretrained.__func__(cls, *args, **kwargs)
+
+    with patch_attr(model_cls, "from_pretrained", patched):
+        yield
+
+
+@contextlib.contextmanager
+def _preserve_original_processor_files(
+    processor_cls: type[Processor] | tuple[type[Processor], ...],
+):
+    """
+    Context manager under which processors loaded with
+    `processor_cls.from_pretrained` have their `save_pretrained` wrapped to
+    preserve the original tokenizer/processor files on save (see
+    `processor_utils.modify_save_pretrained`)
+    """
+    from llmcompressor.transformers.compression.processor_utils import (
+        modify_save_pretrained,
+    )
+
+    if not isinstance(processor_cls, tuple):
+        processor_cls = (processor_cls,)
+
+    def patch_processor_cls(cls: type[Processor]):
+        original_from_pretrained = cls.from_pretrained
+
+        @classmethod
+        @wraps(original_from_pretrained)
+        def patched(cls_, *args, **kwargs):
+            processor = original_from_pretrained.__func__(cls_, *args, **kwargs)
+            if hasattr(processor, "save_pretrained"):
+                modify_save_pretrained(processor)
+            return processor
+
+        return patch_attr(cls, "from_pretrained", patched)
+
+    with contextlib.ExitStack() as stack:
+        for cls in processor_cls:
+            stack.enter_context(patch_processor_cls(cls))
+        yield
+
+
+@contextlib.contextmanager
 def load_context(
     model_cls: type[PreTrainedModel] = AutoModelForCausalLM,
+    processor_cls: type[Processor] | tuple[type[Processor], ...] | None = (
+        AutoProcessor,
+        AutoTokenizer,
+    ),
     *,
     load_mtp: bool = True,
 ):
@@ -43,26 +116,40 @@ def load_context(
 
     This context manager combines `load_offloaded_model` and `load_quantizable_moe`
     contexts to provide a unified interface for loading models that may require
-    either or both capabilities.
+    either or both capabilities. Models are loaded without hf hub kernels, which
+    are incompatible with quantization (see `_disable_hub_kernels_on_load`)
+
+    Processors (including tokenizers) loaded under this context have their
+    `save_pretrained` wrapped to preserve the original tokenizer/processor
+    files on save, discarding any in-memory modifications made during a
+    compression run (see `processor_utils.modify_save_pretrained`)
 
     :param model_cls: The model class to patch, defaults to AutoModelForCausalLM
+    :param processor_cls: The processor class(es) to patch, defaults to
+        `(AutoProcessor, AutoTokenizer)`. Pass None to disable processor patching
     :param load_mtp: Load Transformers-supported MTP layers before MoE conversion
         and distributed offloading. Defaults to True. MTP calibration is not yet
         supported.
     """
-    from llmcompressor.modeling.moe.linearize import load_quantizable_moe
+    from llmcompressor.modeling.restructures.moe.linearize import load_quantizable_moe
     from llmcompressor.transformers.compression.mtp import (
         _finalize_mtp_weight_conversions,
         load_with_mtp_model,
     )
 
     with contextlib.ExitStack() as stack:
+        # entered first so that it is the innermost patch: the default is applied
+        # just before the unpatched `from_pretrained`, after the loaders below
+        # have resolved device maps (including meta devices for non-source ranks)
+        stack.enter_context(_disable_hub_kernels_on_load(model_cls))
         if load_mtp:
             stack.enter_context(load_with_mtp_model(model_cls))
         stack.enter_context(load_offloaded_model(model_cls))
         stack.enter_context(load_quantizable_moe(model_cls))
         if load_mtp:
             stack.enter_context(_finalize_mtp_weight_conversions(model_cls))
+        if processor_cls is not None:
+            stack.enter_context(_preserve_original_processor_files(processor_cls))
         yield
 
 
@@ -72,7 +159,8 @@ def skip_weights_download(model_class: type[PreTrainedModel] = AutoModelForCausa
     Context manager under which models are initialized without having to download
     the model weight files. This differs from `init_empty_weights` in that weights are
     allocated on to assigned devices with random values, as opposed to being on the meta
-    device
+    device. Models are also loaded without hf hub kernels, which are incompatible with
+    quantization (see `_disable_hub_kernels_on_load`)
 
     :param model_class: class to patch, defaults to `AutoModelForCausalLM`
     """
@@ -104,8 +192,10 @@ def skip_weights_download(model_class: type[PreTrainedModel] = AutoModelForCausa
         weights_file_path = os.path.join(tmp_dir, "model.safetensors")
         save_file({}, weights_file_path, metadata={"format": "pt"})
 
-        # load from tmp dir
-        model = original_fn(tmp_dir, **kwargs)
+        # load from tmp dir without hf hub kernels, which crash on meta devices and
+        # bypass the hooks and autowrapping added by LLM Compressor
+        kwargs.setdefault("use_kernels", False)
+        model = original_fn.__func__(cls, tmp_dir, **kwargs)
 
         # replace model_path
         model.name_or_path = model_stub

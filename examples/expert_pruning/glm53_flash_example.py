@@ -26,7 +26,7 @@ with load_context(Glm5NextForConditionalGeneration, load_mtp=False):
         offload_folder="offload_folder",
         quantization_config=CompressedTensorsConfig(decompress=False),
     )
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
 
 # skip mtp layer for now

@@ -21,6 +21,7 @@ with load_context(load_mtp=False):
         max_memory={"cpu": "500GiB"},
         offload_folder="offload_folder",
     )
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 set_onload_device(model, "cuda")
 
 recipe = QuantizationModifier(
@@ -29,7 +30,7 @@ recipe = QuantizationModifier(
 )
 oneshot(
     model=model,
-    processor=AutoTokenizer.from_pretrained(MODEL_ID),
+    processor=tokenizer,
     recipe=recipe,
     output_dir=SAVE_DIR,
 )

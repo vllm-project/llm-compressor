@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from llmcompressor.modeling.moe.helpers import MoEConfig
+from llmcompressor.modeling.restructures.moe.helpers import MoEConfig
 
 
 class _StubConfig:

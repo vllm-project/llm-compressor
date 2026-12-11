@@ -13,10 +13,12 @@ from transformers import AutoModelForImageTextToText, AutoProcessor
 
 from llmcompressor import oneshot
 from llmcompressor.modifiers.quantization import QuantizationModifier
+from llmcompressor.utils import load_context
 
 MODEL_ID = "google/gemma-4-12B-it"
-model = AutoModelForImageTextToText.from_pretrained(MODEL_ID, dtype="auto")
-processor = AutoProcessor.from_pretrained(MODEL_ID)
+with load_context(AutoModelForImageTextToText):
+    model = AutoModelForImageTextToText.from_pretrained(MODEL_ID, dtype="auto")
+    processor = AutoProcessor.from_pretrained(MODEL_ID)
 
 recipe = QuantizationModifier(
     targets="Linear",

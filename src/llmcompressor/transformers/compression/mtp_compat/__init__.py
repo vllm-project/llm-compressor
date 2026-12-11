@@ -13,10 +13,12 @@ from transformers.modeling_layers import MtpModel
 
 from .glm_moe_dsa_for_causal_lm import GlmMoeDsaMtpModel
 from .qwen3_5_for_conditional_generation import Qwen3_5MtpModel
+from .qwen4_moe_for_conditional_generation import Qwen4MoeMtpModel
 
 _MTP_ADAPTERS = {
     "glm_moe_dsa": GlmMoeDsaMtpModel,
     "qwen3_5_text": Qwen3_5MtpModel,
+    "qwen4_moe_text": Qwen4MoeMtpModel,
 }
 
 
@@ -29,8 +31,13 @@ def get_mtp_config(model: PreTrainedModel) -> PretrainedConfig:
 
 def load_mtp_model(model: PreTrainedModel, config: PretrainedConfig, device_map=None):
     adapter = _MTP_ADAPTERS.get(model.config.get_text_config().model_type)
+    # hub kernels swizzle module forwards and weight layouts, which are
+    # incompatible with quantization, and crash on the meta devices used by
+    # non-source ranks (transformers>=5.25.0 enables them by default at load
+    # time)
+    load_kwargs = {"use_kernels": False, "device_map": device_map}
     if adapter is None:
-        return MtpModel.from_pretrained(model, device_map=device_map)
+        return MtpModel.from_pretrained(model, **load_kwargs)
 
     # Alias only on a temporary config; don't serialize methods or overwrite
     # the backbone's original layer types/count and checkpoint-specific fields.
@@ -53,4 +60,4 @@ def load_mtp_model(model: PreTrainedModel, config: PretrainedConfig, device_map=
                     modeling_layers, "get_model_conversion_mapping", get_conversions
                 )
             )
-        return adapter.from_pretrained(model, device_map=device_map)
+        return adapter.from_pretrained(model, **load_kwargs)
