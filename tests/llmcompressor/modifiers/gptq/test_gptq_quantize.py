@@ -4,11 +4,15 @@ from compressed_tensors.quantization import (
     ActivationOrdering,
     QuantizationArgs,
     QuantizationScheme,
+    fake_quantize,
 )
 
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.gptq.gptq_quantize import quantize_weight
-from llmcompressor.modifiers.gptq.helpers import make_empty_hessian
+from llmcompressor.modifiers.gptq.helpers import (
+    MIN_BATCHED_CHOLESKY_SIZE,
+    make_empty_hessian,
+)
 from llmcompressor.modifiers.quantization.calibration import (
     initialize_observer,
     observe,
@@ -142,6 +146,94 @@ def test_quantize_weight_singular_hessian_uses_rtn():
     assert used_rtn_fallback
     assert loss >= 0
     assert q_param_dict["weight"].shape == module.weight.shape
+
+
+@torch.no_grad()
+def test_quantize_weight_empty_hessian_uses_rtn():
+    """A module which observed no tokens (e.g. a loss mask excluded every
+    token it saw) accumulates an all-zero Hessian and must fall back to RTN
+    rather than having every weight column treated as dead and zeroed."""
+    module, quant_args = _make_channel_quantized_linear()
+    weight = module.weight.detach().clone()
+
+    loss, q_param_dict, used_rtn_fallback = _quantize_module(
+        module, quant_args, make_empty_hessian(module)
+    )
+
+    assert used_rtn_fallback
+    assert loss >= 0
+    # falling back to RTN keeps the quantized weights intact instead of
+    # zeroing them like the dead columns of a partially observed module
+    zero_point = None if quant_args.symmetric else q_param_dict["weight_zero_point"]
+    expected = fake_quantize(
+        weight, q_param_dict["weight_scale"], zero_point, quant_args
+    )
+    torch.testing.assert_close(q_param_dict["weight"], expected)
+
+
+@torch.no_grad()
+def test_quantize_weight_batched_empty_hessian_uses_rtn():
+    """Mixed batches flag only their empty-Hessian members for RTN fallback
+    and keep those weights intact."""
+    quant_args = QuantizationArgs(
+        num_bits=4, symmetric=True, strategy="group", group_size=16
+    )
+    empty_indices = {3, 9}
+    # a batch this size exercises the batched rather than per-item factorization
+    batch_size = MIN_BATCHED_CHOLESKY_SIZE
+    modules = []
+    reference_weights = []
+    hessian_list = []
+    for seed in range(batch_size):
+        module = _make_observed_linear(64, 32, quant_args, seed=seed)
+        modules.append(module)
+        reference_weights.append(module.weight.detach().clone())
+        if seed in empty_indices:
+            hessian_list.append(make_empty_hessian(module))
+        else:
+            hessian_list.append(
+                _make_spd_hessian(module.weight.shape[1], module.weight.device, seed)
+            )
+
+    weights, hessians, scales, zero_points, global_scales = _quantization_inputs(
+        modules, hessian_list
+    )
+    quantized, losses, used_rtn_fallback = quantize_weight(
+        weights=weights,
+        hessians=hessians,
+        scale=scales,
+        zero_point=zero_points,
+        global_scale=global_scales,
+        quant_args=quant_args,
+    )
+
+    assert used_rtn_fallback.tolist() == [
+        index in empty_indices for index in range(batch_size)
+    ]
+    for index in empty_indices:
+        zero_point = None if quant_args.symmetric else zero_points[index]
+        expected = fake_quantize(
+            reference_weights[index], scales[index], zero_point, quant_args
+        )
+        torch.testing.assert_close(quantized[index], expected)
+
+
+@torch.no_grad()
+def test_quantize_weight_partial_dead_columns_are_zeroed():
+    """Only *partially* dead Hessians take the dead-column path: individual
+    dead input columns are zeroed and the module is still quantized with
+    GPTQ rather than falling back to RTN."""
+    module, quant_args = _make_channel_quantized_linear()
+    hessian = make_empty_hessian(module)
+    # input columns 0 and 1 never activate; the rest are alive
+    alive = torch.arange(1, hessian.shape[0] - 1, dtype=hessian.dtype)
+    hessian[2:, 2:] = torch.diag(alive)
+
+    _, q_param_dict, used_rtn_fallback = _quantize_module(module, quant_args, hessian)
+
+    assert not used_rtn_fallback
+    assert torch.all(q_param_dict["weight"][:, :2] == 0)
+    assert torch.any(q_param_dict["weight"][:, 2:] != 0)
 
 
 @requires_compute_capability(9, 0)  # Requires H100 or higher
@@ -579,7 +671,7 @@ def test_compress_module_list_batches_same_shape(tmp_path):
         modifier._hessians[module] = _make_spd_hessian(
             module.weight.shape[1], module.weight.device, seed=idx
         )
-        modifier._num_samples[module] = torch.tensor(1.0)
+        modifier._num_tokens[module] = torch.tensor(1.0)
 
     # force pure eager+single path so CPU runs deterministically cover the
     # batching decision logic, not the kernel
@@ -598,7 +690,7 @@ def test_compress_module_list_batches_same_shape(tmp_path):
         m: _make_spd_hessian(m.weight.shape[1], m.weight.device, seed=i)
         for i, m in enumerate(modules_b)
     }
-    modifier._num_samples = {m: torch.tensor(1.0) for m in modules_b}
+    modifier._num_tokens = {m: torch.tensor(1.0) for m in modules_b}
     modifier.batched_quantization = 3
     modifier.compress_modules()
     assert modifier._num_compressed_modules == 4
