@@ -11,6 +11,11 @@ from torch.utils.data.dataloader import DataLoader
 from tqdm import tqdm
 
 from llmcompressor.core import LifecycleCallbacks, active_session
+from llmcompressor.datasets.utils import (
+    DataCollatorWithFlattening,
+    HFDataCollatorWithFlattening,
+    check_flattening_support,
+)
 from llmcompressor.modeling.restructures import RestructureHandler
 from llmcompressor.modeling.restructures.offload import (
     _submit_subgraph_staging,
@@ -19,6 +24,10 @@ from llmcompressor.modeling.restructures.offload import (
     subgraph_stage_modules,
 )
 from llmcompressor.modifiers.utils.hooks import HooksMixin
+from llmcompressor.observers.helpers import (
+    calibration_batch,
+    sample_lengths_from_position_ids,
+)
 from llmcompressor.pipelines.cache import IntermediatesCache
 from llmcompressor.pipelines.registry import CalibrationPipeline
 from llmcompressor.pipelines.sequential.error_logging import (
@@ -30,6 +39,7 @@ from llmcompressor.pipelines.sequential.helpers import (
     find_modules_outside_graph,
     handle_sequential_oom,
     partition_subgraphs,
+    resize_batches,
     trace_graph,
     validate_subgraphs,
 )
@@ -104,6 +114,22 @@ class SequentialPipeline(CalibrationPipeline):
 
         modifiers = session.lifecycle.recipe.modifiers
 
+        # callers may pass any iterable of batches, without a collate function
+        collator = getattr(dataloader, "collate_fn", None)
+        packing = isinstance(collator, DataCollatorWithFlattening)
+        if isinstance(collator, HFDataCollatorWithFlattening) and not packing:
+            raise ValueError(
+                'Use data_collator="flatten" for calibration with packed samples'
+            )
+        if packing:
+            check_flattening_support(model)
+            # AutoRound batches its captured inputs along the batch dimension and pads
+            # position ids, which would merge the samples of packed rows
+            if any(type(m).__name__ == "AutoRoundModifier" for m in modifiers):
+                raise ValueError(
+                    'data_collator="flatten" is not supported with AutoRoundModifier'
+                )
+
         # prepare to trace subgraphs
         sequential_targets = infer_sequential_targets(
             model, dataset_args.sequential_targets
@@ -131,6 +157,13 @@ class SequentialPipeline(CalibrationPipeline):
         )
 
         LifecycleCallbacks.calibration_start()
+
+        # batches are sized once modifiers have started, so that their memory can be
+        # estimated, and before anything below reads the dataloader by batch
+        if getattr(dataset_args, "batch_size", 1) == "auto":
+            dataloader = resize_batches(
+                model, graph, targets, dataloader, modifiers, dataset_args
+            )
 
         # partitioned once modifiers have started, so that "auto" can estimate the
         # memory they need
@@ -183,6 +216,39 @@ class SequentialPipeline(CalibrationPipeline):
                 ]
             else:
                 session.state.loss_masks = None
+
+            # lengths of the samples packed into each batch, so that observers which
+            # update per sample can split packed rows (see `calibration_batch`)
+            batch_sizes = [None] * len(dataloader)
+            for batch_idx, batch in enumerate(
+                getattr(activations, "batch_intermediates", ())
+            ):
+                ids = batch.get("input_ids")
+                text_only = batch.keys() <= {
+                    "input_ids",
+                    "attention_mask",
+                    "position_ids",
+                    "labels",
+                    "loss_mask",
+                    "token_type_ids",
+                }
+                if (
+                    text_only
+                    and ids is not None
+                    and isinstance(ids.value, torch.Tensor)
+                    and ids.value.ndim == 2
+                ):
+                    batch_sizes[batch_idx] = ids.value.size(0)
+            sample_lengths = [None] * len(dataloader)
+            if packing:
+                sample_lengths = [
+                    sample_lengths_from_position_ids(
+                        activations.fetch(batch_idx, ["position_ids"]).get(
+                            "position_ids"
+                        )
+                    )
+                    for batch_idx in range(len(dataloader))
+                ]
 
             stage_weights_in_pinned_memory = getattr(
                 dataset_args, "stage_weights_in_pinned_memory", False
@@ -261,7 +327,10 @@ class SequentialPipeline(CalibrationPipeline):
                     calib_desc,
                 ):
                     session.state.current_batch_idx = batch_idx
-                    outputs = subgraph.forward(model, **inputs)
+                    with calibration_batch(
+                        batch_sizes[batch_idx], sample_lengths[batch_idx]
+                    ):
+                        outputs = subgraph.forward(model, **inputs)
 
                     # update activations immediately only when no pass 2
                     # is needed; otherwise defer to after pass 2
