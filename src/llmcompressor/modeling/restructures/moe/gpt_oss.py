@@ -1,8 +1,11 @@
 import torch
 from transformers.models.gpt_oss.modeling_gpt_oss import GptOssExperts
 
-from llmcompressor.modeling.moe.helpers import FusedExpertsProtocol
-from llmcompressor.modeling.moe.linear_experts import ExpertMLPWithGate, LinearExperts2D
+from llmcompressor.modeling.restructures.moe.helpers import FusedExpertsProtocol
+from llmcompressor.modeling.restructures.moe.linear_experts import (
+    ExpertMLPWithGate,
+    LinearExperts2D,
+)
 
 
 class GptOssExpertMLP(ExpertMLPWithGate):

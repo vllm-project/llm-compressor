@@ -21,6 +21,7 @@ MLA = ("q_a_proj", "kv_a_proj_with_mqa")
 GDN_QKVZ = ("in_proj_qkv", "in_proj_z")
 GDN_BA = ("in_proj_b", "in_proj_a")
 OLMO_GDN = ("q_proj", "k_proj", "v_proj", "g_proj")
+BAILING_KDA = ("q_proj", "k_proj", "v_proj", "b_proj")
 
 
 def test_fused_mappings_well_formed():
@@ -64,10 +65,14 @@ def test_fused_mappings_well_formed():
         ({*OLMO_GDN, "a_proj", "b_proj", "o_proj"}, [OLMO_GDN]),
         # gated attention (e.g. laguna, step 3.5): g_proj is not packed
         ({*OLMO_GDN, "o_proj"}, [("q_proj", "k_proj", "v_proj")]),
-        # bailing hybrid delta attention: g_proj is not packed
+        # without a_proj and f_proj, b_proj and g_proj are not packed
+        ({*OLMO_GDN, "b_proj", "o_proj"}, [("q_proj", "k_proj", "v_proj")]),
+        # bailing moe v3 delta attention: g_proj and f_proj are not packed.
+        # checkpoint names, then transformers BailingHybrid names
+        ({*BAILING_KDA, "g_proj", "f_proj", "o_proj"}, [BAILING_KDA]),
         (
-            {*OLMO_GDN, "b_proj", "o_proj", "forget_gate.f_proj"},
-            [("q_proj", "k_proj", "v_proj")],
+            {*BAILING_KDA, "g_proj", "forget_gate.f_proj", "o_proj"},
+            [BAILING_KDA],
         ),
         # multi-latent attention, with and without the kimi output gate
         ({*MLA, "q_b_proj", "kv_b_proj", "o_proj", "g_proj"}, [(*MLA, "g_proj")]),
@@ -165,10 +170,42 @@ def test_fuse_weight_observers_exaone_mlp():
     assert not model.c_proj.weight_observer.fusion_handler.is_fused
 
 
+def test_fuse_weight_observers_bailing_delta_attention():
+    """
+    vLLM packs Bailing MoE V3 delta attention q/k/v/b_proj into qkvb_proj, and
+    keeps g_proj, o_proj and the forget gate f_proj separate
+    """
+    model = _module_with(*BAILING_KDA, "g_proj", "o_proj")
+    model.forget_gate = _module_with("f_proj")
+
+    fuse_weight_observers(model)
+
+    for name in BAILING_KDA:
+        layer = getattr(model, name)
+        expected = {getattr(model, n) for n in BAILING_KDA if n != name}
+        assert _fused_partners(layer) == expected, name
+    for layer in (model.g_proj, model.o_proj, model.forget_gate.f_proj):
+        assert not layer.weight_observer.fusion_handler.is_fused
+
+
 def test_fuse_weight_observers_requires_same_quantization():
     """vLLM cannot load a packed weight whose layers are quantized differently"""
     model = _module_with(*KDA)
     model.b_proj = Linear(32, 32)
+
+    with pytest.raises(AssertionError, match="no weight observer"):
+        fuse_weight_observers(model)
+
+
+def test_fuse_weight_observers_rejects_bailing_b_proj_unquantized():
+    """
+    Bailing MoE V3 delta attention packs b_proj into qkvb_proj, so leaving it
+    unquantized is rejected as for any packed group. vLLM's compressed-tensors
+    loader rejects a packed layer with some shards ignored (should_ignore_layer)
+    """
+    model = _module_with("q_proj", "k_proj", "v_proj", "g_proj", "o_proj")
+    model.b_proj = Linear(32, 32)
+    model.forget_gate = _module_with("f_proj")
 
     with pytest.raises(AssertionError, match="no weight observer"):
         fuse_weight_observers(model)
@@ -336,5 +373,62 @@ def test_olmo_hybrid_oneshot_and_model_free_agree():
             f"model.layers.1.self_attn.{name}.weight"
             for name in ("q_proj", "k_proj", "v_proj")
         )
+        in checkpoint_groups
+    )
+
+
+def test_bailing_moe_v3_oneshot_and_model_free_agree():
+    """
+    The oneshot (module) and model_free_ptq (checkpoint) paths resolve the same
+    fused groups on the Bailing MoE V3 model definition (transformers
+    BailingHybrid), including the delta attention projections that vLLM packs
+    into qkvb_proj
+    """
+    try:
+        from transformers import BailingHybridConfig, BailingHybridForCausalLM
+    except ImportError:
+        pytest.skip("installed transformers has no Bailing MoE V3 model definition")
+
+    from llmcompressor.entrypoints.model_free.microscale import get_fused_names
+
+    # q_lora_rank unset, as in Ling-3.0-flash
+    config = BailingHybridConfig(
+        vocab_size=128,
+        hidden_size=64,
+        intermediate_size=64,
+        moe_intermediate_size=32,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        kv_lora_rank=16,
+        qk_rope_head_dim=8,
+        qk_nope_head_dim=8,
+        v_head_dim=16,
+        head_dim=16,
+        num_local_experts=4,
+        num_experts_per_tok=2,
+        n_group=1,
+        topk_group=1,
+        first_k_dense_replace=1,
+        pad_token_id=0,
+        layer_types=["linear_attention", "full_attention"],
+    )
+    with torch.device("meta"):
+        model = BailingHybridForCausalLM(config)
+
+    module_groups = {
+        frozenset(f"{name}.{layer_name}.weight" for layer_name in fused_layers)
+        for name, module in model.named_modules()
+        for fused_layers in get_fused_layers(module)
+    }
+
+    weight_names = [name for name, _ in model.named_parameters()]
+    checkpoint_groups = {
+        frozenset(group.values()) for group in get_fused_names(weight_names)
+    }
+
+    assert module_groups == checkpoint_groups
+    assert (
+        frozenset(f"model.layers.0.self_attn.{name}.weight" for name in BAILING_KDA)
         in checkpoint_groups
     )

@@ -70,7 +70,7 @@ Create `__init__.py`, `configuration_<arch>.py`, `modeling_<arch>.py`, and
      holding 3D `Parameter`s (`gate_up_proj` or `up_proj`, and `down_proj`).
    - Verify `MoEConfig.from_config(config)` succeeds on your `<Arch>Config`.
    - If the checkpoint on disk stores 2D per-expert weights, add 2D conversion
-     mappings in `src/llmcompressor/modeling/moe/conversion_mappings.py` (or
+     mappings in `src/llmcompressor/modeling/restructures/moe/conversion_mappings.py` (or
      document `patch_moe_mappings`).
 4. **Strip serving-only vLLM code**:
    - Remove `IntermediateTensors`, `PP` / `TP` `all_reduce` / `tensor_model_parallel`,

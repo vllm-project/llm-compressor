@@ -11,7 +11,7 @@ MODEL_ID = "google/gemma-4-26B-A4B-it"
 # Load model.
 with load_context(Gemma4ForConditionalGeneration):
     model = Gemma4ForConditionalGeneration.from_pretrained(MODEL_ID)
-processor = AutoProcessor.from_pretrained(MODEL_ID)
+    processor = AutoProcessor.from_pretrained(MODEL_ID)
 
 # MoE calibration is handled automatically by the pipeline.
 # The `SequentialGemma4TextExperts` modules (from `llmcompressor.modeling.gemma4`)

@@ -20,9 +20,9 @@ import torch
 from torch import distributed as dist
 
 from llmcompressor.core import Event, EventType, active_session, reset_session
-from llmcompressor.modeling.moe import context as moe_context
-from llmcompressor.modeling.moe.helpers import MoEConfig
-from llmcompressor.modeling.moe.linear_experts import ExpertMLP
+from llmcompressor.modeling.restructures.moe import context as moe_context
+from llmcompressor.modeling.restructures.moe.helpers import MoEConfig
+from llmcompressor.modeling.restructures.moe.linear_experts import ExpertMLP
 from llmcompressor.modifiers.pruning.hope import HOPEPruningModifier
 from llmcompressor.modifiers.pruning.hope.utils import solve_hope_qp
 from tests.llmcompressor.modifiers.pruning.fake_moe import (

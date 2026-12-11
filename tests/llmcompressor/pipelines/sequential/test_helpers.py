@@ -6,6 +6,7 @@ import pytest
 import torch
 import torch.fx
 from transformers import AutoModelForCausalLM, WhisperForConditionalGeneration
+from transformers.modeling_outputs import MoeModelOutputWithPast
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.pipelines.sequential.ast_helpers import autowrap_forward
@@ -89,6 +90,34 @@ def test_autowrap_forward_uses_unwrapped_function_globals(monkeypatch):
         output = model(torch.ones(2))
 
     assert torch.equal(output, torch.ones(2))
+
+
+@pytest.mark.parametrize("output_router_logits", [False, True])
+def test_traced_wrappers_preserve_model_output_attributes(output_router_logits):
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = {}
+            self.device = torch.device("cpu")
+            self.linear = torch.nn.Linear(10, 10)
+            self.output_router_logits = output_router_logits
+
+        def forward(self, x):
+            outputs = MoeModelOutputWithPast(
+                last_hidden_state=self.linear(x),
+                router_logits=(x,) if self.output_router_logits else None,
+            )
+            hidden_states = outputs.last_hidden_state
+            if outputs.router_logits is not None:
+                hidden_states = hidden_states + outputs.router_logits[0]
+            return hidden_states
+
+    model = Model().eval()
+    inputs = {"x": torch.randn(2, 10)}
+    expected = model(**inputs)
+    graph, _ = trace_graph(model, inputs, sequential_targets=["Linear"], ignore=[])
+
+    torch.testing.assert_close(graph(**inputs), expected)
 
 
 class DummyModelWithBranch(torch.nn.Module):
@@ -583,11 +612,18 @@ def test_submodules_includes_modules_invoked_inside_wrapped_nodes():
     with skip_weights_initialize():
         model = DummyModel()
 
-    subgraph = _subgraph_with_invoked_meta(model, ["seq"])
+    model.alias = model.seq
+    subgraph = _subgraph_with_invoked_meta(model, ["seq", "alias"])
 
     assert subgraph.submodules(model) == [model.seq, model.seq[0], model.seq[1]]
     assert subgraph.submodules(model, recurse=False) == [model.seq]
     assert model.fc not in subgraph.submodules(model)
+    assert list(subgraph.submodule_dict(model)) == ["seq", "seq.0", "seq.1"]
+
+    # Restoration can replace a module after tracing; discovery must see it.
+    replacement = torch.nn.Identity()
+    model.seq[0] = replacement
+    assert subgraph.submodule_dict(model)["seq.0"] is replacement
 
 
 def test_subgraph_module_names_fail_loud_on_unknown_name():
@@ -598,6 +634,19 @@ def test_subgraph_module_names_fail_loud_on_unknown_name():
 
     with pytest.raises(AttributeError):
         subgraph.submodules(model)
+
+
+def test_unowned_root_is_collected_without_claiming_subgraph_children():
+    model = DummyModel()
+    subgraphs = [_subgraph_with_invoked_meta(model, ["seq", "fc"])]
+
+    assert find_modules_outside_subgraphs(model, subgraphs) == {"": model}
+    assert set(collect_subgraph_modules(model, subgraphs)) == {
+        "seq",
+        "seq.0",
+        "seq.1",
+        "fc",
+    }
 
 
 @pytest.mark.parametrize("targets_per_subgraph", [1, 2])
