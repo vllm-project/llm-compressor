@@ -169,12 +169,11 @@ class AutoWrapper(ast.NodeTransformer):
         except Exception:
             caller = None
 
-        finally:
-            if (
-                isinstance(caller, (FunctionType, MethodType))
-                and caller.__name__ in self.ignore
-            ):
-                return self._wrap_if_possible(node)
+        if (
+            isinstance(caller, (FunctionType, MethodType))
+            and caller.__name__ in self.ignore
+        ):
+            return self._wrap_if_possible(node)
 
         return super().generic_visit(node)
 
