@@ -120,6 +120,14 @@ recipe = [
 #     unquantized activations
 #   * `moe_calibrate_all_experts=True` (default) routes every token through
 #     every expert so all 256 experts per layer get calibration statistics.
+#   * `sequential_targets` splits calibration into attention, shared-expert,
+#     and per-expert subgraphs instead of whole decoder layers: a decoder
+#     layer packs ~34 GB of experts plus 512 GPTQ Hessians (~85 GB fp32) and
+#     OOMs on an 80 GB GPU. Individual expert subgraphs keep Hessians small;
+#     `sequential_targets_per_subgraph="auto"` repacks as many consecutive
+#     experts as fit within `gpu_memory_utilization` to amortize tracing.
+#     (Norms, the router, residual gates, embeddings and lm_head stay on the
+#     GPU as persistent modules.)
 #
 # With DDP each rank calibrates on a disjoint shard of the dataset; observer
 # statistics are all-reduced across ranks.
@@ -134,6 +142,14 @@ oneshot(
     data_collator="padding",
     propagate_error=False,
     moe_calibrate_all_experts=True,
+    sequential_targets=[
+        "ErgoAttention",
+        "ErgoSharedExpert",
+        "ErgoMLP",
+        "ExpertMLPWithoutGate",
+        "ExpertMLPWithGate",
+    ],
+    sequential_targets_per_subgraph="auto",
 )
 
 # Sample generation is intentionally omitted: the model is disk-offloaded
