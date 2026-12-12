@@ -212,6 +212,12 @@ class MoEConfig:
             case "nemotron_h":
                 if config.moe_latent_size is None:
                     self.hidden_dim = config.hidden_size
+            case "ergo":
+                # Ergo hardcodes relu2 experts and has no activation key in its
+                # config; `moe_latent_size=0` means "no latent compression"
+                self.hidden_act = "relu2"
+                if not getattr(config, "moe_latent_size", None):
+                    self.hidden_dim = config.hidden_size
             case "kimi_k3" | "kimi_linear":
                 # latent MoE: experts run at routed_expert_hidden_size, which is
                 # both their input and output width, rather than at the model
