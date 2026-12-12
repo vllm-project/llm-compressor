@@ -25,12 +25,34 @@ import os
 import torch.distributed as dist
 from compressed_tensors.offload import init_dist
 from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers.models.ergo import modeling_ergo
 
 from llmcompressor import oneshot
 from llmcompressor.modifiers.quantization import GPTQModifier, QuantizationModifier
 from llmcompressor.utils import load_context
 
 MODEL_ID = "Amazon-FMR/Ergo-bf16"
+
+
+# ErgoMoE.forward's experts call is glued to `.view(*orig_shape)` on one
+# statement, which trips llm-compressor's FX tracer (starred args are wrapped
+# into opaque functions). The experts become invisible to the sequential
+# pipeline and are kept as persistent modules, OOMing the GPUs. Rebind an
+# identical forward with the experts call in its own statement. Numerically
+# identical; load-time only (no code is saved in the checkpoint).
+# NOTE: this must be named `forward` — the sequential pipeline's FX autowrapper
+# recompiles patched forwards from source and looks up `forward` by name.
+def forward(self, hidden_states):
+    residuals = hidden_states
+    orig_shape = hidden_states.shape
+    _, topk_weights, topk_indices = self.gate(hidden_states)
+    hidden_states = hidden_states.view(-1, hidden_states.shape[-1])
+    hidden_states = self.experts(hidden_states, topk_indices, topk_weights)
+    hidden_states = hidden_states.view(orig_shape)
+    hidden_states = hidden_states + self.shared_experts(residuals)
+    return hidden_states
+
+modeling_ergo.ErgoMoE.forward = forward
 
 # Directories must live under /data/kylesayrs/hub/ (the large shared volume that
 # holds the HF cache). The offload folder keeps the full ~2.2 TB of weights on
