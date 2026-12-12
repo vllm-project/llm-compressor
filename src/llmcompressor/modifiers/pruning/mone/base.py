@@ -35,6 +35,7 @@ from llmcompressor.modifiers.pruning.expert_sparsity.base import (
     ExpertPruningModifierBase,
 )
 from llmcompressor.modifiers.pruning.mone.utils import mone_collapse_moe_layer
+from llmcompressor.modifiers.utils.pytorch_helpers import get_current_loss_mask
 
 __all__ = ["MoNePruningModifier"]
 
@@ -72,6 +73,13 @@ class MoNePruningModifier(ExpertPruningModifierBase):
         object mapping ``count`` and ``saliency`` to one inner list per MoE layer
         (ordered by layer). Required when ``sparsity`` is ``0.0``, since the
         report is then the modifier's only output.
+
+    Token masking: when the calibration data is loaded with
+    ``use_loss_mask=True`` and provides a ``loss_mask`` field, only tokens
+    where the mask is nonzero contribute to the fusion statistics (e.g.
+    only assistant responses). Masked-out tokens still flow through the
+    model; they are simply excluded from the accumulated statistics, exactly
+    like the masking applied to the REAP saliency statistics.
 
     Example recipe::
 
@@ -176,6 +184,14 @@ class MoNePruningModifier(ExpertPruningModifierBase):
         Combines the router's top-k decisions with the captured expert
         outputs, then resets the per-batch output buffers.
 
+        The current batch's loss mask (if any) selects which tokens
+        contribute to the statistics. Under the calibrate-all-experts flag
+        every expert ran on every token. The hook combines the routed flags
+        with the mask. It then slices the output rows once. Otherwise each
+        expert ran on its routed tokens only. Their rows follow the block's
+        (slot, token) scan order. The hook maps each row back to its token
+        and drops the masked rows.
+
         :param moe_name: Name of the MoE layer the block belongs to
         :param moe: The MoE layer the hooked experts block belongs to
         :param module: The experts block the hook is attached to
@@ -193,22 +209,52 @@ class MoNePruningModifier(ExpertPruningModifierBase):
         topk_indices: torch.Tensor = args[1].to(torch.long)
         topk_weights: torch.Tensor = args[2].to(self.precision)
 
+        token_mask = get_current_loss_mask()
+        if token_mask is not None:
+            token_mask = token_mask.to(
+                device=topk_indices.device, dtype=torch.bool
+            ).reshape(-1)
+            if token_mask.numel() != topk_indices.shape[0]:
+                raise ValueError(
+                    f"Token mask of {token_mask.numel()} tokens cannot be aligned "
+                    f"with the {topk_indices.shape[0]} tokens seen by the MoE "
+                    "layer. Token masking requires a loss mask covering exactly "
+                    "the tokens of the batch"
+                )
+
         expert_outputs = self._expert_outputs[moe_name]
 
-        # update routing stats
+        # update routing stats; masked-out tokens bump neither the gate sums
+        # nor the token count, so the routing score averages over the kept
+        # tokens only
         stats = self._moe_stats[moe_name]
-        flat_idx = topk_indices.reshape(-1)
-        flat_weights = topk_weights.reshape(-1).to(self.precision)
+        gate_indices, gate_weights = (
+            (topk_indices, topk_weights)
+            if token_mask is None
+            else (topk_indices[token_mask], topk_weights[token_mask])
+        )
+        flat_idx = gate_indices.reshape(-1)
+        flat_weights = gate_weights.reshape(-1).to(self.precision)
         stats["sum_gates"].index_add_(0, flat_idx, flat_weights)
-        stats["token_count"] += topk_indices.shape[0]
+        stats["token_count"] += gate_indices.shape[0]
 
         # update output stats
         stats = self._moe_stats[moe_name]
         calibrate_all = get_calibrate_all_experts_flag()
         for expert_idx, output in expert_outputs.items():
             if calibrate_all:
-                mask = (topk_indices == expert_idx).any(dim=-1)
-                output = output[mask]
+                # the expert ran on every token; keep the routed rows of the
+                # masked-in tokens
+                routed = (topk_indices == expert_idx).any(dim=-1)
+                if token_mask is not None:
+                    routed = routed & token_mask
+                output = output[routed]
+            elif token_mask is not None:
+                # the expert ran on its routed tokens only, laid out in the
+                # (slot, token) where-scan order of the block's gather:
+                # recover each row's token to filter it
+                _, tokens = (topk_indices.T == expert_idx).nonzero(as_tuple=True)
+                output = output[token_mask[tokens]]
             if output.shape[0] == 0:
                 continue
             output = output.to(self.precision)
