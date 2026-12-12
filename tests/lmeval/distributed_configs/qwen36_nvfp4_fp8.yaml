@@ -9,6 +9,8 @@ gpu_memory_utilization: 0.95
 seed: 42
 num_calibration_samples: 256
 max_model_len: 262144
+vllm_env_variables:
+  VLLM_MAX_STOP_STRINGS: "5"
 lmeval:
   apply_chat_template: True
   add_bos_token: False
