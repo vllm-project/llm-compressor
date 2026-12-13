@@ -22,9 +22,14 @@ Scripts are located in `.agents/skills/create-tiny-model/scripts/`:
 
 - `inspect_config.py` - Inspect the config fields of a model without downloading all files
 - `save_tiny_model.py` - Template for saving a tiny version of the model
-- `inspect_tensors.py` - Inspect and analyze tensors in models
 - `finetune.py` - Finetune tiny models on a toy dataset
 - `validate_tiny_model.py` - Validate that the tiny model was created correctly
+
+The shared `tools/inspect_tensors.py` script is used to inspect and analyze the tensors in a checkpoint. It accepts either a local model directory or a HuggingFace model stub, and only reads the safetensors headers (weights are never downloaded):
+
+```bash
+python tools/inspect_tensors.py <model_dir_or_stub>
+```
 
 ## Templates
 
@@ -47,7 +52,7 @@ IMPORTANT: Start by only modifying the number of layers in the model. If the mod
 
 If the model is a vision-language model, do not try to fine tune on a vision dataset, only fine tune on the provided text dataset. Continue to load with `...ForConditionalGeneration`.
 
-4. **Validate checkpoint structure**: Make sure that the saved model checkpoint structure is analogous to the checkpoint structure of the original large model checkpoint. The `transformers` library can sometimes contain bugs where models are saved in invalid checkpoint structures. First, inspect the original checkpoint structure using the HuggingFace Hub API or by checking `https://huggingface.co/{model_id}/resolve/main/model.safetensors.index.json`. If this file does not exist, download the original checkpoint directly. Use `inspect_tensors.py` to inspect the checkpoint format of the saved model and/or the downloaded model. If the two structures do not match, create a converter script to convert our tiny saved checkpoint structure into a checkpoint structure which matches the original. Do not try to match mtp layers.
+4. **Validate checkpoint structure**: Make sure that the saved model checkpoint structure is analogous to the checkpoint structure of the original large model checkpoint. The `transformers` library can sometimes contain bugs where models are saved in invalid checkpoint structures. Use `tools/inspect_tensors.py` to inspect the checkpoint format of both the saved model and the original model (pass the original model stub directly; only the safetensors headers are fetched). If the two structures do not match, create a converter script to convert our tiny saved checkpoint structure into a checkpoint structure which matches the original. Do not try to match mtp layers.
 
 5. **Validate model**: Confirm that the model loads and inferences correctly using `validate_tiny_model.py`.
 
