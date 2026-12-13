@@ -6,6 +6,7 @@ This validation is optional: if vLLM is not installed, it is skipped.
 
 import argparse
 import importlib.util
+import json
 import math
 import sys
 
@@ -20,6 +21,12 @@ def main():
     parser.add_argument("--tensor_parallel_size", type=int, default=1)
     parser.add_argument("--max_model_len", type=int, default=2048)
     parser.add_argument("--enforce_eager", action="store_true")
+    parser.add_argument(
+        "--engine_args",
+        type=json.loads,
+        default={},
+        help='Extra vLLM engine args as JSON, e.g. \'{"moe_backend": "triton"}\'',
+    )
     args = parser.parse_args()
 
     if importlib.util.find_spec("vllm") is None:
@@ -33,6 +40,7 @@ def main():
         tensor_parallel_size=args.tensor_parallel_size,
         max_model_len=args.max_model_len,
         enforce_eager=args.enforce_eager,
+        **args.engine_args,
     )
 
     # perplexity test, computed from the logprobs of the prompt tokens

@@ -1,5 +1,5 @@
 ---
-license: mit
+{license_metadata}
 base_model:
 - {base_model_id}
 library_name: transformers
@@ -60,6 +60,10 @@ This model was created using the llm-compressor `create-small-model` skill.
 ## Validation
 
 {validation_output}
+
+## License
+
+{license_section}
 
 ## Notes
 

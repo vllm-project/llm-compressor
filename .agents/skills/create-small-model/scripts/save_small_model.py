@@ -61,8 +61,9 @@ num_parameters_b = num_parameters / 1e9
 print(f"Layers: {original_num_layers} -> {config.num_hidden_layers}")
 print(f"Parameters: {num_parameters_b:.2f}B")
 
-# the save path should reflect the number of parameters in the small model. For moe
-# models, an estimate of the number of activated parameters should be included
-save_path = f"Qwen3-{num_parameters_b:.1f}B-A{num_parameters_b / 4:.1f}B"
+# the save path should reflect the number of parameters in the small model and must end
+# with the `-small` suffix. For moe models, an estimate of the number of activated
+# parameters should be included
+save_path = f"Qwen3-{num_parameters_b:.1f}B-A{num_parameters_b / 4:.1f}B-small"
 model.save_pretrained(save_path)
 tokenizer.save_pretrained(save_path)
