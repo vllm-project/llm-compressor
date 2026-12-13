@@ -72,6 +72,22 @@ def test_values_by_decoder_layer_rejects_bad_names():
 
 
 @pytest.mark.unit
+def test_values_by_decoder_layer_skips_unmodified_layers():
+    """Entries whose value is None are already the default, so unmodified
+    modules outside the decoder, such as an uncalibrated MTP layer or a
+    trailing MTP layer past num_layers, do not need a decoder layer slot."""
+    values = {
+        "model.layers.0.mlp": 4,
+        "model.layers.1.mlp": None,
+        "mtp.layers.0.mtp_block.mlp": None,
+        "model.layers.2.mlp": None,
+        "model.mtp.mlp": None,
+    }
+    assert values_by_decoder_layer(values, num_layers=2) == [4, None]
+    assert values_by_decoder_layer(values) == [4]
+
+
+@pytest.mark.unit
 def test_calibration_forward_context():
     with skip_weights_download():
         model = AutoModelForCausalLM.from_pretrained("nm-testing/tinysmokellama-3.2")
