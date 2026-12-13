@@ -332,9 +332,15 @@ def factorize_hessian(
                 hessians[index], check_errors=False, out=(hessians[index], info)
             )
             if info.item() == 0:
+                # the inverse of an ill-conditioned Hessian may lose definiteness
                 torch.cholesky_inverse(hessians[index], out=hessians[index])
-                torch.linalg.cholesky(hessians[index], upper=True, out=hessians[index])
-            else:
+                torch.linalg.cholesky_ex(
+                    hessians[index],
+                    upper=True,
+                    check_errors=False,
+                    out=(hessians[index], info),
+                )
+            if info.item() != 0:
                 if identity is None:
                     identity = torch.eye(
                         num_columns, dtype=hessians.dtype, device=hessians.device
@@ -347,8 +353,23 @@ def factorize_hessian(
     diag.add_(damp.unsqueeze(-1))
     info = torch.empty(batch_size, dtype=torch.int32, device=hessians.device)
     torch.linalg.cholesky_ex(hessians, check_errors=False, out=(hessians, info))
+    _replace_failed_factors(hessians, info, used_rtn_fallback)
+    torch.cholesky_inverse(hessians, out=hessians)
+    # the inverse of an ill-conditioned Hessian may lose definiteness
+    torch.linalg.cholesky_ex(
+        hessians, upper=True, check_errors=False, out=(hessians, info)
+    )
+    _replace_failed_factors(hessians, info, used_rtn_fallback)
+    return hessians
+
+
+def _replace_failed_factors(
+    hessians: torch.Tensor, info: torch.Tensor, used_rtn_fallback: torch.Tensor
+):
+    """Replace failed factorizations with identity factors, marked for RTN"""
     bad = info.nonzero(as_tuple=False).flatten()
     if bad.numel():
+        num_columns = hessians.shape[-1]
         hessians.index_copy_(
             0,
             bad,
@@ -357,9 +378,6 @@ def factorize_hessian(
             ),
         )
         used_rtn_fallback[bad] = True
-    torch.cholesky_inverse(hessians, out=hessians)
-    torch.linalg.cholesky(hessians, upper=True, out=hessians)
-    return hessians
 
 
 def column_scale_window(
