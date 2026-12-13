@@ -7,6 +7,7 @@ calibration data preparation, and dataloader creation for both training and
 one-shot calibration workflows.
 """
 
+import hashlib
 import math
 from collections.abc import Iterator, Sized
 from typing import Any, Callable
@@ -232,9 +233,14 @@ def _is_dist_and_same_ds(dataset: Dataset) -> bool:
         f"device but got None for rank={dist.get_rank()}"
     )
 
-    # use _fingerprint if it exists, otherwise hash the first sample.
-    # This isn't perfect but should work in most cases
-    local_hash = getattr(dataset, "_fingerprint", str(abs(hash(str(dataset[0])))))
+    # Hash the dataset contents rather than using `Dataset._fingerprint`, which
+    # is randomized per process whenever a transform cannot be hashed. Python's
+    # builtin `hash` is also salted per process, so use a stable digest instead.
+    # Comparing the length and the first and last samples isn't perfect but
+    # should work in most cases
+    local_hash = hashlib.sha256(
+        str((len(dataset), dataset[0], dataset[len(dataset) - 1])).encode()
+    ).hexdigest()
 
     all_hashes = [None for _ in range(dist.get_world_size())]
     dist.all_gather_object(all_hashes, local_hash)
