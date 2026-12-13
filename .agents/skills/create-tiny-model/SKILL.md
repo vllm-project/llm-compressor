@@ -79,8 +79,8 @@ If the model is a vision-language model, do not try to fine tune on a vision dat
 
    IMPORTANT: Make sure to upload the **fine tuned model**, not the base model.
 
-8. **Copy to working directory**: Copy the final model to the project's working directory for easy access.
+8. **Move to working directory**: Move (do not copy) the final model directory to the project's working directory for easy access, so that duplicate copies are not left on disk.
 
-   IMPORTANT: Make sure to copy the **fine tuned model**, not the base model.
+   IMPORTANT: Make sure to move the **fine tuned model**, not the base model.
 
 Make sure that, if you create any extra files, that they are created in a temporary directory, not in the skills folder.
