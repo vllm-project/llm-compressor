@@ -45,7 +45,7 @@ model.init_weights()
 # Fix initialization of weights which were not properly implemented by `init_weights`
 with torch.no_grad():
     for name, param in model.named_parameters():
-        if not torch.isfinite(param).all() or param.abs().max() > 1e6:
+        if param.is_floating_point() and (not torch.isfinite(param).all() or param.abs().max() > 1e6):
             if "norm" in name.lower() and "weight" in name:
                 param.fill_(1.0)
             elif "bias" in name:
