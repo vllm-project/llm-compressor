@@ -7,6 +7,7 @@ calibration data preparation, and dataloader creation for both training and
 one-shot calibration workflows.
 """
 
+import hashlib
 import math
 from collections.abc import Iterator, Sized
 from typing import Any, Callable
@@ -232,9 +233,14 @@ def _is_dist_and_same_ds(dataset: Dataset) -> bool:
         f"device but got None for rank={dist.get_rank()}"
     )
 
-    # use _fingerprint if it exists, otherwise hash the first sample.
-    # This isn't perfect but should work in most cases
-    local_hash = getattr(dataset, "_fingerprint", str(abs(hash(str(dataset[0])))))
+    # Hash the dataset contents rather than using `Dataset._fingerprint`, which
+    # is randomized per process whenever a transform cannot be hashed. Python's
+    # builtin `hash` is also salted per process, so use a stable digest instead.
+    # Comparing the length and the first and last samples isn't perfect but
+    # should work in most cases
+    local_hash = hashlib.sha256(
+        str((len(dataset), dataset[0], dataset[len(dataset) - 1])).encode()
+    ).hexdigest()
 
     all_hashes = [None for _ in range(dist.get_world_size())]
     dist.all_gather_object(all_hashes, local_hash)
@@ -254,6 +260,23 @@ def _get_partition_start_end(
     return start, end
 
 
+def _get_balanced_partition(
+    dataset: Dataset, num_samples: int, index: int, num_partitions: int
+) -> list[int]:
+    """
+    Partition the first `num_samples` samples of a dataset so that each partition
+    receives a similar number of tokens. Samples are sorted by length and dealt
+    round-robin, so that ranks, which synchronize after every sequential subgraph,
+    do not wait on a rank which received the longest samples.
+    """
+    if "input_ids" not in dataset.column_names:
+        return list(range(index, num_samples, num_partitions))
+
+    lengths = [len(ids) for ids in dataset.select(range(num_samples))["input_ids"]]
+    order = torch.argsort(torch.tensor(lengths), descending=True, stable=True)
+    return sorted(order[index::num_partitions].tolist())
+
+
 def _make_sampler(args: DatasetArguments, dataset: Dataset) -> Sampler:
     num_samples = args.num_calibration_samples
     shuffle = args.shuffle_calibration_samples
@@ -266,11 +289,12 @@ def _make_sampler(args: DatasetArguments, dataset: Dataset) -> Sampler:
             "Detected distributed setting with identical datasets across ranks. "
             "partitioning dataset across ranks."
         )
-        num_samples = num_samples or len(dataset)
-        start, end = _get_partition_start_end(
-            num_samples, dist.get_rank(), dist.get_world_size()
+        num_samples = min(num_samples or len(dataset), len(dataset))
+        dataset = dataset.select(
+            _get_balanced_partition(
+                dataset, num_samples, dist.get_rank(), dist.get_world_size()
+            )
         )
-        dataset = dataset.select(range(start, end))
 
     if num_samples is not None and num_samples > len(dataset):
         logger.warning(
