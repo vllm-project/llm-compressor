@@ -66,9 +66,11 @@ def get_yaml_serializable_dict(modifiers: list[Modifier], stage: str) -> dict[st
     where each stage, modifier_groups, and modifiers are represented as
     valid yaml dictionaries.
 
-    Note: This function assumes that modifier groups do not contain the same
-    modifier type more than once in a group. This assumption is also held by
-    Recipe.create_instance(...) method.
+    Note: a group can hold each modifier type only once, since the type is the
+    key of the modifier in the group. When a type repeats within a group, the
+    repeated modifier and the ones after it are written to a new numbered group
+    (e.g. `default_1_modifiers`), so that no modifier is lost and the order is
+    kept when the recipe is loaded again.
 
     :param modifiers: A list of dictionaries where each dictionary
         holds all information about a modifier
@@ -80,10 +82,18 @@ def get_yaml_serializable_dict(modifiers: list[Modifier], stage: str) -> dict[st
     stage_dict = {}
     stage_name = stage + "_stage"
     stage_dict[stage_name] = {}
+    group_indices = {}
     for modifier in modifiers:
         group = getattr(modifier, "group", stage) or stage
-        group_name = f"{group}_modifiers"
+        index = group_indices.get(group, 0)
+        group_name = f"{group}_{index}_modifiers" if index else f"{group}_modifiers"
         modifier_type = modifier.__class__.__name__
+
+        # a repeated type would overwrite the earlier modifier of this group
+        while modifier_type in stage_dict[stage_name].get(group_name, {}):
+            index += 1
+            group_name = f"{group}_{index}_modifiers"
+        group_indices[group] = index
 
         # values are dumped in json mode so that enums and other python objects
         # are written as plain values that `yaml.safe_load` can read back
