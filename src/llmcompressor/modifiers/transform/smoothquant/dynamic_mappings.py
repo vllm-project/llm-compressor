@@ -45,7 +45,7 @@ def get_layer_mappings_from_model(model: Module) -> list[LayerMap]:
 
 
 def _build_qwen3_5_smoothquant_mappings(
-    model: Module, mlp_balance_layers: list[str]
+    model: Module, mlp_balance_layers: list[str] | None
 ) -> list[LayerMap]:
     """
     Shared SmoothQuant mapping builder for Qwen3.5 hybrid-attention models.
@@ -53,7 +53,8 @@ def _build_qwen3_5_smoothquant_mappings(
     Restricts the attention input_layernorm regex to the indices of
     full-attention layers (linear-attention layers do not expose q/k/v
     projections), and uses the caller-provided MLP balance layers for the
-    post_attention_layernorm mapping.
+    post_attention_layernorm mapping. Without MLP balance layers, the
+    post_attention_layernorm is not smoothed.
     """
     layer_types = get_config_layer_types(model)
     if layer_types is None:
@@ -77,7 +78,7 @@ def _build_qwen3_5_smoothquant_mappings(
     joined = "|".join(full_attn_indices)
     smooth_pattern = rf"re:.*layers\.({joined})\.input_layernorm$"
 
-    return [
+    mappings = [
         LayerMap(
             balance_layers=[
                 "re:.*self_attn\\.q_proj$",
@@ -86,11 +87,15 @@ def _build_qwen3_5_smoothquant_mappings(
             ],
             smooth_layers=smooth_pattern,
         ),
-        LayerMap(
-            balance_layers=mlp_balance_layers,
-            smooth_layers="re:.*post_attention_layernorm$",
-        ),
     ]
+    if mlp_balance_layers is not None:
+        mappings.append(
+            LayerMap(
+                balance_layers=mlp_balance_layers,
+                smooth_layers="re:.*post_attention_layernorm$",
+            )
+        )
+    return mappings
 
 
 def build_qwen3_5_moe_smoothquant_mappings(model: Module) -> list[LayerMap]:
@@ -98,16 +103,13 @@ def build_qwen3_5_moe_smoothquant_mappings(model: Module) -> list[LayerMap]:
     Build SmoothQuant mappings for Qwen3.5 MoE hybrid-attention models.
 
     Only full-attention layers expose self_attn q/k/v projections, so the input
-    layernorm regex must be restricted to those layer indices. The shared expert MLP
-    remains safe to smooth with the standard post-attention layernorm mapping.
+    layernorm regex must be restricted to those layer indices. The
+    post_attention_layernorm is not smoothed, as for the other MoE models: the
+    router (mlp.gate), the routed experts and mlp.shared_expert_gate read its
+    output too, so balancing only the shared expert would change the model's
+    outputs.
     """
-    return _build_qwen3_5_smoothquant_mappings(
-        model,
-        mlp_balance_layers=[
-            "re:.*mlp\\.shared_expert\\.gate_proj$",
-            "re:.*mlp\\.shared_expert\\.up_proj$",
-        ],
-    )
+    return _build_qwen3_5_smoothquant_mappings(model, mlp_balance_layers=None)
 
 
 def build_qwen3_5_dense_smoothquant_mappings(model: Module) -> list[LayerMap]:

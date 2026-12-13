@@ -311,3 +311,120 @@ def test_estimate_sequential_memory():
     # modules outside the mappings keep nothing
     assert sq.estimate_sequential_memory(model["o_proj"], 10) == (0, 0)
     assert sq.estimate_sequential_memory(model, 10) == (0, 0)
+
+
+def _tiny_smoothquant_config(model_type: str):
+    from transformers import (
+        Glm4MoeConfig,
+        Llama4TextConfig,
+        LlamaConfig,
+        Qwen3_5MoeTextConfig,
+    )
+
+    common = dict(
+        vocab_size=64,
+        hidden_size=32,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        head_dim=16,
+        dtype="float32",
+    )
+    if model_type == "llama":
+        return LlamaConfig(intermediate_size=64, **common)
+    if model_type == "glm4_moe":
+        # layer 0 is dense, layer 1 has a router, routed and shared experts
+        return Glm4MoeConfig(
+            intermediate_size=64,
+            moe_intermediate_size=16,
+            n_routed_experts=4,
+            num_experts_per_tok=2,
+            n_shared_experts=1,
+            first_k_dense_replace=1,
+            n_group=1,
+            topk_group=1,
+            **common,
+        )
+    if model_type == "llama4":
+        # layer 0 is dense, layer 1 has a router, routed and a shared expert
+        return Llama4TextConfig(
+            intermediate_size=16,
+            intermediate_size_mlp=64,
+            num_local_experts=4,
+            num_experts_per_tok=1,
+            interleave_moe_layer_step=2,
+            no_rope_layers=[1, 1],
+            attention_chunk_size=64,
+            **common,
+        )
+    if model_type == "qwen3_5_moe":
+        return Qwen3_5MoeTextConfig(
+            moe_intermediate_size=16,
+            shared_expert_intermediate_size=16,
+            num_experts=4,
+            num_experts_per_tok=2,
+            layer_types=["linear_attention", "full_attention"],
+            **common,
+        )
+    raise ValueError(model_type)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("model_type", ["llama", "glm4_moe", "llama4", "qwen3_5_moe"])
+def test_smoothquant_preserves_moe_model_outputs(tmp_path, model_type):
+    """
+    SmoothQuant alone must not change a model's outputs. For an MoE block, the
+    post-attention norm feeds the router and every expert, so balancing only some
+    of its consumers (e.g. the gate_proj/up_proj layers, which miss the router)
+    changes the outputs before any quantization is applied.
+    """
+    from datasets import Dataset
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerFast
+
+    torch.manual_seed(0)
+    model = AutoModelForCausalLM.from_config(
+        _tiny_smoothquant_config(model_type), attn_implementation="eager"
+    ).eval()
+    # spread the norm weights so that smoothing scales differ per channel
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if name.endswith("layernorm.weight"):
+                param.copy_(torch.rand_like(param) * 2 + 0.5)
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(
+            models.WordLevel({"[UNK]": 0, "[PAD]": 1}, unk_token="[UNK]")
+        ),
+        unk_token="[UNK]",
+        pad_token="[PAD]",
+    )
+    model.save_pretrained(tmp_path)
+    tokenizer.save_pretrained(tmp_path)
+    model = AutoModelForCausalLM.from_pretrained(
+        tmp_path, dtype=torch.float32, attn_implementation="eager"
+    ).eval()
+
+    input_ids = torch.randint(0, 64, (1, 16))
+    attn_norm = getattr_chain(model, "model.layers.1.input_layernorm.weight").clone()
+    with torch.no_grad():
+        before = model(input_ids).logits
+
+    dataset = Dataset.from_dict(
+        {"input_ids": [torch.randint(0, 64, (16,)).tolist() for _ in range(4)]}
+    )
+    oneshot(
+        model=model,
+        processor=tokenizer,
+        dataset=dataset,
+        recipe=SmoothQuantModifier(smoothing_strength=0.8),
+        num_calibration_samples=4,
+        max_seq_length=16,
+    )
+
+    # attention smoothing still runs
+    assert not torch.equal(
+        attn_norm, getattr_chain(model, "model.layers.1.input_layernorm.weight").cpu()
+    )
+    with torch.no_grad():
+        after = model(input_ids.to(model.device)).logits.cpu()
+    torch.testing.assert_close(after, before, atol=1e-4, rtol=1e-4)

@@ -71,7 +71,12 @@ DEEPSEEK_V2_SMOOTHQUANT_MAPPINGS: list[LayerMap] = [
 # MLP smoothing (post_attention_layernorm) is intentionally omitted for MoE.
 # A single smoothing scale across all experts causes inter-expert imbalance,
 # degrading PPL even with the router gate properly balanced. This matches
-# the Mixtral convention in this repo and TensorRT-LLM's approach:
+# the Mixtral convention in this repo and TensorRT-LLM's approach.
+# Smoothing that norm is also only an identity transform when every module
+# reading its output is balanced: the router (mlp.gate, feed_forward.router),
+# the routed experts, the shared experts and any shared expert gate. Balancing
+# only some of them (e.g. gate_proj/up_proj, which miss the router) changes the
+# model's outputs before any quantization is applied.
 QWEN_MOE_SMOOTHQUANT_MAPPINGS: list[LayerMap] = [
     LayerMap(
         balance_layers=["re:.*q_proj$", "re:.*k_proj$", "re:.*v_proj$"],
@@ -152,11 +157,12 @@ MAPPINGS_REGISTRY: dict[str, list[LayerMap]] = {
     "Gemma2ForCausalLM": DEFAULT_SMOOTHQUANT_MAPPINGS,
     "Gemma3ForCausalLM": DEFAULT_SMOOTHQUANT_MAPPINGS,
     "Gemma3ForConditionalGeneration": DEFAULT_SMOOTHQUANT_MAPPINGS,
-    "Glm4MoeForCausalLM": DEFAULT_SMOOTHQUANT_MAPPINGS,
+    "Glm4MoeForCausalLM": QWEN_MOE_SMOOTHQUANT_MAPPINGS,
     "Glm4MoeLiteForCausalLM": DEEPSEEK_V2_SMOOTHQUANT_MAPPINGS,
     "GlmMoeDsaForCausalLM": DEEPSEEK_V2_SMOOTHQUANT_MAPPINGS,
     "GraniteForCausalLM": DEFAULT_SMOOTHQUANT_MAPPINGS,
-    "Llama4ForConditionalGeneration": DEFAULT_SMOOTHQUANT_MAPPINGS,
+    "Llama4ForCausalLM": QWEN_MOE_SMOOTHQUANT_MAPPINGS,
+    "Llama4ForConditionalGeneration": QWEN_MOE_SMOOTHQUANT_MAPPINGS,
     "LlamaForCausalLM": DEFAULT_SMOOTHQUANT_MAPPINGS,
     "Mistral3ForConditionalGeneration": DEFAULT_SMOOTHQUANT_MAPPINGS,
     "MistralForCausalLM": DEFAULT_SMOOTHQUANT_MAPPINGS,
