@@ -76,8 +76,13 @@ def accumulate_hessian(
             inp = unfold(inp).permute([1, 0, 2]).flatten(1)
 
     num_samples += num_added
-    inp = math.sqrt(2) * inp.to(dtype=GPTQ_PRECISION)
-    hessian += inp.matmul(inp.t())
+    if inp.dtype in (torch.float16, torch.bfloat16) and inp.device.type == "cuda":
+        # products of 16-bit floats are exact in FP32: multiply on tensor cores and
+        # accumulate in FP32, which is several times faster than an FP32 matmul
+        hessian.add_(torch.mm(inp, inp.t(), out_dtype=GPTQ_PRECISION), alpha=2)
+    else:
+        inp = math.sqrt(2) * inp.to(dtype=GPTQ_PRECISION)
+        hessian += inp.matmul(inp.t())
     return hessian, num_samples
 
 
