@@ -146,8 +146,13 @@ recipe = [
 #     and per-expert subgraphs instead of whole decoder layers: a decoder
 #     layer packs ~34 GB of experts plus 512 GPTQ Hessians (~85 GB fp32) and
 #     OOMs on an 80 GB GPU. Individual expert subgraphs keep Hessians small;
-#     `sequential_targets_per_subgraph="auto"` repacks as many consecutive
-#     experts as fit within `gpu_memory_utilization` to amortize tracing.
+#     experts each see the full batch) and `gpu_memory_utilization` is
+#     measured pre-calibration, so "auto" packs ~40 targets per subgraph
+#     assuming ~50 GiB of activations for subgraphs that then hold tens of GB
+#     of expert intermediates live at once and OOM. `sequential_targets_per_
+#     subgraph=1` is the documented fallback for exactly this case: one
+#     target per subgraph keeps the live set to a single layer's worth of
+#     intermediates plus one GPTQ Hessian.
 #     (Norms, the router, residual gates, embeddings and lm_head stay on the
 #     GPU as persistent modules.)
 #
@@ -171,7 +176,7 @@ oneshot(
         "ExpertMLPWithoutGate",
         "ExpertMLPWithGate",
     ],
-    sequential_targets_per_subgraph="auto",
+    sequential_targets_per_subgraph=1,
 )
 
 # Sample generation is intentionally omitted: the model is disk-offloaded
