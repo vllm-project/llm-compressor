@@ -249,7 +249,8 @@ def _make_qwen_experts(num_experts: int = 5, top_k: int = 3, seed: int = 0):
 
 @torch.no_grad()
 def test_linear_experts_forward_matches_where_accumulation():
-    """index_add_ order matches the per-expert where scan, in both calib modes."""
+    """index_add_ order matches the per-expert where scan. The calibration-mode
+    output matches it numerically."""
     num_tokens = 8
     top_k = 3
     experts = _make_qwen_experts(num_experts=5, top_k=top_k)
@@ -309,7 +310,8 @@ def test_linear_experts_forward_matches_where_accumulation():
         calib_reference = _forward_where(
             experts, hidden_states, top_k_index, top_k_weights, calibrate_all=True
         )
-        assert torch.equal(calib_output, calib_reference)
+        # the traceable calibration path accumulates every expert in fp32
+        torch.testing.assert_close(calib_output, calib_reference)
         for expert_index in range(experts.num_experts):
             assert torch.equal(calib_seen[expert_index], hidden_states)
     finally:

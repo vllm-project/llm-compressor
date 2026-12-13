@@ -67,6 +67,7 @@ def get_use_experts_implementation_args(experts_cls: type) -> dict[str, bool] | 
         "is_transposed": False,
         "has_bias": False,
         "has_gate": True,
+        "has_post_expert_norm": False,
     }
 
     try:
