@@ -14,7 +14,7 @@
 # targetable.
 #
 # DDP: run with torchrun, one process per GPU:
-#   chg run --gpus 6 -- torchrun --standalone --nproc_per_node=6 \
+#   chg run --gpus 8 -- torchrun --standalone --nproc_per_node=8 \
 #       examples/quantization_w4a4_fp4/ergo_nvfp4_moe_gptq_example.py
 # Each rank calibrates on a disjoint shard of the dataset; observer statistics
 # are all-reduced across ranks. The full model is NOT replicated: rank 0 loads
@@ -31,7 +31,9 @@ from llmcompressor import oneshot
 from llmcompressor.modifiers.quantization import GPTQModifier, QuantizationModifier
 from llmcompressor.utils import load_context
 
-MODEL_ID = "Amazon-FMR/Ergo-bf16"
+# ERGO_MODEL_ID allows smoke testing with a small variant, for example
+# `inference-optimization/Ergo-9B-A7B-small`
+MODEL_ID = os.environ.get("ERGO_MODEL_ID", "Amazon-FMR/Ergo-bf16")
 
 
 # ErgoMoE.forward's experts call is glued to `.view(*orig_shape)` on one
@@ -52,12 +54,13 @@ def forward(self, hidden_states):
     hidden_states = hidden_states + self.shared_experts(residuals)
     return hidden_states
 
+
 modeling_ergo.ErgoMoE.forward = forward
 
-# Directories must live under /data/kylesayrs/hub/ (the large shared volume that
-# holds the HF cache). The offload folder keeps the full ~2.2 TB of weights on
-# disk; the save directory receives the compressed checkpoint.
-HUB_DIR = "/data/kylesayrs/hub"
+# Directories must live on a large volume. The offload folder keeps the full
+# ~2.2 TB of weights on disk; the save directory receives the compressed
+# checkpoint.
+HUB_DIR = os.environ.get("ERGO_HUB_DIR", "/scratch/kylesayrs/hub")
 OFFLOAD_FOLDER = os.environ.get(
     "ERGO_OFFLOAD_DIR", os.path.join(HUB_DIR, "ergo-nvfp4-moe-gptq-offload")
 )
@@ -133,31 +136,31 @@ recipe = [
 ]
 
 # Apply quantization over the perfect-blend calibration set.
-#   * 2048 calibration samples
-#   * sample batching via `batch_size=32` with a padding collator: with the
-#     model disk-offloaded the GPUs have ample activation headroom, so larger
-#     batches maximize calibration throughput (uneven sequence lengths are
-#     padded, not truncated, within each batch)
+#   * 2048 calibration samples. With DDP, each rank calibrates on a disjoint,
+#     length-balanced shard (2048 / 8 ranks = 256 samples = 8 batches per rank);
+#     observer statistics and Hessians are reduced across ranks.
+#   * `batch_size=32` with a padding collator. Samples are sorted by length
+#     (`shuffle_calibration_samples=False`), so batches contain little padding.
+#     Calibration is compute bound, so larger batches do not speed it up and
+#     only raise peak memory.
 #   * `propagate_error=False`: each sequential subgraph consumes the
 #     unquantized activations
-#   * `moe_calibrate_all_experts=True` (default) routes every token through
-#     every expert so all 256 experts per layer get calibration statistics.
+#   * `moe_calibrate_all_experts=True` routes every token through every expert
+#     so all 256 experts per layer get calibration statistics.
+#   * `sequential_offload_device="cuda"`: activations cached between subgraphs
+#     (~7.5 GB per batch, ~60 GB per rank) stay on the GPU. Offloading them to
+#     the CPU makes calibration bound by host transfers (~5x slower).
 #   * `sequential_targets` splits calibration into attention, shared-expert,
-#     and per-expert subgraphs instead of whole decoder layers: a decoder
-#     layer packs ~34 GB of experts plus 512 GPTQ Hessians (~85 GB fp32) and
-#     OOMs on an 80 GB GPU. Individual expert subgraphs keep Hessians small;
-#     experts each see the full batch) and `gpu_memory_utilization` is
-#     measured pre-calibration, so "auto" packs ~40 targets per subgraph
-#     assuming ~50 GiB of activations for subgraphs that then hold tens of GB
-#     of expert intermediates live at once and OOM. `sequential_targets_per_
-#     subgraph=1` is the documented fallback for exactly this case: one
-#     target per subgraph keeps the live set to a single layer's worth of
-#     intermediates plus one GPTQ Hessian.
-#     (Norms, the router, residual gates, embeddings and lm_head stay on the
-#     GPU as persistent modules.)
-#
-# With DDP each rank calibrates on a disjoint shard of the dataset; observer
-# statistics are all-reduced across ranks.
+#     and per-expert targets instead of whole decoder layers: a decoder layer
+#     holds ~34 GB of experts plus 512 GPTQ Hessians (~85 GB fp32).
+#     `sequential_targets_per_subgraph=64` packs 64 targets (~0.4 GB of weights
+#     and Hessians each) per subgraph, about four subgraphs per MoE layer. This
+#     keeps peak memory near 100 GB of 141 GB per H200 while giving every rank
+#     16 GPTQ problems per subgraph. One target per subgraph instead
+#     serializes GPTQ onto 2 ranks and pays per-subgraph overheads ~16k times.
+#     Do not use "auto", which overestimates how many targets fit.
+#     (Norms, the router, residual gates and embeddings stay on the GPU as
+#     persistent modules.)
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -167,7 +170,9 @@ oneshot(
     num_calibration_samples=2048,
     batch_size=32,
     data_collator="padding",
+    shuffle_calibration_samples=False,
     propagate_error=False,
+    sequential_offload_device="cuda",
     moe_calibrate_all_experts=True,
     sequential_targets=[
         "ErgoAttention",
@@ -176,21 +181,22 @@ oneshot(
         "ExpertMLPWithoutGate",
         "ExpertMLPWithGate",
     ],
-    sequential_targets_per_subgraph=1,
+    sequential_targets_per_subgraph=64,
 )
 
 # Sample generation is intentionally omitted: the model is disk-offloaded
 # (~2.2 TB), so onloading it for generation is infeasible even across 6 GPUs.
 # Proceed straight to saving the compressed checkpoint.
 
-# Save to disk in compressed-tensors format on the big volume (rank 0 only;
-# save_pretrained handles distributed state internally).
+# Save to disk in compressed-tensors format on the big volume. Every rank must
+# call save_pretrained: compression is distributed across ranks, and only the
+# source rank writes files.
 SAVE_DIR = os.environ.get(
     "ERGO_SAVE_DIR",
     os.path.join(HUB_DIR, f"Ergo-bf16-NVFP4-MoE-GPTQ-FP8BLOCK-DDP{world_size}"),
 )
+model.save_pretrained(SAVE_DIR, save_compressed=True)
 if rank == 0:
-    model.save_pretrained(SAVE_DIR, save_compressed=True)
     tokenizer.save_pretrained(SAVE_DIR)
     print(f"Saved compressed checkpoint to {SAVE_DIR}")
 
