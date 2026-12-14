@@ -53,7 +53,6 @@ from llmcompressor.modifiers.quantization.helpers import (
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.observers import ACTIVATION_OBS, fuse_weight_observers
 from llmcompressor.observers.base import Observer
-from llmcompressor.observers.imatrix import IMatrixMSEObserver
 from llmcompressor.utils import (
     targets_embeddings,
     untie_word_embeddings,
@@ -347,9 +346,7 @@ class QuantizationMixin(HooksMixin):
                 observer = scheme.weights.observer
                 if observer is not None:
                     observer_type = Observer.get_value_from_registry(observer)
-                    if observer_type is IMatrixMSEObserver or getattr(
-                        observer_type, "requires_calibration_data", False
-                    ):
+                    if observer_type.requires_calibration_data:
                         self.requires_calibration_data = True
                         return self
             if scheme.input_activations is not None:

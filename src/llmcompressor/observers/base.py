@@ -39,6 +39,8 @@ class Observer(InternalModule, RegistryMixin):
     :param base_name: str used to name the observer attribute
     :param args: quantization args used to calibrate and quantize the observed value
     :param **observer_kwargs: keyword arguments for observer initialization
+
+    Set ``requires_calibration_data`` on observers that need calibration inputs.
     """
 
     # Dict of statistic attribute names to reduce operations for DDP synchronization
