@@ -26,9 +26,7 @@ from llmcompressor.modifiers.gptq.helpers import (
     get_triton_gptq_config,
 )
 
-__all__ = [
-    "quantize_weight",
-]
+__all__ = ["quantize_weight"]
 
 
 def quantize_weight(

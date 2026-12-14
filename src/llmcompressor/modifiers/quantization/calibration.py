@@ -7,6 +7,7 @@ from compressed_tensors.quantization import (
     DynamicType,
     QuantizationArgs,
     QuantizationStatus,
+    QuantizationType,
 )
 from compressed_tensors.quantization.lifecycle.forward import forward_quantize
 from compressed_tensors.utils import (
@@ -72,7 +73,8 @@ def initialize_observer(
     The name is then used to load the observer from the registry and attached
     to the module. The name of the observer uses the base_name provided.
 
-    This function always initializes memoryless observers for weights
+    Weight observers use memoryless variants where available. Codebook weights
+    use dedicated codebook fitting observers.
 
     :param module: torch.nn.Module that the observer is being attached to
     :param base_name: str used to name the observer attribute
@@ -97,6 +99,30 @@ def initialize_observer(
     if args.dynamic is True:
         if base_name == "weight":
             raise ValueError("Dynamic weight quantization cannot use an observer")
+        return
+
+    if args.type == QuantizationType.CODEBOOK:
+        if base_name != "weight":
+            raise ValueError("Codebook quantization currently supports weights only")
+        # Load LUT-B observers only when codebook weights are requested.
+        from llmcompressor.modifiers.experimental.lutb.observers import (  # noqa: F401
+            codebook,
+        )
+        observer = {
+            None: "codebook_mse",
+            "memoryless_minmax": "codebook_mse",
+            "memoryless_mse": "codebook_mse",
+            "mse": "codebook_mse",
+            "imatrix_mse": "codebook_imatrix",
+        }.get(args.observer, args.observer)
+        observer = Observer.load_from_registry(
+            observer,
+            base_name=base_name,
+            args=args,
+            **(observer_kwargs or {}),
+        )
+        module.register_module(f"{base_name}_observer", observer)
+        observer.attach(module)
         return
 
     observer = args.observer
