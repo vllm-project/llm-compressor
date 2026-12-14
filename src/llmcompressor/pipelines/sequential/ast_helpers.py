@@ -123,13 +123,17 @@ def autowrap_forward(module: torch.nn.Module, ignore: list[str]):
     # `from __future__ import annotations`. Without that flag, annotations which
     # reference names imported only under `TYPE_CHECKING` (e.g. `MtpCache` in
     # transformers' `MtpModel.forward`) are evaluated eagerly at compile time and
-    # raise `NameError`. Re-apply the future flag so annotations stay lazy strings,
-    # matching the original module's behavior.
+    # raise `NameError`. The source function records the future import in its code
+    # object, so carry the flag over from there. The recompiled forward then keeps
+    # the annotation behaviour of its module: functions from modules without the
+    # future import still evaluate their annotations eagerly.
+    flags = forward_fn.__code__.co_flags & __future__.annotations.compiler_flag
     code = compile(
         source,
         filename=filename,
         mode="exec",
-        flags=__future__.annotations.compiler_flag,
+        flags=flags,
+        dont_inherit=True,
     )
     with append_autowrap_source_on_fail():
         exec(code, namespace)  # ensure ns of functions is the same ns as torch.fx.wrap

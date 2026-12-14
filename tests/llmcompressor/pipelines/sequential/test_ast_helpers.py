@@ -146,6 +146,20 @@ def test_get_unwrapped_forward_functools_wraps_decorator():
     assert forward.__name__ == "forward"
 
 
+def _load_module_from_source(name: str, source_text: str, tmp_path):
+    """Write ``source_text`` to a real file and import it as a module.
+
+    ``inspect.getsource`` needs the source to be readable from disk, which is
+    what ``autowrap_forward`` relies on.
+    """
+    path = tmp_path / f"{name}.py"
+    path.write_text(source_text)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 _LAZY_ANNOTATIONS_SOURCE = """\
 from __future__ import annotations
 
@@ -173,13 +187,40 @@ def test_autowrap_forward_keeps_lazy_annotations(tmp_path):
     (e.g. ``MtpCache`` in Transformers' ``MtpModel``) is evaluated eagerly when the
     autowrapped forward is compiled and raises ``NameError``.
     """
-    source = tmp_path / "lazy_annotations_module.py"
-    source.write_text(_LAZY_ANNOTATIONS_SOURCE)
-    spec = importlib.util.spec_from_file_location("lazy_annotations_module", source)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = _load_module_from_source(
+        "lazy_annotations_module", _LAZY_ANNOTATIONS_SOURCE, tmp_path
+    )
 
     instance = module.LazyAnnotationsModule()
     with autowrap_forward(instance, ignore=[]):
         x = torch.ones(2, 4)
         assert torch.equal(instance(x), x)
+
+
+_EAGER_ANNOTATIONS_SOURCE = """\
+import torch
+
+
+class EagerAnnotationsModule(torch.nn.Module):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x
+"""
+
+
+@pytest.mark.unit
+def test_autowrap_forward_keeps_eager_annotations(tmp_path):
+    """autowrap_forward must not make annotations lazy for a module that does not
+    use `from __future__ import annotations`.
+
+    The future flag is carried over from the source function's code object, so a
+    module without it keeps evaluated annotations in the recompiled forward.
+    """
+    module = _load_module_from_source(
+        "eager_annotations_module", _EAGER_ANNOTATIONS_SOURCE, tmp_path
+    )
+
+    instance = module.EagerAnnotationsModule()
+    with autowrap_forward(instance, ignore=[]):
+        annotations = instance.forward.__annotations__
+
+    assert annotations == {"x": torch.Tensor, "return": torch.Tensor}
