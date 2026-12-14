@@ -516,6 +516,7 @@ class LinearExperts2D(torch.nn.ModuleList):
         # store num_experts before appending `act_fn` to module list
         self.num_experts = moe_config.num_experts
         self.intermediate_size = moe_config.intermediate_size
+        self.num_slots = moe_config.num_experts_per_tok
         act_fn: torch.nn.Module = ACT2FN[moe_config.hidden_act]
 
         expert_cls = (
@@ -557,37 +558,70 @@ class LinearExperts2D(torch.nn.ModuleList):
         num_novices = 0 if self.novices is None else self.novices.shape[0]
         total_experts = self.num_experts + num_novices
 
-        with torch.no_grad():
-            token_indices, top_k_pos, counts = _group_tokens_by_expert(
-                top_k_index, total_experts
-            )
-
         calibrate_all = get_calibrate_all_experts_flag()
-        offset = 0
-        for expert_index, count in enumerate(counts[: self.num_experts]):
-            expert_tokens = token_indices[offset : offset + count]
-            expert_slots = top_k_pos[offset : offset + count]
-            offset += count
+        if calibrate_all:
+            try:
+                # FX proxies don't support ==/bool; under tracing, assume the
+                # (universal) matched-rows case and take the traceable path.
+                same_rows = bool(hidden_states.shape[0] == top_k_index.shape[0])
+            except Exception:
+                same_rows = True
+        else:
+            same_rows = False
+        if calibrate_all and same_rows:
+            # FX-traceable dispatch. `.tolist()` in `_group_tokens_by_expert`
+            # is data-dependent and cannot be traced, which makes every expert
+            # invisible to the sequential pipeline. Since calibration routes
+            # every token through every expert anyway, the dispatch reduces to
+            # a static loop with tensor ops only. Bitwise identical to the
+            # sliced, index-add based path: tokens are visited in expert-major,
+            # slot-minor order and zero weights are added exactly, so the
+            # sequence of nonzero additions matches the where scan.
+            num_slots = self.num_slots
+            if num_slots is None:  # defensive: fall back to the eager shape
+                num_slots = int(top_k_weights.shape[1])
+            for expert_index in range(self.num_experts):
+                expert = self[expert_index]
+                expert_output = expert(hidden_states)
+                for slot in range(num_slots):
+                    mask = (top_k_index[:, slot] == expert_index).unsqueeze(-1)
+                    weight = top_k_weights[:, slot : slot + 1]
+                    weighted = (
+                        expert_output * (weight * mask.to(top_k_weights.dtype))
+                    ).to(final_hidden_states.dtype)
+                    final_hidden_states = final_hidden_states + weighted
+        else:
+            with torch.no_grad():
+                token_indices, top_k_pos, counts = _group_tokens_by_expert(
+                    top_k_index, total_experts
+                )
+            offset = 0
+            for expert_index, count in enumerate(counts[: self.num_experts]):
+                expert_tokens = token_indices[offset : offset + count]
+                expert_slots = top_k_pos[offset : offset + count]
+                offset += count
 
-            # An expert with no routed tokens contributes nothing. Skip it
-            # unless calibration must run every expert on the full batch.
-            if count == 0 and not calibrate_all:
-                continue
+                # An expert with no routed tokens contributes nothing, unless
+                # calibration must run every expert on the full batch.
+                if count == 0 and not calibrate_all:
+                    continue
 
-            expert = self[expert_index]
-            if calibrate_all:
-                expert_output = expert(hidden_states)[expert_tokens]
-            else:
-                expert_output = expert(hidden_states[expert_tokens])
+                expert = self[expert_index]
+                if calibrate_all:
+                    expert_output = expert(hidden_states)[expert_tokens]
+                else:
+                    expert_output = expert(hidden_states[expert_tokens])
+                expert_weights = top_k_weights[expert_tokens, expert_slots, None]
+                weighted_output = expert_output * expert_weights
 
-            expert_weights = top_k_weights[expert_tokens, expert_slots, None]
-            weighted_output = expert_output * expert_weights
-
-            # Experts run in index order. Within an expert, tokens stay in the
-            # slot-major where-scan order so repeated hits accumulate the same way.
-            final_hidden_states.index_add_(
-                0, expert_tokens, weighted_output.to(final_hidden_states.dtype)
-            )
+                # Experts run in index order. Within an expert, tokens stay in
+                # the slot-major where-scan order so repeated hits accumulate
+                # the same way.
+                final_hidden_states.index_add_(
+                    0,
+                    expert_tokens,
+                    weighted_output.to(final_hidden_states.dtype),
+                )
 
         # Add MoNe novices
         if self.novices is not None:
