@@ -164,6 +164,10 @@ recipe = [
 oneshot(
     model=model,
     dataset="perfectblend",
+    # run both modifiers in one sequential pass. The default independent pipeline
+    # gives the FP8_BLOCK modifier a data-free pass, which onloads the whole
+    # (~2.2 TB) model onto the GPU at once
+    pipeline="sequential",
     splits="train[:4096]",
     recipe=recipe,
     max_seq_length=2048,
