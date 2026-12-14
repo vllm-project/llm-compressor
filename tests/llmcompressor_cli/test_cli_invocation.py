@@ -1449,6 +1449,27 @@ def test_a_failed_verdict_survives_a_reader_that_closes_early(tmp_path):
     assert b"Traceback" not in proc.stderr.read()
 
 
+class _ClosedPipeWithoutFileDescriptor:
+    """A stdout replacement, as a test runner or embedding host installs, that
+    has no ``fileno()`` and whose reader has gone."""
+
+    encoding = "utf-8"
+
+    def write(self, text):
+        raise BrokenPipeError
+
+    def flush(self):
+        pass
+
+
+@pytest.mark.parametrize("args", [("schemes",), ("schemes", "--json")])
+def test_a_closed_pipe_without_a_file_descriptor_keeps_the_exit_code(args, monkeypatch):
+    from llmcompressor_cli.main import main
+
+    monkeypatch.setattr(sys, "stdout", _ClosedPipeWithoutFileDescriptor())
+    assert main(list(args)) == EXIT_OK
+
+
 # ------------------------------------------------------------------ report --
 
 

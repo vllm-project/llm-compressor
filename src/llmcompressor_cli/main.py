@@ -288,14 +288,26 @@ _VERBS = {
 
 
 def _silence_stdout():
-    """Point fd 1 at /dev/null so the interpreter's final flush cannot raise
-    a second BrokenPipeError after the reader has gone."""
+    """Point stdout's file descriptor at /dev/null so the interpreter's final
+    flush cannot raise a second BrokenPipeError after the reader has gone.
+
+    A stdout replaced by an object with no file descriptor -- a test runner's
+    capture, an embedding host -- has nothing to redirect, and is left alone.
+    """
+    try:
+        fd = sys.stdout.fileno()
+    except (AttributeError, OSError, ValueError):
+        return
     try:
         devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
-        os.close(devnull)
-    except (OSError, ValueError):
+    except OSError:
+        return
+    try:
+        os.dup2(devnull, fd)
+    except OSError:
         pass
+    finally:
+        os.close(devnull)
 
 
 def _escape_unencodable(streams) -> list:
