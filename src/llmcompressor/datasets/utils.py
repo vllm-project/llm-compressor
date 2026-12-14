@@ -19,6 +19,11 @@ from torch.utils.data import DataLoader
 from transformers.data import DataCollatorWithPadding, default_data_collator
 
 from llmcompressor.args import DatasetArguments
+from llmcompressor.datasets.flattening import (
+    DataCollatorWithFlattening,
+    build_flatten_sampler,
+    is_packing_collator,
+)
 from llmcompressor.datasets.samplers import LengthAwareSampler, TokenAwareSampler
 from llmcompressor.transformers.data import TextGenerationDataset
 from llmcompressor.typing import Processor
@@ -31,6 +36,7 @@ __all__ = [
     # re-exported for backwards compatibility
     "LengthAwareSampler",
     "TokenAwareSampler",
+    "DataCollatorWithFlattening",
 ]
 
 BS_WARNING_THRESHOLD = 16
@@ -199,8 +205,7 @@ def _make_collate_fn(args: DatasetArguments, processor: Processor) -> Callable:
         return args.data_collator
 
     if args.data_collator == "flatten":
-        # the flattening collator is added in a later change
-        raise NotImplementedError('data_collator="flatten" is not yet supported')
+        return DataCollatorWithFlattening(args.max_seq_length)
 
     auto = args.batch_size == "auto"
 
@@ -321,6 +326,14 @@ def _make_sampler(
         num_samples = len(dataset)
 
     batch_size = 1 if args.batch_size == "auto" else args.batch_size
+
+    # packing keeps samples in order and costs the sum of their lengths, so it uses the
+    # token-aware sampler; see datasets.flattening for the packing-specific logic
+    if is_packing_collator(args.data_collator):
+        return dataset, build_flatten_sampler(
+            dataset, num_samples, batch_size, args.max_seq_length
+        )
+
     # only a truncation collator truncates to max_seq_length, so only then is a sample's
     # counted length capped
     max_seq_length = args.max_seq_length if args.data_collator == "truncation" else None
