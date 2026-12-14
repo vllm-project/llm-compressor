@@ -1,4 +1,5 @@
 import functools
+import importlib.util
 import inspect
 from types import FunctionType
 
@@ -143,3 +144,42 @@ def test_get_unwrapped_forward_functools_wraps_decorator():
 
     assert isinstance(forward, FunctionType)
     assert forward.__name__ == "forward"
+
+
+_LAZY_ANNOTATIONS_SOURCE = """\
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import torch
+
+if TYPE_CHECKING:
+    from missing_module import MissingCache
+
+
+class LazyAnnotationsModule(torch.nn.Module):
+    def forward(self, x: torch.Tensor, cache: MissingCache | None = None):
+        return x
+"""
+
+
+@pytest.mark.regression
+def test_autowrap_forward_keeps_lazy_annotations(tmp_path):
+    """autowrap_forward must keep annotations lazy in the recompiled forward.
+
+    ``inspect.getsource`` returns only the ``def`` block, so the module-level
+    ``from __future__ import annotations`` is missing from the recompiled source.
+    Without it, an annotation that names a symbol imported under ``TYPE_CHECKING``
+    (e.g. ``MtpCache`` in Transformers' ``MtpModel``) is evaluated eagerly when the
+    autowrapped forward is compiled and raises ``NameError``.
+    """
+    source = tmp_path / "lazy_annotations_module.py"
+    source.write_text(_LAZY_ANNOTATIONS_SOURCE)
+    spec = importlib.util.spec_from_file_location("lazy_annotations_module", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    instance = module.LazyAnnotationsModule()
+    with autowrap_forward(instance, ignore=[]):
+        x = torch.ones(2, 4)
+        assert torch.equal(instance(x), x)
