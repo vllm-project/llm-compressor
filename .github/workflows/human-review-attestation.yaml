@@ -2,11 +2,12 @@ name: Human Review Attestation
 
 # Verifies the agentic contributions policy in CONTRIBUTING.md: the original PR
 # author must post "I have reviewed this PR" (as a comment or as a review)
-# before the PR can be merged. See the "Human Review Attestation Check"
-# section of CONTRIBUTING.md for the full policy.
+# before the PR can be merged. A maintainer can force the check to pass by
+# adding the `attestation-override` label. See the "Human Review Attestation
+# Check" section of CONTRIBUTING.md for the full policy.
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   pull_request_review:
     types: [submitted, edited, dismissed]
   issue_comment:
@@ -31,6 +32,7 @@ jobs:
         with:
           script: |
             const ATTESTATION = "I have reviewed this PR";
+            const OVERRIDE_LABEL = "attestation-override";
 
             // Works for pull_request, pull_request_review, and issue_comment
             // payloads: the first two carry `pull_request`, the last `issue`.
@@ -46,6 +48,17 @@ jobs:
             const matches = (body) =>
               (body || "").toLowerCase().includes(ATTESTATION.toLowerCase());
             const isAuthor = (user) => user?.login === author;
+
+            // A maintainer can force this check to pass by adding the
+            // `attestation-override` label; who added or removed the label is
+            // recorded in the pull request timeline, and removing it restores
+            // the normal attestation requirement on the next run.
+            if (pull.labels.some((label) => label.name === OVERRIDE_LABEL)) {
+              core.info(
+                `Attestation requirement overridden by the "${OVERRIDE_LABEL}" label.`
+              );
+              return;
+            }
 
             // Conversation comments on the pull request
             const comments = await github.paginate(github.rest.issues.listComments, {
@@ -93,8 +106,9 @@ jobs:
               core.setFailed(
                 `This pull request was opened by the bot account @${author}, but the ` +
                   `attestation must come from the pull request author and is a ` +
-                  `human-only action, so this check cannot pass as-is. Open pull ` +
-                  `requests from a human account (an agent may still prepare the ` +
+                  `human-only action, so this check cannot pass as-is. A maintainer ` +
+                  `can force it to pass by adding the "${OVERRIDE_LABEL}" label. Open ` +
+                  `pull requests from a human account (an agent may still prepare the ` +
                   `commits) and post the attestation from that account. See ` +
                   `CONTRIBUTING.md (agentic contributions policy) for details.`
               );
@@ -113,9 +127,10 @@ jobs:
                 `request:\n\n` +
                 `    ${ATTESTATION}\n\n` +
                 `The phrase may appear anywhere in the comment or review body and is ` +
-                `matched case-insensitively. Submitting a review re-runs this check ` +
-                `immediately; posting a plain comment may not. If the check does not ` +
-                `turn green, close and reopen this pull request or push a commit — no ` +
-                `maintainer action is needed. See the "Human Review Attestation Check" ` +
-                `section of CONTRIBUTING.md for details.`
+                `matched case-insensitively. A maintainer can also force this check ` +
+                `to pass by adding the "${OVERRIDE_LABEL}" label. Submitting a review ` +
+                `re-runs this check immediately; posting a plain comment may not. If ` +
+                `the check does not turn green, close and reopen this pull request or ` +
+                `push a commit — no maintainer action is needed. See the "Human ` +
+                `Review Attestation Check" section of CONTRIBUTING.md for details.`
             );

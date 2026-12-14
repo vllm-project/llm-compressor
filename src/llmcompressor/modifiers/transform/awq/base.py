@@ -651,11 +651,9 @@ class AWQModifier(Modifier):
                             weight[-scales.size(0) :].div_(scales.view(-1, 1))
                             update_offload_parameter(module, "weight", weight)
                         if hasattr(module, "bias") and module.bias is not None:
-                            update_offload_parameter(
-                                module,
-                                "bias",
-                                module.bias.div_(scales),
-                            )
+                            bias = module.bias
+                            bias[-scales.size(0) :].div_(scales)
+                            update_offload_parameter(module, "bias", bias)
 
                 for layer in balance_layers:
                     _smooth(layer, orig_layer_weights)
@@ -770,7 +768,6 @@ class AWQModifier(Modifier):
 
                 # (W * s)
                 for balance_layer in balance_layers_to_patch:
-                    w_qscheme = balance_layer.quantization_scheme.weights
                     balance_layer.weight.data.copy_(
                         orig_layer_weights[balance_layer].to(_scalesview.device)
                         * _scalesview
@@ -785,6 +782,7 @@ class AWQModifier(Modifier):
 
                 # Q(W * s)
                 for balance_layer in balance_layers_to_patch:
+                    w_qscheme = balance_layer.quantization_scheme.weights
                     balance_layer.weight.data = (
                         forward_quantize(
                             balance_layer,

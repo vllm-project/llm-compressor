@@ -22,7 +22,8 @@
 
 <!-- What changes were made to the code? List the key changes, and call out anything
      reviewers should look at extra closely, such as breaking changes or new
-     dependencies. -->
+     dependencies. Explain the changes concisely and at a high level. Only add
+     additional detail or code examples for complex changes -->
 
 ## Testing
 
