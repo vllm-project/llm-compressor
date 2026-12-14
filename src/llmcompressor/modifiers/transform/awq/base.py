@@ -8,6 +8,7 @@ from compressed_tensors.modeling.kvcache import QuantizedKVCache
 from compressed_tensors.offload import disable_onloading
 from compressed_tensors.offload.dist_utils import as_broadcastable, is_distributed
 from compressed_tensors.quantization import (
+    QuantizationStatus,
     QuantizationStrategy,
     forward_quantize,
 )
@@ -207,6 +208,24 @@ class AWQModifier(Modifier):
 
         return True
 
+    def get_decompression_dependencies(
+        self, model: Module, targets: set[Module]
+    ) -> set[Module]:
+        mappings = (
+            self.mappings
+            if self.mappings is not None
+            else get_layer_mappings_from_model(model)
+        )
+        dependencies = set()
+        for mapping in mappings:
+            for smooth, *balance in match_modules_set(
+                model, (mapping.smooth_layer, *mapping.balance_layers)
+            ):
+                layers = set(smooth + tree_leaves(balance))
+                if layers & targets:
+                    dependencies.update(layers)
+        return dependencies
+
     def on_calibration_start(self, state: State, event: Event, **kwargs):
         """
         Start AWQ on the given state. This runs after quantization mixin has been
@@ -376,11 +395,14 @@ class AWQModifier(Modifier):
                 ]
 
                 # Check if at least one layer is targeted for quantization
-                any_targeted = hasattr(smooth_layer, "quantization_scheme") or any(
-                    [
-                        hasattr(balance_layer, "quantization_scheme")
-                        for balance_layer in balance_layers
-                    ]
+                any_targeted = any(
+                    hasattr(layer, "quantization_scheme")
+                    and getattr(layer, "quantization_status", None)
+                    not in (
+                        QuantizationStatus.COMPRESSED,
+                        QuantizationStatus.DECOMPRESSED,
+                    )
+                    for layer in (smooth_layer, *balance_layers)
                 )
 
                 all_compatible, gqa_dim = _check_layers_are_compatible(

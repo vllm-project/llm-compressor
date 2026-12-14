@@ -233,7 +233,8 @@ class QuantizationMixin(HooksMixin):
         targets = _resolved_targets(config)
 
         for _, module in match_named_modules(model, targets, self.ignore):
-            reset_quantization_status(module)  # reset any previously applied qconfigs
+            # Descendants may retain unrelated checkpoint quantization.
+            reset_quantization_status(module, recurse=False)
 
         apply_quantization_config(model, config)
 

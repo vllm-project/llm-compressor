@@ -11,6 +11,7 @@ import torch
 from compressed_tensors.compressors import compress_module
 from compressed_tensors.distributed import is_distributed, replace_module_parallel
 from compressed_tensors.offload import disable_onloading
+from compressed_tensors.quantization import QuantizationStatus
 from compressed_tensors.quantization.lifecycle.initialize import _is_attention_module
 from compressed_tensors.quantization.utils import is_module_quantized
 from compressed_tensors.utils import patch_attr
@@ -25,6 +26,7 @@ from transformers import PreTrainedModel
 from transformers.configuration_utils import PretrainedConfig
 from transformers.utils import ModelOutput
 
+from llmcompressor.modeling.restructures.decompression import DecompressionRestructure
 from llmcompressor.modeling.restructures.moe.linearize import (
     MoELinearizationRestructure,
 )
@@ -172,7 +174,11 @@ def _create_whole_model_subgraph(input_names: set[str]) -> Subgraph:
 def compress_subgraph_modules(modules: dict[str, Module]) -> None:
     """Compress quantized modules owned by one subgraph."""
     quantized_modules = [
-        module for module in modules.values() if is_module_quantized(module)
+        module
+        for module in modules.values()
+        if is_module_quantized(module)
+        and getattr(module, "quantization_status", None)
+        not in (QuantizationStatus.COMPRESSED, QuantizationStatus.DECOMPRESSED)
     ]
     if is_distributed():
         replace_module_parallel(
@@ -181,6 +187,12 @@ def compress_subgraph_modules(modules: dict[str, Module]) -> None:
     else:
         for module in tqdm(quantized_modules, desc="Compressing modules"):
             compress_module(module)
+    for module in quantized_modules:
+        if (
+            getattr(module, "quantization_status", None)
+            == QuantizationStatus.COMPRESSED
+        ):
+            DecompressionRestructure._wrap_compressed_forward(module)
 
 
 def find_modules_outside_graph(model: Module, graph: GraphModule) -> dict[str, Module]:

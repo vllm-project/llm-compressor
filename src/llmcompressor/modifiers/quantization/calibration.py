@@ -290,7 +290,7 @@ def freeze_module_quantization(module: Module):
     module.quantization_status = QuantizationStatus.FROZEN
 
 
-def reset_quantization_status(model: Module):
-    for module in model.modules():
+def reset_quantization_status(model: Module, *, recurse: bool = True):
+    for module in model.modules() if recurse else (model,):
         if hasattr(module, "quantization_status"):
             delattr(module, "quantization_status")

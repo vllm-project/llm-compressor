@@ -8,15 +8,34 @@ from functools import wraps
 import torch
 import torch.distributed as dist
 from compressed_tensors import ModelCompressor, SparsityCompressionConfig
+from compressed_tensors.compressors import decompress_module
 from compressed_tensors.config import CompressionFormat
 from compressed_tensors.distributed import is_source_process
-from compressed_tensors.offload import OffloadCache, from_accelerate, to_accelerate
-from compressed_tensors.quantization import QuantizationConfig
+from compressed_tensors.offload import (
+    OffloadCache,
+    from_accelerate,
+    to_accelerate,
+    unwrap_offload_forward,
+)
+from compressed_tensors.quantization import QuantizationConfig, QuantizationStatus
+from compressed_tensors.quantization.lifecycle.initialize import (
+    is_cached_attention_module,
+)
+from compressed_tensors.quantization.quant_config import _map_to_checkpoint_names
+from compressed_tensors.quantization.utils import is_module_quantized
 from compressed_tensors.utils import deprecated
 from huggingface_hub import hf_hub_download
 from loguru import logger
 from transformers import PretrainedConfig, PreTrainedModel
 from transformers.utils import http_user_agent
+
+try:
+    from compressed_tensors.utils.consolidate import consolidate_module_names
+except ImportError:
+
+    def consolidate_module_names(names: list[str]) -> list[str]:
+        return names
+
 
 from llmcompressor.core import active_session
 from llmcompressor.modeling.restructures.moe.helpers import NUM_EXPERTS_CONFIG_KEYS
@@ -33,6 +52,37 @@ from llmcompressor.utils import getitem_fallbacks, hasitem_fallbacks
 from llmcompressor.utils.transformers import get_embeddings
 
 __all__ = ["modify_save_pretrained"]
+
+
+def _set_exact_quantization_targets(model: PreTrainedModel, config: QuantizationConfig):
+    """Keep checkpoint and recipe schemes distinct when their patterns overlap."""
+    from compressed_tensors.modeling import IMPL_ATTR
+
+    groups = []
+    for name, module in model.named_modules():
+        if not is_module_quantized(module) or (
+            is_cached_attention_module(module) and not hasattr(module, IMPL_ATTR)
+        ):
+            continue
+        scheme = module.quantization_scheme
+        for group_scheme, names in groups:
+            if scheme == group_scheme:
+                names.append(name)
+                break
+        else:
+            groups.append((scheme, [name]))
+
+    config.config_groups = {
+        f"group_{index}": scheme.model_copy(
+            deep=True,
+            update={
+                "targets": consolidate_module_names(
+                    _map_to_checkpoint_names(model, names)
+                )
+            },
+        )
+        for index, (scheme, names) in enumerate(groups)
+    }
 
 
 def _named_tensors(module: torch.nn.Module) -> dict[str, torch.Tensor]:
@@ -147,6 +197,45 @@ def modify_save_pretrained(model: PreTrainedModel):
             if not save_compressed and quantization_format is None:
                 quantization_format = CompressionFormat.dense.value
 
+            if not save_compressed and getattr(
+                model, "_llmcompressor_preserved_checkpoint_quantization", False
+            ):
+                for module in model.modules():
+                    status = getattr(module, "quantization_status", None)
+                    if status == QuantizationStatus.COMPRESSED:
+                        decompress_module(module, leave_decompressed=True)
+                    if status in (
+                        QuantizationStatus.COMPRESSED,
+                        QuantizationStatus.DECOMPRESSED,
+                    ):
+                        module.quantization_status = QuantizationStatus.FROZEN
+                        if hasattr(module, "weight_shape"):
+                            delattr(module, "weight_shape")
+                for module in model.modules():
+                    if is_module_quantized(module):
+                        scheme = module.quantization_scheme
+                        scheme.format = CompressionFormat.dense
+                        for base, args in (
+                            ("weight", scheme.weights),
+                            ("input", scheme.input_activations),
+                            ("output", scheme.output_activations),
+                        ):
+                            scale = getattr(module, f"{base}_scale", None)
+                            zp_name = f"{base}_zero_point"
+                            if (
+                                args is not None
+                                and args.symmetric
+                                and scale is not None
+                                and not hasattr(module, zp_name)
+                            ):
+                                module.register_parameter(
+                                    zp_name,
+                                    torch.nn.Parameter(
+                                        torch.zeros_like(scale, dtype=args.zp_dtype),
+                                        requires_grad=False,
+                                    ),
+                                )
+
             # Use `ModelCompressor` to construct a quantization config
             compressor = ModelCompressor.from_pretrained_model(
                 model, quantization_format=quantization_format
@@ -162,6 +251,32 @@ def modify_save_pretrained(model: PreTrainedModel):
             # modifiers and pipelines to perform layerwise compression
             if save_compressed:
                 compressor.compress_model(model, skip_compressed=True)
+                if getattr(
+                    model, "_llmcompressor_preserved_checkpoint_quantization", False
+                ):
+                    # The compressor installs a whole-model decompression hook.
+                    # Preserve per-module packed state during subsequent forwards.
+                    from llmcompressor.modeling.restructures.decompression import (
+                        DecompressionRestructure,
+                    )
+
+                    for module in model.modules():
+                        if getattr(module, "quantization_status", None) == (
+                            QuantizationStatus.COMPRESSED
+                        ):
+                            with unwrap_offload_forward(module):
+                                DecompressionRestructure._wrap_compressed_forward(
+                                    module
+                                )
+                    handle = getattr(model, "ct_decompress_hook", None)
+                    if handle is not None:
+                        handle.remove()
+                        del model.ct_decompress_hook
+
+            if compressor.quantization_config is not None and getattr(
+                model, "_llmcompressor_preserved_checkpoint_quantization", False
+            ):
+                _set_exact_quantization_targets(model, compressor.quantization_config)
 
             # Re-tie input and output embeddings before offload conversion so a
             # shared table is written once. Offloading splits a tied weight into

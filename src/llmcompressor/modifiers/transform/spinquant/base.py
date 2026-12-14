@@ -123,17 +123,21 @@ class SpinQuantModifier(Modifier, use_enum_values=True):
         return value
 
     def on_initialize(self, state: State, **kwargs) -> bool:
+        self._prepare_config(state.model)
+        return True
+
+    def _prepare_config(self, model: torch.nn.Module) -> None:
         # Infer only when unset so user-provided mappings are kept, and so a
         # caller-supplied transform_config still has mappings for calibration.
         if self.mappings is None:
-            self.mappings = infer_mapping_from_model(state.model)
+            self.mappings = infer_mapping_from_model(model)
         if self.norm_mappings is None:
-            self.norm_mappings = infer_norm_mapping_from_model(state.model)
+            self.norm_mappings = infer_norm_mapping_from_model(model)
 
         if self.transform_config is not None:
-            return True
+            return
 
-        head_dim = get_head_dim(state.model.config)
+        head_dim = get_head_dim(model.config)
 
         config_groups = {}
         if SpinquantRotation.R1 in self.rotations:
@@ -150,7 +154,17 @@ class SpinQuantModifier(Modifier, use_enum_values=True):
 
         self.transform_config = TransformConfig(config_groups=config_groups)
 
-        return True
+    def get_decompression_targets(self, model: torch.nn.Module) -> set[torch.nn.Module]:
+        self._prepare_config(model)
+        targets = {module for _, module in self._get_targets(model)}
+        targets.update(
+            module
+            for _, module in match_named_modules(model, [self.mappings.embedding])
+        )
+        for mapping in self.norm_mappings:
+            for modules in match_modules_set(model, (mapping.norm, *mapping.linears)):
+                targets.update(tree_leaves(modules))
+        return targets
 
     @torch.no_grad()
     def on_calibration_start(self, state: State, event: Event, **kwargs):
