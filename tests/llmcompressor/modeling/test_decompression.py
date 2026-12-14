@@ -6,12 +6,10 @@ from compressed_tensors.compressors import compress_module, decompress_module
 from compressed_tensors.offload import offload_module, set_onload_device
 from compressed_tensors.quantization import (
     QuantizationArgs,
-    QuantizationConfig,
     QuantizationScheme,
     QuantizationStatus,
     initialize_module_for_quantization,
 )
-from compressed_tensors.utils import match_named_modules
 from torch.utils.data import DataLoader
 from transformers import AutoModelForCausalLM, LlamaConfig, Qwen3MoeConfig
 from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts
@@ -32,7 +30,6 @@ from llmcompressor.modifiers.transform.awq import AWQModifier
 from llmcompressor.modifiers.transform.awq.mappings import AWQMapping
 from llmcompressor.modifiers.transform.smoothquant import SmoothQuantModifier
 from llmcompressor.transformers.compression.compressed_tensors_utils import (
-    _set_exact_quantization_targets,
     modify_save_pretrained,
 )
 from llmcompressor.utils.helpers import DisableQuantization
@@ -53,6 +50,23 @@ def _compress(layer, compression_format="pack-quantized"):
         layer.weight_zero_point.zero_()
     layer.quantization_status = QuantizationStatus.FROZEN
     compress_module(layer)
+
+
+@pytest.fixture
+def tiny_llama(tmp_path):
+    config = LlamaConfig(
+        vocab_size=32,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        head_dim=8,
+    )
+    config.save_pretrained(tmp_path)
+    model = AutoModelForCausalLM.from_config(config, attn_implementation="eager")
+    model.config.name_or_path = str(tmp_path)
+    return model
 
 
 @pytest.mark.parametrize("already_decompressed", [False, True])
@@ -119,17 +133,8 @@ def test_untargeted_forward_preserves_checkpoint_scheme():
     assert model[0].quantization_status == QuantizationStatus.COMPRESSED
 
 
-def test_kv_cache_target_preserves_untargeted_packed_children():
-    config = LlamaConfig(
-        vocab_size=32,
-        hidden_size=16,
-        intermediate_size=32,
-        num_hidden_layers=1,
-        num_attention_heads=2,
-        num_key_value_heads=2,
-        head_dim=8,
-    )
-    model = AutoModelForCausalLM.from_config(config, attn_implementation="eager")
+def test_kv_cache_target_preserves_untargeted_packed_children(tiny_llama):
+    model = tiny_llama
     untouched = model.model.layers[0].self_attn.k_proj
     _compress(untouched)
     modifier = QuantizationModifier(
@@ -142,34 +147,6 @@ def test_kv_cache_target_preserves_untargeted_packed_children():
     handler.apply_restructuring()
     modifier.on_initialize(State(model=model))
     assert untouched.quantization_status == QuantizationStatus.COMPRESSED
-
-
-def test_saved_quantization_targets_match_only_their_own_modules():
-    model = torch.nn.ModuleList([torch.nn.Linear(4, 4) for _ in range(3)])
-    for index, module in enumerate(model):
-        initialize_module_for_quantization(
-            module,
-            QuantizationScheme(
-                targets=["Linear"],
-                weights=QuantizationArgs(
-                    num_bits=4 if index == 1 else 8, strategy="channel"
-                ),
-            ),
-        )
-    config = QuantizationConfig.from_pretrained(model)
-    _set_exact_quantization_targets(model, config)
-    for name, module in model.named_modules():
-        if not name:
-            continue
-        matching = [
-            scheme
-            for scheme in config.config_groups.values()
-            if module in dict(match_named_modules(model, scheme.targets)).values()
-        ]
-        assert len(matching) == 1
-        assert (
-            matching[0].weights.num_bits == module.quantization_scheme.weights.num_bits
-        )
 
 
 @pytest.mark.parametrize("decompress_untargeted", [False, True])
@@ -282,24 +259,14 @@ def test_moe_linearization_remains_independent_of_recipe_targets(decompress_unta
 @pytest.mark.parametrize("offload_device", ["cpu", "disk"])
 def test_oneshot_preserves_untargeted_checkpoint_weights(
     tmp_path,
+    tiny_llama,
     modifier_class,
     pipeline,
     recompress,
     decompress_untargeted,
     offload_device,
 ):
-    config = LlamaConfig(
-        vocab_size=32,
-        hidden_size=16,
-        intermediate_size=32,
-        num_hidden_layers=1,
-        num_attention_heads=2,
-        num_key_value_heads=2,
-        head_dim=8,
-    )
-    config.save_pretrained(tmp_path)
-    model = AutoModelForCausalLM.from_config(config, attn_implementation="eager")
-    model.config.name_or_path = str(tmp_path)
+    model = tiny_llama
     attention = model.model.layers[0].self_attn
     for layer in (attention.q_proj, attention.k_proj):
         _compress(layer)
@@ -378,102 +345,11 @@ def test_oneshot_preserves_untargeted_checkpoint_weights(
         )
 
 
-@pytest.mark.parametrize("save_compressed", [False, True])
-@pytest.mark.parametrize("recompress", [False, True])
-@pytest.mark.parametrize("already_decompressed", [False, True])
-def test_save_and_reload_mixed_checkpoint_and_recipe_schemes(
-    tmp_path, save_compressed, recompress, already_decompressed
-):
-    torch.manual_seed(42)
-    config = LlamaConfig(
-        vocab_size=32,
-        hidden_size=16,
-        intermediate_size=32,
-        num_hidden_layers=1,
-        num_attention_heads=2,
-        num_key_value_heads=2,
-        head_dim=8,
-    )
-    config.save_pretrained(tmp_path)
-    model = AutoModelForCausalLM.from_config(config, attn_implementation="eager")
-    model.config.name_or_path = str(tmp_path)
-    attention = model.model.layers[0].self_attn
-    for layer in (attention.q_proj, attention.k_proj):
-        _compress(layer)
-    original_k = {
-        name: value.clone() for name, value in attention.k_proj.state_dict().items()
-    }
-    dense_k = copy.deepcopy(attention.k_proj)
-    decompress_module(dense_k, leave_decompressed=True)
-    if hasattr(dense_k, "weight_shape"):
-        del dense_k.weight_shape
-    if already_decompressed:
-        decompress_module(attention.k_proj, leave_decompressed=True)
-    modifier = QuantizationModifier(
-        config_groups={
-            "new": QuantizationScheme(
-                targets=["Linear"],
-                weights=QuantizationArgs(num_bits=8, strategy="channel"),
-            )
-        },
-        ignore=["re:.*(k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|lm_head)$"],
-        weight_observer="memoryless_minmax",
-    )
-    batches = [{"input_ids": torch.tensor([[1, 2, 3, 4]])}]
-    oneshot(
-        model=model,
-        processor=object(),
-        recipe=modifier,
-        dataset=DataLoader(batches, batch_size=None) if recompress else None,
-        pipeline="sequential" if recompress else "datafree",
-        sequential_targets=["LlamaDecoderLayer"],
-        layerwise_compression=recompress,
-    )
-    with torch.no_grad():
-        output = model(**batches[0]).logits
-    output_dir = tmp_path / "saved"
-    model.save_pretrained(output_dir, save_compressed=save_compressed)
-    with torch.no_grad():
-        torch.testing.assert_close(
-            model(**batches[0]).logits, output, rtol=1e-5, atol=1e-6
-        )
-    if save_compressed:
-        assert attention.k_proj.quantization_status == QuantizationStatus.COMPRESSED
-        torch.testing.assert_close(
-            attention.k_proj.state_dict(), original_k, rtol=0, atol=0
-        )
-    loaded = AutoModelForCausalLM.from_pretrained(output_dir, dtype="auto")
-    attention = loaded.model.layers[0].self_attn
-    assert attention.q_proj.quantization_scheme.weights.num_bits == 8
-    assert attention.k_proj.quantization_scheme.weights.num_bits == 4
-    if save_compressed:
-        torch.testing.assert_close(
-            attention.k_proj.state_dict(), original_k, rtol=0, atol=0
-        )
-    else:
-        for name, expected in dense_k.state_dict().items():
-            torch.testing.assert_close(
-                attention.k_proj.state_dict()[name], expected, rtol=0, atol=0
-            )
-        assert torch.count_nonzero(attention.k_proj.weight_zero_point) == 0
-
-
 @pytest.mark.parametrize("decompress_untargeted", [False, True])
 def test_oneshot_model_path_keeps_checkpoint_packed_until_restructure(
-    tmp_path, decompress_untargeted
+    tmp_path, tiny_llama, decompress_untargeted
 ):
-    config = LlamaConfig(
-        vocab_size=32,
-        hidden_size=16,
-        intermediate_size=32,
-        num_hidden_layers=1,
-        num_attention_heads=2,
-        num_key_value_heads=2,
-        head_dim=8,
-    )
-    config.save_pretrained(tmp_path)
-    model = AutoModelForCausalLM.from_config(config, attn_implementation="eager")
-    model.config.name_or_path = str(tmp_path)
+    model = tiny_llama
     attention = model.model.layers[0].self_attn
     for layer in (attention.q_proj, attention.k_proj):
         _compress(layer)

@@ -133,11 +133,8 @@ Outside MoE linearization, `layerwise_decompression=False` retains checkpoint te
 and quantization schemes for untargeted modules. Calibration forwards use a temporary
 decompressed copy where needed, since compressed-tensors does not execute packed
 weights directly. `layerwise_compression=True` skips modules that are already
-compressed. Saving mixed checkpoint and recipe schemes writes precise module targets
-so overlapping original patterns cannot select the wrong scheme on reload.
-Saving with `save_compressed=False` materializes dense weights for the output.
-When `oneshot` loads a compressed checkpoint from a model path, it retains the
-packed weights until this restructuring step.
+compressed. When `oneshot` loads a compressed checkpoint from a model path, it
+retains the packed weights until this restructuring step.
 
 Persistent modules supply state outside traced subgraphs, such as direct root
 parameters and buffers. They are materialized before partitioning so the automatic

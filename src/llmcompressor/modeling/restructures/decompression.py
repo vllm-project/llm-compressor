@@ -66,7 +66,6 @@ class DecompressionRestructure(ModuleRestructure):
 
         for module in candidates:
             if not self.decompress_untargeted and module not in targets:
-                model._llmcompressor_preserved_checkpoint_quantization = True
                 if module.quantization_status == QuantizationStatus.COMPRESSED:
                     self._wrap_compressed_forward(module)
                 continue
