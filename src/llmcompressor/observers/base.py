@@ -1,5 +1,5 @@
 from abc import abstractmethod
-from typing import Optional, TypedDict
+from typing import ClassVar, Optional, TypedDict
 
 import torch
 from compressed_tensors import InternalModule
@@ -43,6 +43,9 @@ class Observer(InternalModule, RegistryMixin):
 
     # Dict of statistic attribute names to reduce operations for DDP synchronization
     _act_sync_dict: dict[str, dist.ReduceOp] = {}
+
+    # Set by observers that require calibration inputs to produce qparams.
+    requires_calibration_data: ClassVar[bool] = False
 
     # Attribute names that constitute this observer's statistics
     _stats_attrs: list[str] = ["min_vals", "max_vals"]

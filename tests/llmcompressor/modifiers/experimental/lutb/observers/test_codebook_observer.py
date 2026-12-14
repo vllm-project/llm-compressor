@@ -78,6 +78,7 @@ def test_codebook_fit_options_are_observer_configuration():
 def test_codebook_observer_lifecycle_populates_module_qparams():
     module = torch.nn.Linear(64, 8, bias=False)
     scheme = preset_name_to_scheme("LUTB_BLOCK32", ["Linear"])
+    scheme.weights.observer = "codebook_mse"
     initialize_module_for_quantization(module, scheme)
     initialize_observer(
         module,

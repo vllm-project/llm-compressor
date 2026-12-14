@@ -4,6 +4,7 @@
 """Observers that fit codebook qparams for codebook weight formats."""
 
 import math
+from typing import ClassVar
 
 import torch
 from compressed_tensors.quantization import QuantizationType
@@ -28,6 +29,8 @@ class _CodebookObserver(Observer):
     _stats_attrs = ["_fitted_codebooks", "_fitted_scales"]
 
     def __init__(self, base_name: str, args, **kwargs):
+        if base_name != "weight":
+            raise ValueError("Codebook observers currently support weights only")
         self.fit_kwargs = kwargs
         unexpected = set(self.fit_kwargs) - {
             "scale_fit_iterations",
@@ -94,6 +97,8 @@ class CodebookMSEObserver(_CodebookObserver):
 @Observer.register("codebook_imatrix")
 class CodebookIMatrixObserver(_CodebookObserver):
     """Fit codebook parameters by minimizing activation-importance weighted MSE."""
+
+    requires_calibration_data: ClassVar[bool] = True
 
     _act_sync_dict = {
         "_imatrix_sum": dist.ReduceOp.SUM,

@@ -345,17 +345,13 @@ class QuantizationMixin(HooksMixin):
         for scheme in self.resolve_quantization_config().config_groups.values():
             if scheme.weights is not None:
                 observer = scheme.weights.observer
-                if (
-                    observer == "codebook_imatrix"
-                    or (
-                        observer is not None
-                        and observer != "codebook_mse"
-                        and Observer.get_value_from_registry(observer)
-                        is IMatrixMSEObserver
-                    )
-                ):
-                    self.requires_calibration_data = True
-                    return self
+                if observer is not None:
+                    observer_type = Observer.get_value_from_registry(observer)
+                    if observer_type is IMatrixMSEObserver or getattr(
+                        observer_type, "requires_calibration_data", False
+                    ):
+                        self.requires_calibration_data = True
+                        return self
             if scheme.input_activations is not None:
                 if scheme.input_activations.dynamic in (False, DynamicType.LOCAL):
                     self.requires_calibration_data = True
@@ -516,15 +512,7 @@ class QuantizationMixin(HooksMixin):
                             display_name, default_obs, q_args.observer
                         )
                     continue
-                if q_args.dynamic is True:
-                    obs_value = None
-                elif (
-                    scheme_attr == "weights"
-                    and q_args.type == QuantizationType.CODEBOOK
-                ):
-                    obs_value = "codebook_mse"
-                else:
-                    obs_value = default_obs
+                obs_value = None if q_args.dynamic is True else default_obs
             elif obs_value != default_obs:
                 _log_observer_default_override(display_name, default_obs, obs_value)
             q_args.observer = obs_value
@@ -543,14 +531,7 @@ class QuantizationMixin(HooksMixin):
             raise ValueError("Dynamic weight quantization is not supported")
 
         if args.type == QuantizationType.CODEBOOK:
-            default_observer = (
-                "codebook_imatrix" if has_calibration_data else "codebook_mse"
-            )
-            if args.observer is None or "observer" not in args.model_fields_set:
-                args.observer = default_observer
-            elif args.observer != default_observer:
-                _log_observer_default_override("weight", default_observer, args.observer)
-            args.observer_kwargs = dict(args.observer_kwargs or {})
+            # Experimental codebook formats require an explicit observer.
             return
 
         default_observer = get_default_weight_observer(scheme, has_calibration_data)

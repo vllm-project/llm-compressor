@@ -101,32 +101,13 @@ def initialize_observer(
             raise ValueError("Dynamic weight quantization cannot use an observer")
         return
 
-    if args.type == QuantizationType.CODEBOOK:
-        if base_name != "weight":
-            raise ValueError("Codebook quantization currently supports weights only")
-        # Load LUT-B observers only when codebook weights are requested.
-        from llmcompressor.modifiers.experimental.lutb.observers import (  # noqa: F401
-            codebook,
-        )
-        observer = {
-            None: "codebook_mse",
-            "memoryless_minmax": "codebook_mse",
-            "memoryless_mse": "codebook_mse",
-            "mse": "codebook_mse",
-            "imatrix_mse": "codebook_imatrix",
-        }.get(args.observer, args.observer)
-        observer = Observer.load_from_registry(
-            observer,
-            base_name=base_name,
-            args=args,
-            **(observer_kwargs or {}),
-        )
-        module.register_module(f"{base_name}_observer", observer)
-        observer.attach(module)
-        return
-
     observer = args.observer
     if observer is None:
+        if args.type == QuantizationType.CODEBOOK:
+            raise ValueError(
+                "Codebook quantization requires an explicit observer, such as "
+                "'codebook_mse' or 'codebook_imatrix'"
+            )
         observer = "memoryless_minmax" if base_name == "weight" else "minmax"
 
     # training is no longer supported: always use memoryless for weights

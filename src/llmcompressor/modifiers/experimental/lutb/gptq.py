@@ -2,6 +2,7 @@ from typing import ClassVar
 
 import torch
 from compressed_tensors.offload import disable_offloading
+from compressed_tensors.quantization import QuantizationType
 from compressed_tensors.quantization.quant_args import ActivationOrdering
 from compressed_tensors.utils import getattr_chain, update_offload_parameter
 
@@ -51,6 +52,13 @@ class GPTQLutBModifier(GPTQModifier):
     # output weight contains scaled E4M3 center values, so no separate GPTQ
     # qparams need to be broadcast; CT emits the canonical book and E8M0 scale.
     _q_param_names: ClassVar[list[str]] = ["weight", "weight_codebook", "weight_scale"]
+
+    def _initialize_observers(self, module: torch.nn.Module):
+        scheme = getattr(module, "quantization_scheme", None)
+        weights = getattr(scheme, "weights", None)
+        if weights is not None and weights.type == QuantizationType.CODEBOOK:
+            return
+        super()._initialize_observers(module)
 
     def on_sequential_epoch_end(
         self, state: State, event: Event, modules: list[torch.nn.Module], **kwargs
