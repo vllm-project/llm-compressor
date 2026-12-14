@@ -208,7 +208,7 @@ def test_quantizer_then_qad_preserves_teacher_qparams_and_hooks(kind, dtype):
         assert all(torch.isfinite(p.float()).all() for p in model.parameters())
         assert all(p.grad is None for p in model.parameters())
         if kind == "gptq":
-            assert not quant._hessians and not quant._num_samples
+            assert not quant._hessians and not quant._num_tokens
     qad.on_calibration_end(state, None)
     assert not qad._hooks
 

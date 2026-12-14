@@ -28,6 +28,13 @@ export UV_TORCH_BACKEND=auto
 export HF_HOME=/model-cache
 uv pip install .[dev]
 
+# exchange the Buildkite workload identity for a short-lived Hugging Face token
+HF_OIDC_ID_TOKEN="$(buildkite-agent oidc request-token --audience https://huggingface.co)"
+export HF_OIDC_ID_TOKEN
+HF_TOKEN="$(hf auth token)"
+export HF_TOKEN
+unset HF_OIDC_ID_TOKEN HF_OIDC_RESOURCE
+
 CODE_COVERAGE=$(buildkite-agent meta-data get "code-coverage" --default "false" 2>/dev/null || echo "false")
 if [ "${CODE_COVERAGE}" = "true" ]; then
   echo "--- Setting up code coverage"
