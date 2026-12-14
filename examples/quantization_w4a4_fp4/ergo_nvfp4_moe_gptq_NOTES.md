@@ -99,11 +99,35 @@ Peak GPU memory 113 GB/GPU, peak RAM ~130 GB, peak /scratch use ~5 TB
 Logs: `/scratch/kylesayrs/hub/ergo-nvfp4-moe-gptq-full.log` (+ `-attemptN.log`
 for the failed launches) and `ergo-nvfp4-moe-gptq-full.mem` (GPU/RAM sampler).
 
+## Repacked checkpoint and upload (2026-12-14)
+
+`compressed-tensors`' `MoEExpertPacker` already supports quantized (NVFP4)
+checkpoints: it stacks every per-expert tensor (`weight_packed`,
+`weight_scale`, `weight_global_scale`, `input_global_scale`) into
+`[256, ...]` tensors and leaves the quantization config unchanged (regex
+targets still match). No changes were needed. Repacked with:
+
+```python
+from compressed_tensors.entrypoints.convert import MoEExpertPacker, convert_checkpoint
+SRC = "/scratch/kylesayrs/hub/Ergo-bf16-NVFP4-MoE-GPTQ-FP8BLOCK-DDP8"  # per-expert, kept
+DST = "/scratch/kylesayrs/hub/Ergo-NVFP4"                               # stacked
+convert_checkpoint(SRC, DST, MoEExpertPacker.from_pretrained(SRC), max_workers=16, device="cpu")
+```
+
+5 min on CPU. Verified bit-exact against the per-expert checkpoint (all
+global scales of all layers, all tensors of layers 1/2/32/63, all 1277
+non-expert tensors carried over). Experts are now
+`layers.N.mlp.experts.{up,down}_proj.*` with shape `[256, ...]`. The rewritten
+config drops the empty `sparsity_config` / `transform_config` keys.
+Uploaded (private) to `RedHatAI/Ergo-NVFP4` with a model card; evaluation and
+vLLM validation are pending.
+
 ## Open issues
 
-- **Checkpoint layout for routed experts.** Saved per expert as
-  `layers.N.mlp.experts.{i}.{up,down}_proj.*`; plain transformers cannot load
-  them into the fused `ErgoExperts`. To be merged into the fused layout later.
+- **Checkpoint layout for routed experts.** Stacked with `MoEExpertPacker`
+  (see above), but still under transformers module names
+  (`mlp.experts.*`, `mlp.shared_experts.*.weight_scale`) next to original
+  checkpoint names (`feed_forward.*`, `attention.*`). Not validated in vLLM.
 - `tests/llmcompressor/modifiers/quantization/test_sequential_targets_activation_qparams.py::test_kv_cache_scales_with_linear_sequential_targets`
   fails on this branch independently of these changes.
 - Writing back bf16 weights to the disk offload is ~30% of the sequential
