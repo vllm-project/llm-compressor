@@ -62,10 +62,13 @@ Since the v0.14.0 release, a number of meaningful improvements have landed:
 * **Broader hardware and model support**: The fused GPTQ Triton kernel now runs on Intel XPU, MTP layers load through Transformers `MtpModel`, and new checkpoints and examples include Nemotron 3.5 Super VL FP8, Zyphra Zaya1, Muse Spark, and Qwen3.6 MXFP4xFP8.
 * **Docs and community**: Added the Open Research Hub for community experiment results and a full Simplified Chinese README translation.
 
-### Model highlights
+### Model Highlights
 
 The Red Hat AI team has been using LLM Compressor to produce a fresh batch of production-ready quantized checkpoints:
 
+* **Qwen4-35B-A3B FP4 Checkpoints**: FP4 quantized checkpoints for [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), with a format tailored to each GPU generation:
+  - [RedHatAI/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RedHatAI/Qwen4-35B-A3B-NVFP4): NVFP4, optimal for Blackwell GPUs.
+  - [RedHatAI/Qwen4-35B-A3B-MXFP4xFP8](https://huggingface.co/RedHatAI/Qwen4-35B-A3B-MXFP4xFP8): MXFP4xFP8, optimal for Hopper GPUs.
 * **MXFP4xFP8 Checkpoints**: Mixed-precision quantized checkpoints for [Muse Spark Open](https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B), [GLM-5.3](https://huggingface.co/zai-org/GLM-5.3), and [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) that assign MXFP4 or FP8 precision per layer. MXFP4 layers use MXFP4 weights with per-group FP8 dynamic activations, while the remaining quantized layers are FP8 block-wise. The checkpoints are optimized for Hopper GPUs.
   - [RedHatAI/Muse-Spark-Open-816B-A42B-MXFP4xFP8](https://huggingface.co/RedHatAI/Muse-Spark-Open-816B-A42B-MXFP4xFP8): Routed experts are MXFP4, while attention and the dense projections around the expert block remain FP8, averaging ~4.2 bits per parameter. This reduces the checkpoint from ~1644 GB to ~428 GB (~74% smaller). Supported in vLLM via [vllm-project/vllm#64389](https://github.com/vllm-project/vllm/pull/64389) until it is merged.
   - [RedHatAI/GLM-5.3-MXFP4xFP8](https://huggingface.co/RedHatAI/GLM-5.3-MXFP4xFP8): Routed experts and dense MLPs are MXFP4, while attention, shared experts, and the multi-token prediction layer remain FP8, averaging ~4.5 bits per parameter. This reduces the checkpoint from ~1507 GB to ~415 GB (~72% smaller). Supported in vLLM v0.32+.

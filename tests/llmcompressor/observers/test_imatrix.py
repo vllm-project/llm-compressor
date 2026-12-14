@@ -577,8 +577,9 @@ def _assert_imatrix_eager_triton_parity(
         "expand": expand,
         "importance_weights": importance,
         "magnitude_normalization": magnitude_normalization,
-        "grid_type": grid_type,
     }
+    if grid_type is not None:
+        search_kwargs["grid_type"] = grid_type
     eager = ImplBackend.call("_grid_search_observer", *search_args, **search_kwargs)
     triton = ImplBackend.call(
         "_grid_search_observer_triton", *search_args, **search_kwargs
