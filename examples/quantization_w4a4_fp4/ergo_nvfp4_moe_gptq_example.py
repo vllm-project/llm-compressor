@@ -153,10 +153,10 @@ recipe = [
 #   * `sequential_targets` splits calibration into attention, shared-expert,
 #     and per-expert targets instead of whole decoder layers: a decoder layer
 #     holds ~34 GB of experts plus 512 GPTQ Hessians (~85 GB fp32).
-#     `sequential_targets_per_subgraph=64` packs 64 targets (~0.4 GB of weights
-#     and Hessians each) per subgraph, about four subgraphs per MoE layer. This
-#     keeps peak memory near 100 GB of 141 GB per H200 while giving every rank
-#     16 GPTQ problems per subgraph. One target per subgraph instead
+#     `sequential_targets_per_subgraph=48` packs 48 targets (~0.8 GB of weights
+#     and fp64 Hessians each) per subgraph, about five subgraphs per MoE layer.
+#     This keeps peak memory near 120 GB of 141 GB per H200 while giving every
+#     rank 12 GPTQ problems per subgraph. One target per subgraph instead
 #     serializes GPTQ onto 2 ranks and pays per-subgraph overheads ~16k times.
 #     Do not use "auto", which overestimates how many targets fit.
 #     (Norms, the router, residual gates and embeddings stay on the GPU as
@@ -185,7 +185,7 @@ oneshot(
         "ExpertMLPWithoutGate",
         "ExpertMLPWithGate",
     ],
-    sequential_targets_per_subgraph=64,
+    sequential_targets_per_subgraph=48,
 )
 
 # Sample generation is intentionally omitted: the model is disk-offloaded

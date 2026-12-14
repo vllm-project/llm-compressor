@@ -18,6 +18,13 @@ from compressed_tensors.utils import (
 from llmcompressor.modifiers.utils.pytorch_helpers import apply_loss_mask
 
 GPTQ_PRECISION = torch.float32
+# Hessians of inputs with large outlier channels are ill-conditioned. Accumulating
+# them in FP32 introduces rounding errors larger than the dampening, which leaves
+# them indefinite and forces a fallback to RTN
+HESSIAN_ACCUMULATION_PRECISION = torch.float64
+# Inputs are multiplied in chunks of tokens so that the error of each tensor
+# core product stays small relative to the accumulated Hessian
+HESSIAN_CHUNK_SIZE = 1024
 MIN_BATCHED_CHOLESKY_SIZE = 16
 
 
@@ -32,11 +39,15 @@ class FusedQuantType:
 def make_empty_hessian(
     module: torch.nn.Module, device: torch.device | None = None
 ) -> torch.Tensor:
-    """Allocate the FP32 square Hessian accumulator for a module's input width."""
+    """Allocate the FP64 square Hessian accumulator for a module's input width."""
     weight = module.weight
     num_columns = weight.shape[1]
     device = device if device is not None else weight.device
-    return torch.zeros((num_columns, num_columns), device=device, dtype=GPTQ_PRECISION)
+    return torch.zeros(
+        (num_columns, num_columns),
+        device=device,
+        dtype=HESSIAN_ACCUMULATION_PRECISION,
+    )
 
 
 def accumulate_hessian(
@@ -77,9 +88,12 @@ def accumulate_hessian(
 
     num_samples += num_added
     if inp.dtype in (torch.float16, torch.bfloat16) and inp.device.type == "cuda":
-        # products of 16-bit floats are exact in FP32: multiply on tensor cores and
-        # accumulate in FP32, which is several times faster than an FP32 matmul
-        hessian.add_(torch.mm(inp, inp.t(), out_dtype=GPTQ_PRECISION), alpha=2)
+        # products of 16-bit floats are exact in FP32: multiply chunks of tokens on
+        # tensor cores, which is several times faster than an FP32 matmul
+        for start in range(0, inp.shape[1], HESSIAN_CHUNK_SIZE):
+            chunk = inp[:, start : start + HESSIAN_CHUNK_SIZE]
+            product = torch.mm(chunk, chunk.t(), out_dtype=GPTQ_PRECISION)
+            hessian.add_(product, alpha=2)
     else:
         inp = math.sqrt(2) * inp.to(dtype=GPTQ_PRECISION)
         hessian += inp.matmul(inp.t())
@@ -108,7 +122,7 @@ def prepare_batch(
     for module in batch:
         hessian = hessians_by_module.pop(module)
         num_samples = num_samples_by_module.pop(module).to(device=hessian.device)
-        hessian_list.append(hessian / num_samples)
+        hessian_list.append((hessian / num_samples).to(GPTQ_PRECISION))
     hessians = torch.stack(hessian_list)
     del hessian_list
 
