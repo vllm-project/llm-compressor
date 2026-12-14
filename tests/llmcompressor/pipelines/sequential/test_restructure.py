@@ -31,7 +31,7 @@ from llmcompressor.modifiers import Modifier
 from llmcompressor.observers.base import Observer
 from llmcompressor.pipelines.data_free import DataFreePipeline
 from llmcompressor.pipelines.sequential.helpers import (
-    partition_subgraphs,
+    plan_subgraphs,
     validate_subgraphs,
 )
 from llmcompressor.utils.dev import get_main_device
@@ -156,7 +156,7 @@ def test_validate_subgraphs_keeps_lazy_moe_tree_together(
         hidden = graph.call_module(target, args=args)
     graph.output(hidden)
     traced = torch.fx.GraphModule(model, graph)
-    subgraphs = partition_subgraphs(
+    subgraphs, _ = plan_subgraphs(
         model,
         traced,
         {model.get_submodule(target) for target in targets},
