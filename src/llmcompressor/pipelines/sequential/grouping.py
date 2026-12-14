@@ -17,6 +17,11 @@ from torch.fx import Node
 from torch.nn import Module
 from torch.utils.data import IterableDataset
 
+from llmcompressor.datasets.flattening import (
+    DataCollatorWithFlattening,
+    get_attention_implementation,
+    supports_packed_attention,
+)
 from llmcompressor.utils.dev import get_main_device
 from llmcompressor.utils.pytorch.module import get_no_split_params
 
@@ -235,6 +240,20 @@ def plan_batch_tokens(
     :return: tokens per batch, counting padding, or None to calibrate with batch size 1
     """
     fallback = "Calibrating with batch_size=1"
+
+    # a packed row costs attention memory quadratic in its length unless flex or flash
+    # attention skips the full mask, which the token-linear estimate below assumes
+    collator = getattr(dataloader, "collate_fn", None)
+    if isinstance(collator, DataCollatorWithFlattening):
+        implementation = get_attention_implementation(model)
+        if not supports_packed_attention(implementation):
+            logger.warning(
+                'batch_size="auto" with data_collator="flatten" needs flex or flash '
+                f"attention, since {implementation} attention builds the full "
+                f"attention mask of every packed row. {fallback}"
+            )
+            return None
+
     if dataset_args.layerwise_decompression:
         logger.warning(
             'batch_size="auto" cannot estimate memory while weights are compressed '
