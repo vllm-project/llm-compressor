@@ -43,14 +43,16 @@ def accumulate_hessian(
     inp: torch.Tensor,
     module: torch.nn.Module,
     hessian: torch.Tensor,
-    num_samples: torch.Tensor,
+    num_tokens: torch.Tensor,
     mask: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Accumulate one module-input batch into its GPTQ Hessian statistics.
 
-    The Hessian and sample counter are updated in place and returned for the
+    The Hessian and token counter are updated in place and returned for the
     hook caller to retain. Linear, Conv1D, and Conv2d inputs are reshaped into
-    the common ``[input_features, observations]`` representation first.
+    the common ``[input_features, observations]`` representation first, and
+    ``num_tokens`` is incremented by the number of kept observations (unmasked
+    tokens for Linear/Conv1D, patch positions for Conv2d).
     """
     if mask is not None and isinstance(module, torch.nn.Conv2d):
         raise ValueError("Token masking is not supported for Conv2d modules")
@@ -61,10 +63,9 @@ def accumulate_hessian(
     elif len(inp.shape) > 3:
         inp = inp.reshape(inp.shape[0], -1, inp.shape[-1])
 
-    num_added = inp.shape[0]
     match module:
         case torch.nn.Linear() | transformers.Conv1D():
-            # [batch, seq_len, in_features] -> [kept_tokens, in_features]
+            # [batch, seq_len, in_features] -> [in_features, kept_tokens]
             inp = apply_loss_mask(inp, mask).t()
         case torch.nn.Conv2d():
             unfold = torch.nn.Unfold(
@@ -75,17 +76,17 @@ def accumulate_hessian(
             )
             inp = unfold(inp).permute([1, 0, 2]).flatten(1)
 
-    num_samples += num_added
+    num_tokens += inp.shape[-1]
     inp = math.sqrt(2) * inp.to(dtype=GPTQ_PRECISION)
     hessian += inp.matmul(inp.t())
-    return hessian, num_samples
+    return hessian, num_tokens
 
 
 def prepare_batch(
     batch: list[torch.nn.Module],
     batch_qparams: list[dict[str, torch.Tensor]],
     hessians_by_module: dict[torch.nn.Module, torch.Tensor],
-    num_samples_by_module: dict[torch.nn.Module, torch.Tensor],
+    num_tokens_by_module: dict[torch.nn.Module, torch.Tensor],
 ) -> tuple[
     torch.Tensor,
     torch.Tensor,
@@ -95,15 +96,18 @@ def prepare_batch(
 ]:
     """Build disposable stacked GPTQ inputs and consume per-module statistics.
 
-    Removes each module's accumulated Hessian and sample count from the passed
+    Removes each module's accumulated Hessian and token count from the passed
     dictionaries, normalizes its Hessian, and stacks it with weights and
     observer qparams for a single call to ``quantize_weight``.
     """
     hessian_list = []
     for module in batch:
         hessian = hessians_by_module.pop(module)
-        num_samples = num_samples_by_module.pop(module).to(device=hessian.device)
-        hessian_list.append(hessian / num_samples)
+        num_tokens = num_tokens_by_module.pop(module).to(device=hessian.device)
+        # a module can accumulate zero tokens, e.g. when a loss mask excludes
+        # every token it saw or (for MoE experts) when it never activates
+        # during calibration
+        hessian_list.append(hessian / num_tokens.clamp(min=1))
     hessians = torch.stack(hessian_list)
     del hessian_list
 
@@ -305,13 +309,21 @@ def factorize_hessian(
 ) -> torch.Tensor:
     """Dampen and factorize Hessians in place into GPTQ update factors.
 
-    Dead columns are zeroed in ``weights``. Non-positive-definite Hessians are
-    replaced with identity factors and marked for RTN fallback. Small batches
-    use per-item linear algebra because it is faster than batched CUDA calls.
+    Dead columns are zeroed in ``weights``. Hessians which are entirely dead
+    (the module observed no tokens, e.g. they were all masked out) and
+    non-positive-definite Hessians are replaced with identity factors and
+    marked for RTN fallback. Small batches use per-item linear algebra
+    because it is faster than batched CUDA calls.
     """
     batch_size, _, num_columns = weights.shape
     diag = torch.diagonal(hessians, dim1=-2, dim2=-1)
     dead = diag == 0
+    # An entirely dead Hessian means the module observed no tokens at all (for
+    # example, a loss mask excluded every token it saw). Leave it unfactorizable
+    # so it fails below and falls back to RTN with its weights intact, instead
+    # of zeroing every column like a partially dead Hessian would.
+    empty = dead.all(dim=-1)
+    dead &= ~empty.unsqueeze(-1)
     if dead.any():
         diag.masked_fill_(dead, 1.0)
         weights.masked_fill_(dead.unsqueeze(1), 0)

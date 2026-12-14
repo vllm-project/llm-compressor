@@ -153,9 +153,6 @@ class OverthinkPenalizer(Converter):
         weight_map = get_weight_map(model_files)
         config = load_model_config(model_files)
         text_config = config.get("text_config", config)
-        tie_word_embeddings = config.get(
-            "tie_word_embeddings", text_config.get("tie_word_embeddings", False)
-        )
 
         has_lm_head = "lm_head.weight" in weight_map
         if not has_lm_head and "model.embed_tokens.weight" not in weight_map:
@@ -164,6 +161,15 @@ class OverthinkPenalizer(Converter):
                 f"{model_name_or_path}. OverthinkPenalizer expects a language "
                 "model checkpoint with standard tensor names"
             )
+
+        # configs often omit tie_word_embeddings when it matches the default of
+        # the config class (e.g. gemma, gemma2 and gemma3), in which case
+        # transformers ties the embeddings. A checkpoint without lm_head.weight
+        # must be tied, so infer the setting from the checkpoint instead
+        tie_word_embeddings = config.get(
+            "tie_word_embeddings",
+            text_config.get("tie_word_embeddings", not has_lm_head),
+        )
 
         return cls(
             token_ids=token_ids,

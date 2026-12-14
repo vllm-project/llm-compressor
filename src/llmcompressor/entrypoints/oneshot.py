@@ -568,8 +568,8 @@ def oneshot(
         is 0 (safe for low CPU/GPU memory). Set to 2 or more for faster calibration if
         you have sufficient RAM. Custom data collators may not work with
         multiprocessing.
-    :param min_tokens_per_module: Minimum percentage of tokens per
-        module, relevant for MoE models.
+    :param min_tokens_per_module: Deprecated and has no effect. Will be removed in
+        a future release.
     :param moe_calibrate_all_experts: Whether to calibrate all experts during MoE
         model calibration. When True, all experts will see all tokens during
         calibration, ensuring proper quantization statistics. When False, only
