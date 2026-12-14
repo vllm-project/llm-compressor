@@ -5,11 +5,12 @@ Goal: quantize `Amazon-FMR/Ergo-bf16` (~1.1T-param MoE: 64 layers, 256 experts,
 `nvfp4_expanded_imatrix`) + FP8_BLOCK (RTN) on shared experts and attention
 qkv/o_proj, then save a compressed-tensors checkpoint.
 
-Status as of 2026-12-13: the example runs end to end (load → calibrate → save)
-on `inference-optimization/Ergo-9B-A7B-small` with 8x H200 DDP in ~3.3 min.
-The full model has **not** been run yet; the estimate below is extrapolated
-from the small model, which has the same hidden/intermediate sizes (only the
-number of layers and experts differ), so per-expert cost and memory carry over.
+Status as of 2026-12-14: **done.** The full model was quantized on 8x H200 in
+5.1 h. Output: `/scratch/kylesayrs/hub/Ergo-bf16-NVFP4-MoE-GPTQ-FP8BLOCK-DDP8`
+(598 GB, 33 shards). GPTQ succeeded on all 32256 routed expert linears (no
+RTN fallbacks). Routed experts are saved per expert
+(`layers.N.mlp.experts.{i}.*`); merging them into the checkpoint's fused layout
+is left for later.
 
 Branch: `kylesayrs/ergo-nvfp4-moe-gptq-example` (local only, not pushed).
 
@@ -58,54 +59,53 @@ Branch: `kylesayrs/ergo-nvfp4-moe-gptq-example` (local only, not pushed).
 6. The calibration-mode experts dispatch now does one weighted add per expert
    (instead of one per expert x slot) and accumulates in FP32.
 
+7. **Unguarded second Cholesky in GPTQ.** The upper Cholesky of the inverse
+   Hessian raised instead of falling back to RTN (crashed launch 1 at layer 27).
+8. **Indefinite Hessians.** Ergo's MoE inputs have outlier channels (Hessian
+   diagonal spans 1e-8..3e8). fp32 accumulation (or full-length bf16 tensor
+   core products) leaves rounding errors larger than the 1% dampening, so
+   36-85% of experts fell back to RTN (launch 3). Hessians are now accumulated
+   in fp64 from fp32 products over 1024-token chunks: zero fallbacks, and still
+   faster than the original fp32 matmul. This replaces fix 5's full-length
+   bf16 product.
+9. **Data-free FP8_BLOCK pass onloaded the whole model to the GPU** and OOMed
+   after GPTQ finished (launch 2). The example now uses `pipeline="sequential"`
+   so both modifiers share one pass; `QuantizationModifier` now only observes
+   the modules it targets when sharing a pipeline.
+
 ## Performance settings (example)
 
 - `sequential_offload_device="cuda"`: keeps ~60 GB/rank of cached activations
   on the GPU. CPU offload made calibration host-transfer bound (~5x slower).
-- `sequential_targets_per_subgraph=64` (~4 subgraphs per MoE layer). Measured
-  on the small model: peak ~80 GB (K=18), ~94 GB (K=54); ~0.36 GB per extra
-  target, so K=64 should peak around ~100 GB on the full model. If it OOMs,
-  use 32. Calibration time is flat in K once K >= ~18.
+- `sequential_targets_per_subgraph=48` (340 subgraphs). With fp64 Hessians
+  the full model peaked at 113 GB per GPU. Calibration time is flat in K once
+  K >= ~18.
 - `batch_size=32`, `shuffle_calibration_samples=False` (length-sorted batches,
   little padding). Calibration is compute bound: bs 16/32/64 took 38/41/43 s
   on the small model; bs 64 added ~12 GB peak memory.
 - 2048 samples / 8 ranks = 256 samples = 8 batches per rank.
 
-## Small-model measurements (8x H200, final config)
+## Full-model run (8x H200, 2026-12-14, final config)
 
-| phase | time |
+| phase | wall clock |
 |---|---|
-| load + linearize + disk offload + tokenize | ~95 s |
-| sequential GPTQ (3 MoE layers, 48 experts) | 41 s |
-| FP8_BLOCK data-free pass | 29 s |
-| save | 16 s |
+| load + 2.2 TB disk offload + linearize + tokenize | 09:01 → 10:28 (1.45 h) |
+| sequential GPTQ + FP8_BLOCK (340 subgraphs, ~37 s each) | 10:28 → 13:55 (3.45 h) |
+| save (compress + write 598 GB) | 13:55 → 14:07 (0.2 h) |
+| total | 18347 s (5.1 h) |
 
-Sequential breakdown per rank: calibration ~17 s, weight write-back to disk
-offload 14 s, onload 5.5 s, observers/sync/GPTQ ~4.5 s.
-
-## Full model estimate (8x H200): ~5.5 h (range 5–7 h)
-
-Scaling the small model by experts (336x) / bytes:
-
-- load: copy 2.2 TB into the disk offload + linearize 63 layers: ~1–1.5 h
-- sequential GPTQ: calibration ~1.6 h, offload write-back ~1 h, onload
-  ~0.4 h, observers/sync/GPTQ ~0.4 h: ~3.5 h
-- FP8_BLOCK data-free pass: ~10 min
-- save (compress 2.2 TB, write ~0.65 TB): ~0.5 h
-
-Previously (1 target per subgraph, unsharded data, CPU offload, expert outputs
-cached) this was estimated at weeks.
+Peak GPU memory 113 GB/GPU, peak RAM ~130 GB, peak /scratch use ~5 TB
+(offload 2.2 TB + output 0.6 TB; the offload dir was deleted afterwards).
+Logs: `/scratch/kylesayrs/hub/ergo-nvfp4-moe-gptq-full.log` (+ `-attemptN.log`
+for the failed launches) and `ergo-nvfp4-moe-gptq-full.mem` (GPU/RAM sampler).
 
 ## Open issues
 
-- **Checkpoint layout for routed experts.** Linearized experts are saved as
-  `layers.N.mlp.experts.{i}.{up,down}_proj.weight_packed` etc. Plain
-  transformers cannot load them into the fused `ErgoExperts` (missing
-  `mlp.experts.{up,down}_proj`), and it is unverified what layout vLLM's Ergo
-  loader expects (the RedHatAI FP8-BLOCK reference uses
-  `layers.N.feed_forward.{i}.up_proj.weight`). Either rename keys after save
-  or `repack_moe` before saving. Attention, shared experts and
-  `expert_output_norm.scale` load correctly with transformers.
+- **Checkpoint layout for routed experts.** Saved per expert as
+  `layers.N.mlp.experts.{i}.{up,down}_proj.*`; plain transformers cannot load
+  them into the fused `ErgoExperts`. To be merged into the fused layout later.
+- `tests/llmcompressor/modifiers/quantization/test_sequential_targets_activation_qparams.py::test_kv_cache_scales_with_linear_sequential_targets`
+  fails on this branch independently of these changes.
 - Writing back bf16 weights to the disk offload is ~30% of the sequential
   time. `layerwise_compression=True` cut it by ~1/3 on the small model but
   requires the FP8_BLOCK `QuantizationModifier` to run before GPTQ; otherwise
