@@ -5,8 +5,8 @@ from compressed_tensors.offload import get_device_map, init_dist, load_offloaded
 from compressed_tensors.utils import patch_attr
 from transformers import AutoModelForCausalLM
 
-from llmcompressor.modeling.moe import conversion_mappings
-from llmcompressor.modeling.moe.linearize import load_quantizable_moe
+from llmcompressor.modeling.restructures.moe import conversion_mappings
+from llmcompressor.modeling.restructures.moe.linearize import load_quantizable_moe
 from tests.testing_utils import requires_gpu, torchrun
 
 

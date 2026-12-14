@@ -16,7 +16,7 @@ from llmcompressor.utils import load_context
 model_id = "unsloth/DeepSeek-R1-0528-BF16"
 with load_context():
     model = AutoModelForCausalLM.from_pretrained(model_id)
-tokenizer = AutoTokenizer.from_pretrained(model_id)
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
 # MoE calibration is now handled automatically by the pipeline.
 # The `CalibrationDeepseekV3MoE` modules (from `llmcompressor.modeling.deepseek_v3`)
 # will be applied during calibration to enable proper expert calibration.

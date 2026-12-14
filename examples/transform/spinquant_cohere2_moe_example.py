@@ -17,7 +17,9 @@ from compressed_tensors.offload import update_offload_parameter
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from llmcompressor import oneshot
-from llmcompressor.modeling.moe.cohere2_moe import prepare_cohere2_moe_for_spinquant
+from llmcompressor.modeling.restructures.moe.cohere2_moe import (
+    prepare_cohere2_moe_for_spinquant,
+)
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.modifiers.transform import SpinQuantModifier
 from llmcompressor.utils import load_context

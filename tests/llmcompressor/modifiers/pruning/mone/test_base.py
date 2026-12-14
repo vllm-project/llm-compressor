@@ -21,9 +21,9 @@ from safetensors import safe_open
 from torch import distributed as dist
 
 from llmcompressor.core import Event, EventType
-from llmcompressor.modeling.moe import context as moe_context
-from llmcompressor.modeling.moe.helpers import MoEConfig
-from llmcompressor.modeling.moe.linear_experts import ExpertMLP
+from llmcompressor.modeling.restructures.moe import context as moe_context
+from llmcompressor.modeling.restructures.moe.helpers import MoEConfig
+from llmcompressor.modeling.restructures.moe.linear_experts import ExpertMLP
 from llmcompressor.modifiers.pruning.expert_sparsity.utils import get_experts_router
 from llmcompressor.modifiers.pruning.mone import MoNePruningModifier
 from llmcompressor.modifiers.pruning.mone.utils import mone_collapse_moe_layer
@@ -374,7 +374,7 @@ def _linearized_and_collapsed(retained=(0, 2)):
     ``retained`` experts, with the rest collapsed into random novices.
 
     Returns the model and its ``(moe_name, moe_block)`` pair."""
-    from llmcompressor.modeling.moe.linearize import linearize_moe
+    from llmcompressor.modeling.restructures.moe.linearize import linearize_moe
 
     model = _tiny_qwen3_vl_moe()
     linearize_moe(model)
@@ -391,7 +391,7 @@ def test_collapse_survives_linearize_and_repack():
     """The collapsed layout survives the linearize/repack round trip: the
     retained experts are left-shifted and packed, and the novices stay a
     tensor on the experts module with the router at full width."""
-    from llmcompressor.modeling.moe.linearize import repack_moe
+    from llmcompressor.modeling.restructures.moe.linearize import repack_moe
 
     model, moe_name, block = _linearized_and_collapsed()
     experts, router = get_experts_router(moe_name, block)
@@ -422,7 +422,7 @@ def test_collapse_survives_linearize_and_repack():
 def test_save_pretrained_writes_moe_sparsity_config_and_novices(tmp_path):
     from compressed_tensors.config import ExpertSparsityConfig, MoESparsityMethod
 
-    from llmcompressor.modeling.moe.linearize import repack_moe
+    from llmcompressor.modeling.restructures.moe.linearize import repack_moe
     from llmcompressor.transformers.compression.compressed_tensors_utils import (
         modify_save_pretrained,
     )

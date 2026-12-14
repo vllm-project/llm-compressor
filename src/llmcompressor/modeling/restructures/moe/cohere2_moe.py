@@ -5,7 +5,7 @@ from transformers import PreTrainedModel
 from transformers.models.cohere2_moe.modeling_cohere2_moe import Cohere2MoeTopKRouter
 
 from llmcompressor.modeling.fuse import fuse_norm_linears
-from llmcompressor.modeling.moe.linearize import linearize_moe
+from llmcompressor.modeling.restructures.moe.linearize import linearize_moe
 
 
 class LinearRouter(torch.nn.Module):

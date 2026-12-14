@@ -11,13 +11,18 @@ from safetensors.torch import load_file, save_file
 from llmcompressor import oneshot, reset_session
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.utils import load_context
-
-pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
-Qwen4MoeForConditionalGeneration = transformers.Qwen4MoeForConditionalGeneration
+from tests.testing_utils import match_target_names
 
 
 @pytest.fixture
-def checkpoint(tmp_path):
+def model_cls():
+    """Skip at setup so per-file CI collects a test instead of exiting with code 5."""
+    module = pytest.importorskip("transformers.models.qwen4_moe.modeling_qwen4_moe")
+    return module.Qwen4MoeForConditionalGeneration
+
+
+@pytest.fixture
+def checkpoint(tmp_path, model_cls):
     text_config = {
         "model_type": "qwen4_moe_text",
         "vocab_size": 64,
@@ -63,9 +68,9 @@ def checkpoint(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
     (source / "config.json").write_text(json.dumps(config))
-    model = Qwen4MoeForConditionalGeneration(
-        transformers.Qwen4MoeConfig.from_pretrained(source)
-    ).to(torch.bfloat16)
+    model = model_cls(transformers.Qwen4MoeConfig.from_pretrained(source)).to(
+        torch.bfloat16
+    )
     decoder = model.get_decoder()
     weights = model.state_dict()
     # The published MTP subtree reuses a QSA decoder and stores two separate
@@ -93,7 +98,7 @@ def checkpoint(tmp_path):
     reset_session()
 
 
-def test_oneshot_exports_qwen4_moe_mtp(checkpoint, tmp_path):
+def test_oneshot_exports_qwen4_moe_mtp(checkpoint, tmp_path, model_cls):
     source, expected = checkpoint
     destination = tmp_path / "quantized"
     prefix = (
@@ -104,8 +109,8 @@ def test_oneshot_exports_qwen4_moe_mtp(checkpoint, tmp_path):
         prefix + r"self_attn\.(?:q|k|v|o)_proj$",
         prefix + r"mlp\.(?:experts\.\d+|shared_expert)\.(?:gate|up|down)_proj$",
     ]
-    with load_context(Qwen4MoeForConditionalGeneration, load_mtp=True):
-        model = Qwen4MoeForConditionalGeneration.from_pretrained(
+    with load_context(model_cls, load_mtp=True):
+        model = model_cls.from_pretrained(
             source, dtype=torch.bfloat16, use_kernels=False
         )
     oneshot(
@@ -153,8 +158,16 @@ def test_oneshot_exports_qwen4_moe_mtp(checkpoint, tmp_path):
 
     config = json.loads((destination / "config.json").read_text())
     (group,) = config["quantization_config"]["config_groups"].values()
-    for scope in ["language_model.model.layers.1.", "mtp.layers.2."]:
-        for projection in ["self_attn.q_proj", "mlp.experts.0.down_proj"]:
-            assert any(
-                re.fullmatch(t[3:], scope + projection) for t in group["targets"]
-            )
+    # Depending on the compressed-tensors version, config group targets are
+    # saved either as the recipe wrote them or as the consolidated checkpoint
+    # names of the quantized modules. Either way, the group must cover exactly
+    # the modules quantized in this checkpoint, backbone and MTP decoder alike.
+    quantized = {
+        name.removesuffix(".weight_scale")
+        for name in saved
+        if name.endswith(".weight_scale")
+    }
+    modules = {
+        name.removesuffix(".weight") for name in saved if name.endswith(".weight")
+    } | quantized
+    assert match_target_names(group["targets"], modules) == quantized

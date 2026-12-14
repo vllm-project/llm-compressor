@@ -38,6 +38,10 @@ from llmcompressor.modifiers.quantization.calibration import (
     observe,
     update_qparams,
 )
+from llmcompressor.modifiers.quantization.helpers import (
+    is_mxfp4aN,
+    is_nvfp4,
+)
 from llmcompressor.modifiers.quantization.quantization import QuantizationMixin
 from llmcompressor.modifiers.utils.pytorch_helpers import get_current_loss_mask
 from llmcompressor.observers import ACTIVATION_OBS
@@ -131,6 +135,26 @@ class GPTQModifier(Modifier, QuantizationMixin):
         `k_proj` and `v_proj` in their names. If this is not the case
         and kv_cache_scheme != None, the quantization of kv cache will fail
     """
+
+    @classmethod
+    def apply_weight_observer_defaults(
+        cls, scheme: QuantizationScheme, has_calibration_data: bool
+    ) -> None:
+        args = scheme.weights
+        if args is None:
+            return
+
+        gptq_defaults = {}
+        if is_nvfp4(scheme):
+            gptq_defaults = {"norm": 2, "magnitude_normalization": False}
+        elif is_mxfp4aN(scheme):
+            gptq_defaults = {"norm": 3, "magnitude_normalization": True}
+
+        for key in args.observer_kwargs or {}:
+            gptq_defaults.pop(key, None)
+
+        super().apply_weight_observer_defaults(scheme, has_calibration_data)
+        args.observer_kwargs.update(gptq_defaults)
 
     requires_calibration_data: bool = True
 
@@ -478,6 +502,9 @@ class GPTQModifier(Modifier, QuantizationMixin):
         if len(self._num_samples) > 0:
             raise ValueError(f"Failed to compress {len(self._num_samples)} modules")
 
+        # Release module references after lazy transforms may have repacked their
+        # targets into a different module tree.
+        self._module_names.clear()
         self._hessians = dict()
         self._num_samples = dict()
         self._num_compressed_modules = 0
