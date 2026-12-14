@@ -31,7 +31,8 @@ class _CodebookObserver(Observer):
     def __init__(self, base_name: str, args, **kwargs):
         if base_name != "weight":
             raise ValueError("Codebook observers currently support weights only")
-        self.fit_kwargs = kwargs
+        super().__init__(base_name=base_name, args=args, **kwargs)
+        self.fit_kwargs = dict(self.args.observer_kwargs or {})
         unexpected = set(self.fit_kwargs) - {
             "scale_fit_iterations",
             "max_tiles_per_chunk",
@@ -40,7 +41,6 @@ class _CodebookObserver(Observer):
             raise TypeError(
                 f"Unexpected codebook observer options: {sorted(unexpected)}"
             )
-        super().__init__(base_name=base_name, args=args)
         if self.args.type != QuantizationType.CODEBOOK:
             raise ValueError(
                 f"{type(self).__name__} requires type='codebook', got {self.args.type}"

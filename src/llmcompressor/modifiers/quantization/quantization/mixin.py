@@ -127,8 +127,6 @@ class QuantizationMixin(HooksMixin):
         calibration data is available and ``memoryless_minmax`` otherwise, except
         NVFP4 and MXFP4 weights without calibration data use ``memoryless_mse``, while
         FP8 always uses ``memoryless_minmax``.
-    :param weight_observer_kwargs: optional codebook fitting options passed to the
-        selected codebook observer, such as ``scale_fit_iterations``.
     :param input_observer: optional observer name for input activation quantization.
         Overrides the default observer specified in the scheme. Valid values
         include "minmax", "mse", "static_minmax", "memoryless_minmax", "memoryless_mse".
@@ -155,7 +153,6 @@ class QuantizationMixin(HooksMixin):
     kv_cache_scheme: QuantizationArgs | None = None
     # Observer parameters for easy specification
     weight_observer: str | None = None
-    weight_observer_kwargs: dict[str, Any] | None = None
     input_observer: str | None = None
     output_observer: str | None = None
     observer: dict[str, str] | None = None
@@ -567,15 +564,7 @@ class QuantizationMixin(HooksMixin):
 
         # weight observers (used by child modifier or `observe` and `update_qparams`)
         if weight:
-            initialize_observer(
-                module,
-                base_name="weight",
-                observer_kwargs=(
-                    self.weight_observer_kwargs
-                    if scheme.weights.type == QuantizationType.CODEBOOK
-                    else None
-                ),
-            )
+            initialize_observer(module, base_name="weight")
 
         # output activations
         if output:

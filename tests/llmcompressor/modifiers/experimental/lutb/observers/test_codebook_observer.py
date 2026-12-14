@@ -64,15 +64,15 @@ def test_codebook_imatrix_observer_uses_collected_activation_importance():
 
 def test_codebook_fit_options_are_observer_configuration():
     args = _args([1, 32])
+    args.observer_kwargs = {"scale_fit_iterations": 0}
     observer = Observer.load_from_registry(
         "codebook_mse",
         base_name="weight",
         args=args,
-        scale_fit_iterations=0,
     )
 
     assert observer.fit_kwargs["scale_fit_iterations"] == 0
-    assert "scale_fit_iterations" not in args.observer_kwargs
+    assert observer.args.observer_kwargs["scale_fit_iterations"] == 0
 
 
 def test_codebook_observer_lifecycle_populates_module_qparams():

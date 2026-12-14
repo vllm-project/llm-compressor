@@ -22,10 +22,10 @@ requires calibration data in either mode. Set `scale_fit_iterations` on the
 modifier to override the default scale-refinement count.
 
 For RTN, set `weight_observer="codebook_mse"` to fit unweighted codebooks or
-`weight_observer="codebook_imatrix"` to use collected input importance. Fit
-options can be passed through `weight_observer_kwargs`; for example,
-`scale_fit_iterations: 0` disables exponent refinement. Observer selection is
-explicit for this experimental format.
+`weight_observer="codebook_imatrix"` to use collected input importance. Set
+fitting options such as `scale_fit_iterations` in the weight quantization args'
+`observer_kwargs`, following the normal observer configuration path. Observer
+selection is explicit for this experimental format.
 
 The other scripts cover delayed and ordinary GPTQ, plus RTN, for Qwen3-30B-A3B
 expert-only and attention-plus-experts scopes and Qwen3-8B/27B attention-plus-MLP
