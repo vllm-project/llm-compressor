@@ -21,7 +21,7 @@ MODEL_ID = "Qwen/Qwen3.8-Flash-Next"
 
 with load_context():
     model = AutoModelForCausalLM.from_pretrained(MODEL_ID)
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 ```
 
 ### 2. Configure Quantization Recipe

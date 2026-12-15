@@ -11,6 +11,7 @@ from compressed_tensors.utils.safetensors_load import (
 )
 
 from llmcompressor.entrypoints.model_free.converter import ModelFreePtqConverter
+from llmcompressor.entrypoints.model_free.overthink import OverthinkPenalizer
 from llmcompressor.entrypoints.model_free.spinquant import (
     SpinQuantConverter,
     SpinQuantConverterMapping,
@@ -20,7 +21,12 @@ from llmcompressor.entrypoints.model_free.validate import (
     validate_safetensors_index,
 )
 
-__all__ = ["model_free_ptq", "SpinQuantConverter", "SpinQuantConverterMapping"]
+__all__ = [
+    "model_free_ptq",
+    "OverthinkPenalizer",
+    "SpinQuantConverter",
+    "SpinQuantConverterMapping",
+]
 
 
 def model_free_ptq(
@@ -50,8 +56,10 @@ def model_free_ptq(
         Mutually exclusive with config.
     :param config: quantization config containing one or more schemes and
         optional kv cache quantization. Mutually exclusive with scheme.
-    :param ignore: modules to ignore. Modules ending with "norm" are
-        automatically ignored
+    :param ignore: modules to ignore, in addition to MoE routers, lm_head
+        and embedding layers, which are ignored by default (see
+        `llmcompressor.entrypoints.model_free.converter.DEFAULT_IGNORE`).
+        Modules ending with "norm" are also automatically ignored
     :param max_workers: maximum number of concurrent worker threads.
         Effective concurrency may be lower when GPU memory is tight. If "auto"
         (default), the number of workers is chosen from the number of
@@ -67,6 +75,12 @@ def model_free_ptq(
         they run in the given order and model-free PTQ is applied last. A
         single converter behaves as before. For example, pass an fp8
         dequantizer followed by a SpinQuantConverter
+
+    Weight observer defaults match quantization modifiers when calibration data
+    is unavailable: FP8 and most weight formats use ``memoryless_minmax``, while
+    NVFP4 and MXFP4 use ``memoryless_mse``. MSE observers receive the same
+    format-specific search kwargs as quantization modifiers. Explicit
+    ``observer`` and ``observer_kwargs`` values on the scheme are preserved.
     """
     model_files = get_checkpoint_files(model_stub)
     config = validate_config(config, scheme, ignore)

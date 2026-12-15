@@ -103,6 +103,15 @@ class CustomDatasetArguments(DVCDatasetArguments):
                 stacklevel=3,
             )
 
+        # defined on DatasetArguments; read here so the warning points at the caller
+        if getattr(self, "min_tokens_per_module", None) is not None:
+            warnings.warn(
+                "`min_tokens_per_module` is deprecated, has no effect, and will be "
+                "removed in a future release.",
+                FutureWarning,
+                stacklevel=3,
+            )
+
         self.validate()
 
     def validate(self):
@@ -203,11 +212,8 @@ class DatasetArguments(CustomDatasetArguments):
         default=None,
         metadata={
             "help": (
-                "The minimum percentage of tokens (out of the total number) "
-                "that the module should 'receive' throughout the forward "
-                "pass of the calibration. If a module receives fewer tokens, "
-                "a warning will be logged. Defaults to 1/num_of_experts."
-                "note: this argument is only relevant for MoE models"
+                "Deprecated and has no effect. This argument is not read "
+                "anywhere and will be removed in a future release."
             ),
         },
     )
@@ -221,6 +227,15 @@ class DatasetArguments(CustomDatasetArguments):
                 "When False, only routed experts will be used. "
                 "Only relevant for MoE models. Default is True."
             ),
+        },
+    )
+    lazy_linearization: bool = field(
+        default=True,
+        metadata={
+            "help": "Linearize MoE experts when their subgraph is onloaded. "
+            "Sequential targets must keep each experts block intact. "
+            "Set False to linearize upfront and allow expert-level targets. "
+            "Default True."
         },
     )
     # --- pipeline arguments --- #
@@ -321,8 +336,8 @@ class DatasetArguments(CustomDatasetArguments):
             "help": "Whether to use the 'loss_mask' field from the batch during "
             "calibration. When True, only tokens where loss_mask=1 contribute "
             "to the AWQ optimization objective, to the GPTQ Hessian, to the "
-            "REAP expert saliency statistics, and to the activation and "
-            "KV-cache scales."
+            "REAP expert saliency and MoNe fusion statistics, and to the "
+            "activation and KV-cache scales."
         },
     )
     dataloader_num_workers: int = field(
@@ -345,9 +360,10 @@ class DatasetArguments(CustomDatasetArguments):
     layerwise_decompression: bool = field(
         default=False,
         metadata={
-            "help": "When True, each layer is decompressed before calibrating in "
-            "the sequential pipeline. Use when loading a pre-compressed model "
-            "that needs recalibration. Default False."
+            "help": "Allow decompression of compressed-tensors modules during "
+            "restructuring. Default False; remaining modules that need this "
+            "operation raise an error. MoE linearization decompresses its own "
+            "expert weights independently of this flag."
         },
     )
     layerwise_compression: bool = field(

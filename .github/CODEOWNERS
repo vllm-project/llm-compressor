@@ -1,6 +1,8 @@
 # See https://help.github.com/articles/about-codeowners/
 # for more info about CODEOWNERS file
 
+* @dsikka @kylesayrs @Roderick-Wu @HDCharles @bartowski1182 @Chibukach
+
 /src/llmcompressor/ @kylesayrs @dsikka @HDCharles @Roderick-Wu
 /src/llmcompressor/args/ @kylesayrs
 /src/llmcompressor/core/ @kylesayrs @dsikka

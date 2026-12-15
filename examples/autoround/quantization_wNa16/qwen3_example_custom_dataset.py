@@ -3,7 +3,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from llmcompressor import oneshot
 from llmcompressor.modifiers.autoround import AutoRoundModifier, fix_batch_if_needed
-from llmcompressor.utils import dispatch_for_generation
+from llmcompressor.utils import dispatch_for_generation, load_context
 
 MODEL_ID = "Qwen/Qwen3-8B"
 DATASET_ID = "HuggingFaceH4/ultrachat_200k"
@@ -11,8 +11,9 @@ DATASET_SPLIT = "train_sft"
 NUM_CALIBRATION_SAMPLES = 128
 MAX_SEQUENCE_LENGTH = 2048
 ITERS = 200
-model = AutoModelForCausalLM.from_pretrained(MODEL_ID, torch_dtype="auto")
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+with load_context():
+    model = AutoModelForCausalLM.from_pretrained(MODEL_ID, torch_dtype="auto")
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
 dataset = (
     load_dataset(

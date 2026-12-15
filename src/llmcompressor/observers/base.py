@@ -1,10 +1,13 @@
 from abc import abstractmethod
-from typing import Dict, List, Optional, Tuple, TypedDict
+from typing import Optional, TypedDict
 
 import torch
 from compressed_tensors import InternalModule
 from compressed_tensors.offload.dist_utils import as_broadcastable
-from compressed_tensors.quantization import QuantizationArgs, QuantizationStrategy
+from compressed_tensors.quantization import (
+    QuantizationArgs,
+    QuantizationStrategy,
+)
 from compressed_tensors.quantization.utils import calculate_qparams, generate_gparam
 from compressed_tensors.registry.registry import RegistryMixin
 from torch import distributed as dist
@@ -15,7 +18,9 @@ from llmcompressor.observers.helpers import flatten_for_calibration
 __all__ = ["Observer", "MinMaxTuple", "QParamsDict"]
 
 
-MinMaxTuple = Tuple[torch.Tensor, torch.Tensor]
+ObserverKwargs = dict[str, int | float | bool | str | None]
+
+MinMaxTuple = tuple[torch.Tensor, torch.Tensor]
 
 
 class QParamsDict(TypedDict, total=False):
@@ -37,10 +42,10 @@ class Observer(InternalModule, RegistryMixin):
     """
 
     # Dict of statistic attribute names to reduce operations for DDP synchronization
-    _act_sync_dict: Dict[str, dist.ReduceOp] = {}
+    _act_sync_dict: dict[str, dist.ReduceOp] = {}
 
     # Attribute names that constitute this observer's statistics
-    _stats_attrs: List[str] = ["min_vals", "max_vals"]
+    _stats_attrs: list[str] = ["min_vals", "max_vals"]
 
     def __init__(
         self,
@@ -50,10 +55,14 @@ class Observer(InternalModule, RegistryMixin):
     ):
         super().__init__()
         self.base_name = base_name
-        self.args = args
-
-        self.args.observer_kwargs = self.args.observer_kwargs or {}
-        self.args.observer_kwargs.update(observer_kwargs)
+        self.args = args.model_copy(
+            update={
+                "observer_kwargs": {
+                    **(args.observer_kwargs or {}),
+                    **observer_kwargs,
+                }
+            }
+        )
 
         self.fusion_handler = FusionHandler(self)
 
@@ -144,7 +153,7 @@ class Observer(InternalModule, RegistryMixin):
 
         return self
 
-    def sync_activation_stats(self) -> List[dist.Work]:
+    def sync_activation_stats(self) -> list[dist.Work]:
         """All-reduce accumulated activation statistics across DDP ranks.
 
             note: weight statistics don't need to be synced since weights

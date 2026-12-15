@@ -22,6 +22,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from llmcompressor import oneshot
 from llmcompressor.entrypoints.higgs import get_higgs_config
+from llmcompressor.utils import load_context
 
 IGNORE = [
     "lm_head",
@@ -68,8 +69,9 @@ def main():
     for name, scheme in config.config_groups.items():
         print(f"  {name}: {len(scheme.targets)} layers")
 
-    model = AutoModelForCausalLM.from_pretrained(args.model)
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    with load_context():
+        model = AutoModelForCausalLM.from_pretrained(args.model)
+        tokenizer = AutoTokenizer.from_pretrained(args.model)
 
     if args.method == "gptq":
         from llmcompressor.modifiers.gptq import GPTQModifier

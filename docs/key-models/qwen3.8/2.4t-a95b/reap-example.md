@@ -31,7 +31,7 @@ with load_context():
         device_map="auto_offload",
         max_memory={},
     )
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 ```
 
 ### 2. Configure Pruning and Quantization

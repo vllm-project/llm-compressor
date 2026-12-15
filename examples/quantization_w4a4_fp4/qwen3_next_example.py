@@ -11,7 +11,7 @@ MODEL_ID = "Qwen/Qwen3-Next-80B-A3B-Instruct"
 # Load model.
 with load_context():
     model = AutoModelForCausalLM.from_pretrained(MODEL_ID)
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
 # Configure the quantization algorithm and scheme.
 # In this case, we:

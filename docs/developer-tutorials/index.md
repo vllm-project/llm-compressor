@@ -22,6 +22,14 @@ These guides are for contributors who want to extend LLM Compressor with new fun
 
     [:octicons-arrow-right-24: Adding a New Observer](add-observer.md)
 
+- **Model Restructuring Lifecycle**
+
+    ---
+
+    Follow meta initialization, deferred source conversion, restoration, and tensor ownership, and learn how to add a restructure.
+
+    [:octicons-arrow-right-24: Model Restructuring Lifecycle](model-restructuring.md)
+
 - **Adding MoE Calibration Support for a New Model**
 
     ---
@@ -29,5 +37,13 @@ These guides are for contributors who want to extend LLM Compressor with new fun
     Learn why MoE models require special calibration handling and how to implement a calibration-friendly module definition for a new MoE architecture.
 
     [:octicons-arrow-right-24: Adding MoE Calibration Support for a New Model](add-moe-support.md)
+
+- **Adding Custom Transformers Modeling Support**
+
+    ---
+
+    Learn how to port a vLLM or standalone PyTorch model definition into `src/llmcompressor/modeling/` using agent skills, verify parity, and open a PR.
+
+    [:octicons-arrow-right-24: Adding Custom Transformers Modeling Support](add-custom-model.md)
 
 </div>

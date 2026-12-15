@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 import torch
 import torch.distributed as dist
+from compressed_tensors.offload import set_onload_device
 from compressed_tensors.quantization import (
     QuantizationArgs,
     QuantizationScheme,
@@ -16,6 +17,7 @@ from transformers import LlamaConfig, LlamaForCausalLM
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import create_session
+from llmcompressor.modeling.restructures import RestructureHandler
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.modifiers.quantization.calibration import (
@@ -28,6 +30,7 @@ from llmcompressor.modifiers.quantization.calibration import (
     update_qparams,
 )
 from llmcompressor.pipelines.basic import BasicPipeline
+from llmcompressor.utils.dev import get_main_device
 from tests.testing_utils import torchrun
 
 INPUT_ARGS = [
@@ -246,11 +249,16 @@ def _tiny_llama() -> LlamaForCausalLM:
 
 
 def _calibrate(model, recipe, samples, use_loss_mask):
+    # model preparation as in Oneshot: real weights dispatched, then restructured
+    set_onload_device(model, get_main_device())
     with create_session() as session:
+        handler = RestructureHandler(model)
+        handler.convert_model_to_meta()
+        handler.apply_restructuring()
         session.initialize(model=model, recipe=recipe, start=-1)
         dataloader = DataLoader(deepcopy(samples), batch_size=None)
         BasicPipeline()(
-            model, dataloader, DatasetArguments(use_loss_mask=use_loss_mask)
+            model, dataloader, DatasetArguments(use_loss_mask=use_loss_mask), handler
         )
         session.finalize()
 
