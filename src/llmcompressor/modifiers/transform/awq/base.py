@@ -8,6 +8,7 @@ from compressed_tensors.modeling.kvcache import QuantizedKVCache
 from compressed_tensors.offload import disable_onloading
 from compressed_tensors.offload.dist_utils import as_broadcastable, is_distributed
 from compressed_tensors.quantization import (
+    QuantizationStatus,
     QuantizationStrategy,
     forward_quantize,
 )
@@ -376,11 +377,14 @@ class AWQModifier(Modifier):
                 ]
 
                 # Check if at least one layer is targeted for quantization
-                any_targeted = hasattr(smooth_layer, "quantization_scheme") or any(
-                    [
-                        hasattr(balance_layer, "quantization_scheme")
-                        for balance_layer in balance_layers
-                    ]
+                any_targeted = any(
+                    hasattr(layer, "quantization_scheme")
+                    and getattr(layer, "quantization_status", None)
+                    not in (
+                        QuantizationStatus.COMPRESSED,
+                        QuantizationStatus.DECOMPRESSED,
+                    )
+                    for layer in (smooth_layer, *balance_layers)
                 )
 
                 all_compatible, gqa_dim = _check_layers_are_compatible(

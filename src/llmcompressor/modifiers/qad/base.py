@@ -4,7 +4,7 @@ from functools import partial
 import torch
 from compressed_tensors.distributed import is_distributed
 from compressed_tensors.offload import get_execution_device
-from compressed_tensors.quantization import enable_quantization
+from compressed_tensors.quantization import QuantizationStatus, enable_quantization
 from compressed_tensors.quantization.lifecycle.forward import forward_quantize
 from compressed_tensors.registry import standardize_lookup_name
 from compressed_tensors.utils import (
@@ -598,6 +598,8 @@ def _modules_to_quantize(modules):
         module
         for module in modules
         if getattr_chain(module, "quantization_scheme.weights", None) is not None
+        and getattr(module, "quantization_status", None)
+        not in (QuantizationStatus.COMPRESSED, QuantizationStatus.DECOMPRESSED)
     ]
 
 

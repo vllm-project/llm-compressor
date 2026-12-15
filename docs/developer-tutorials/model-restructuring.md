@@ -76,9 +76,11 @@ children. No restructuring metadata is attached to live modules.
 The current order is:
 
 1. **MoE linearization:** build calibration-friendly 2D experts. Its real-weight
-   conversion also decompresses experts when necessary.
-2. **Checkpoint decompression:** when `layerwise_decompression=True`, remove the
-   checkpoint quantization representation from remaining compressed modules.
+   conversion also decompresses experts when necessary, independently of recipe
+   targets and `layerwise_decompression`.
+2. **Checkpoint decompression:** remove the checkpoint quantization representation
+   from modules targeted by recipe modifiers. With `layerwise_decompression=True`,
+   also decompress the other compressed modules.
 3. **Offset norms:** replace supported native offset norms with temporary
    calibration norms.
 
@@ -95,7 +97,9 @@ details, but preserves the lifecycle order:
 ```python
 # Oneshot preparation: configure source caches before making meta placeholders.
 set_onload_device(model, onload_device)
-handler = RestructureHandler(model, layerwise_decompression=enabled)
+handler = RestructureHandler(
+    model, modifiers=recipe.modifiers, layerwise_decompression=enabled
+)
 handler.convert_model_to_meta()
 handler.apply_restructuring()
 model = handler.model
@@ -124,6 +128,12 @@ handler.restore_modules(persistent)
 subgraph_offload_modules(persistent, persistent_offload)
 calibration_end()
 ```
+
+Outside MoE linearization, `layerwise_decompression=False` retains checkpoint tensors
+and quantization schemes for untargeted modules. Calibration uses compressed-tensors'
+compressed forwards for packed linear layers. `layerwise_compression=True` skips
+modules that are already compressed. When `oneshot` loads a compressed checkpoint
+from a model path, it retains the packed weights until this restructuring step.
 
 Persistent modules supply state outside traced subgraphs, such as direct root
 parameters and buffers. They are materialized before partitioning so the automatic
@@ -216,6 +226,9 @@ also check restoration updates all aliases and the caller's module dictionary.
 Existing coverage is in `tests/llmcompressor/modeling/test_module_restructure.py`,
 `test_decompression.py`, the MoE tests in the same directory, and
 `tests/llmcompressor/pipelines/sequential/test_restructure*.py`.
+
+Decompression resolves modifier targets before initialization, including quantization
+config groups and the mappings used by transforms that modify partner layers.
 
 ## Boundaries to preserve
 

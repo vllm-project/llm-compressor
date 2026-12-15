@@ -40,7 +40,6 @@ from llmcompressor.modifiers.quantization.calibration import (
     calibrate_value_hook,
     freeze_module_quantization,
     initialize_observer,
-    reset_quantization_status,
 )
 from llmcompressor.modifiers.quantization.group_size_validation import (
     validate_group_size_divisibility,
@@ -233,7 +232,9 @@ class QuantizationMixin(HooksMixin):
         targets = _resolved_targets(config)
 
         for _, module in match_named_modules(model, targets, self.ignore):
-            reset_quantization_status(module)  # reset any previously applied qconfigs
+            # Descendants may retain unrelated checkpoint quantization.
+            if hasattr(module, "quantization_status"):
+                del module.quantization_status
 
         apply_quantization_config(model, config)
 

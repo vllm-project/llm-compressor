@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from typing import TYPE_CHECKING
 
 import torch
 from compressed_tensors.offload.module import remove_module_offload
@@ -13,6 +14,9 @@ from llmcompressor.modeling.restructures.moe.linearize import (
     MoELinearizationRestructure,
 )
 from llmcompressor.modeling.restructures.offset_norm import OffsetNormRestructure
+
+if TYPE_CHECKING:
+    from llmcompressor.modifiers import Modifier
 
 __all__ = ["RestructureHandler"]
 
@@ -30,12 +34,21 @@ class RestructureHandler:
     ordinary module attributes retain their existing values.
     """
 
-    def __init__(self, model: Module, *, layerwise_decompression: bool = False):
+    def __init__(
+        self,
+        model: Module,
+        *,
+        layerwise_decompression: bool = False,
+        modifiers: list["Modifier"] | None = None,
+    ):
         self.model = model
         self.mapping: dict[Module, dict] = {}
         self.restructures = [MoELinearizationRestructure()]
-        if layerwise_decompression:
-            self.restructures.append(DecompressionRestructure())
+        self.restructures.append(
+            DecompressionRestructure(
+                modifiers, decompress_untargeted=layerwise_decompression
+            )
+        )
         self.restructures.append(OffsetNormRestructure())
 
     def delay_loading(self, module: Module) -> Module:
@@ -96,7 +109,7 @@ class RestructureHandler:
     def apply_restructuring(self) -> None:
         """Run ordered meta conversions and associate replacements with real sources.
 
-        MoE linearization runs first, followed by optional checkpoint decompression
+        MoE linearization runs first, followed by checkpoint decompression
         and temporary offset-norm conversion. Source conversion follows the same
         order during materialization; MoE conversion handles its own decompression.
         """

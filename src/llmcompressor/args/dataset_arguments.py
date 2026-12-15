@@ -359,10 +359,10 @@ class DatasetArguments(CustomDatasetArguments):
     layerwise_decompression: bool = field(
         default=False,
         metadata={
-            "help": "Allow decompression of compressed-tensors modules during "
-            "restructuring. Default False; remaining modules that need this "
-            "operation raise an error. MoE linearization decompresses its own "
-            "expert weights independently of this flag."
+            "help": "Also decompress compressed-tensors modules not targeted by "
+            "recipe modifiers. Targeted modules are always decompressed. Default "
+            "False. MoE linearization decompresses its own expert weights "
+            "independently of this flag."
         },
     )
     layerwise_compression: bool = field(

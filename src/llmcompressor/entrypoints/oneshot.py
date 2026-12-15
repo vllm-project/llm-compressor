@@ -315,11 +315,20 @@ class Oneshot:
             )
             linearize_moe(self.model)
 
+        # Resolve the recipe once, before restructuring, so the same modifiers
+        # determine checkpoint targets and are later initialized by the session.
+        recipe = (
+            Recipe.create_instance(self.recipe, target_stage=recipe_stage)
+            if self.recipe
+            else Recipe()
+        )
+
         # Dispatch real weights once; meta conversion retains these caches on sources.
         set_onload_device(self.model, get_main_device())
         restructure_handler = RestructureHandler(
             self.model,
             layerwise_decompression=self.dataset_args.layerwise_decompression,
+            modifiers=recipe.modifiers,
         )
         restructure_handler.convert_model_to_meta()
         restructure_handler.apply_restructuring()
@@ -347,7 +356,7 @@ class Oneshot:
             session.initialize(
                 model=self.model,
                 start=-1,
-                recipe=self.recipe,
+                recipe=recipe,
                 recipe_stage=recipe_stage,
                 recipe_args=self.recipe_args.recipe_args,
                 calib_data=calibration_dataloader,
@@ -428,9 +437,8 @@ class Oneshot:
         elif quant_method == QUANTIZATION_METHOD:
             logger.warning(
                 "Detected a model already quantized in the `compressed-tensors` "
-                "format. Modules requiring the general decompression transform "
-                "require layerwise_decompression=True. MoE linearization "
-                "decompresses its own expert weights independently of this flag."
+                "format. Recipe targets are decompressed for calibration. Set "
+                "layerwise_decompression=True to also decompress untargeted modules."
             )
         else:
             raise ValueError(
@@ -597,10 +605,10 @@ def oneshot(
     :param stage_weights_in_pinned_memory: When using the sequential pipeline, stage
         offloaded module tensors in pinned CPU memory before onloading them to the
         execution device. Default False.
-    :param layerwise_decompression: Allow decompression of compressed-tensors modules
-        during restructuring. If False, restructuring raises when a module still
-        needs decompression. MoE linearization decompresses its own expert weights
-        independently of this flag. Default False.
+    :param layerwise_decompression: Also decompress compressed-tensors modules not
+        targeted by recipe modifiers. Targeted modules are always decompressed. MoE
+        linearization decompresses its own expert weights independently of this flag.
+        Default False.
     :param log_sequential_error: Only relevant for the sequential pipeline. If True,
         compute and log the SQNR between each subgraph's pre-compression
         and post-compression outputs, independent of propagate_error.

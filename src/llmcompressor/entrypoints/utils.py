@@ -170,14 +170,15 @@ def initialize_model_from_path(
         "use_kernels": False,
     }
 
-    # optimized models must be decompressed to carry out oneshot/train/etc
+    # Keep checkpoint weights packed until restructuring knows which modules
+    # the recipe targets. The sequential pipeline can then materialize them lazily.
     q_config = getattr(config, "quantization_config", None)
     if (
         isinstance(q_config, dict)
         and q_config.get("quant_method") == "compressed-tensors"
     ) or getattr(q_config, "quant_method", None) == "compressed-tensors":
-        logger.info("Found a compressed-tensors model, decompressing...")
-        model_kwargs["quantization_config"] = CompressedTensorsConfig(dequantize=True)
+        logger.info("Found a compressed-tensors model, retaining compressed weights...")
+        model_kwargs["quantization_config"] = CompressedTensorsConfig(dequantize=False)
 
     model = AutoModelForCausalLM.from_pretrained(model_path, **model_kwargs)
     if "sequence_length" in model_kwargs:
