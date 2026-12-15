@@ -110,6 +110,9 @@ The Red Hat AI team has been using LLM Compressor to produce a fresh batch of pr
   - [RedHatAI/Kimi-K3-NVFP4](https://huggingface.co/RedHatAI/Kimi-K3-NVFP4)
   - [RedHatAI/Kimi-K3-FP8-BLOCK](https://huggingface.co/RedHatAI/Kimi-K3-FP8-BLOCK)
   - [Kimi-K3 Quantization Example](examples/quantizing_moe/kimi_k3_example.py)
+* **Ergo NVFP4**: A mixed NVFP4/FP8 quantized checkpoint for [Ergo](https://huggingface.co/Amazon-FMR/Ergo-bf16). The routed experts are quantized to NVFP4 with GPTQ, while attention and the shared expert are quantized to FP8, reducing the checkpoint from ~2.22 TB to ~598 GB (~73% smaller).
+  - [RedHatAI/Ergo-NVFP4](https://huggingface.co/RedHatAI/Ergo-NVFP4)
+  - [Ergo NVFP4 MoE GPTQ Example](https://github.com/vllm-project/llm-compressor/pull/3622)
 
 
 ### Supported Precisions and Types
