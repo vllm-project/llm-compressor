@@ -144,9 +144,7 @@ def _extract_effective_weights(model: torch.nn.Module) -> dict[str, torch.Tensor
     return {
         name: param.detach().cpu().clone()
         for name, param in model.named_parameters()
-        if "weight" in name
-        and "lm_head" not in name
-        and not name.endswith(("weight_packed", "weight_shape"))
+        if name.endswith(".weight") and "lm_head" not in name
     }
 
 
