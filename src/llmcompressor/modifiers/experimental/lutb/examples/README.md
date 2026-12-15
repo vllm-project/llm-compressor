@@ -33,5 +33,6 @@ scopes. Scripts can be run from the repository root, for example:
 
 ```bash
 LUTB_GROUP_ACTIVATION_WEIGHT=0.75 \
-python examples/experimental/lutb/qwen3_30b_a3b_moe_gptq_delayed.py
+python \
+  src/llmcompressor/modifiers/experimental/lutb/examples/qwen3_30b_a3b_moe_gptq_delayed.py
 ```
