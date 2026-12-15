@@ -23,6 +23,8 @@ class CalibrationPipeline(ABC, RegistryMixin):
         dataloader: DataLoader,
         dataset_args: "DatasetArguments",
         restructure_handler: "RestructureHandler",
+        *,
+        restore: bool = True,
     ):
         raise NotImplementedError()
 

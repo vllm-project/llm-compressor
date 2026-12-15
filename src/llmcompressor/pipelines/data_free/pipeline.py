@@ -27,6 +27,8 @@ class DataFreePipeline(CalibrationPipeline):
         dataloader: Optional[DataLoader],
         dataset_args: "DatasetArguments",
         restructure_handler: "RestructureHandler",
+        *,
+        restore: bool = True,
     ):
         """
         A pipeline for data-free calibration
@@ -35,6 +37,7 @@ class DataFreePipeline(CalibrationPipeline):
         :param dataloader: loads data for calibration
         :param dataset_args: dataset arguments relevant to pipelines
         :param restructure_handler: handler prepared before modifier initialization
+        :param restore: restore temporary module conversions after calibration
         """
         # some ops are still performed on the model by modifiers
         # we want those ops to occur on the GPU
@@ -56,14 +59,15 @@ class DataFreePipeline(CalibrationPipeline):
         LifecycleCallbacks.sequential_epoch_end(dict(model.named_modules()))
         LifecycleCallbacks.calibration_end()
 
-        # Restore temporary conversions, then offload the restored modules again.
-        modules = dict(model.named_modules())
-        restructure_handler.restore_modules(modules)
-        subgraph_offload_modules(
-            {
-                name: module
-                for name, module in modules.items()
-                if not isinstance(module._parameters, OffloadCache)
-            },
-            offload_kwargs,
-        )
+        if restore:
+            # Restore temporary conversions, then offload the restored modules again.
+            modules = dict(model.named_modules())
+            restructure_handler.restore_modules(modules)
+            subgraph_offload_modules(
+                {
+                    name: module
+                    for name, module in modules.items()
+                    if not isinstance(module._parameters, OffloadCache)
+                },
+                offload_kwargs,
+            )
