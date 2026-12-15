@@ -228,11 +228,8 @@ Existing coverage is in `tests/llmcompressor/modeling/test_module_restructure.py
 `test_decompression.py`, the MoE tests in the same directory, and
 `tests/llmcompressor/pipelines/sequential/test_restructure*.py`.
 
-Modifiers with explicit `targets` and `ignore` fields use the base modifier's target
-resolution for decompression. A modifier that infers targets or modifies partners of
-another modifier's targets should implement `get_decompression_targets()` or
-`get_decompression_dependencies()` so those modules are prepared before modifier
-initialization.
+Decompression resolves modifier targets before initialization, including quantization
+config groups and the mappings used by transforms that modify partner layers.
 
 ## Boundaries to preserve
 

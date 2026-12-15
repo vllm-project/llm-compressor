@@ -105,15 +105,6 @@ class QuIPModifier(Modifier):
 
         return True
 
-    def get_decompression_targets(self, model: torch.nn.Module) -> set[torch.nn.Module]:
-        config = self.transform_config or self._create_config()
-        return {
-            module
-            for scheme in config.config_groups.values()
-            for arg in scheme.apply
-            for _, module in match_named_modules(model, arg.targets, arg.ignore)
-        }
-
     def on_calibration_start(self, state: State, event: Event, **kwargs):
         model = state.model
 

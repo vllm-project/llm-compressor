@@ -17,22 +17,29 @@ from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts
 from llmcompressor import oneshot
 from llmcompressor.core import State
 from llmcompressor.modeling.restructures import RestructureHandler
-from llmcompressor.modeling.restructures.decompression import DecompressionRestructure
+from llmcompressor.modeling.restructures.decompression import (
+    DecompressionRestructure,
+    resolve_decompression_targets,
+)
 from llmcompressor.modeling.restructures.moe.linear_experts import LinearExperts2D
 from llmcompressor.modeling.restructures.moe.linearize import linearize_moe
 from llmcompressor.modeling.restructures.offload import (
     onload_and_restructure_modules,
 )
 from llmcompressor.modifiers.gptq import GPTQModifier
+from llmcompressor.modifiers.pruning.reap import REAPPruningModifier
 from llmcompressor.modifiers.qad.base import _modules_to_quantize
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.modifiers.transform.awq import AWQModifier
 from llmcompressor.modifiers.transform.awq.mappings import AWQMapping
+from llmcompressor.modifiers.transform.quip import QuIPModifier
 from llmcompressor.modifiers.transform.smoothquant import SmoothQuantModifier
+from llmcompressor.modifiers.transform.spinquant import SpinQuantModifier
 from llmcompressor.transformers.compression.compressed_tensors_utils import (
     modify_save_pretrained,
 )
 from llmcompressor.utils.helpers import DisableQuantization
+from tests.llmcompressor.modifiers.pruning.fake_moe import FakeMoEConfig, FakeMoEModel
 
 
 def _compress(layer, compression_format="pack-quantized"):
@@ -218,6 +225,65 @@ def test_transform_dependencies_are_decompressed(transform):
     assert not hasattr(model.q, "quantization_scheme")
     assert not hasattr(model.k, "quantization_scheme")
     assert model.other.quantization_status == QuantizationStatus.COMPRESSED
+
+
+def test_awq_skips_mappings_with_only_untargeted_checkpoint_layers():
+    model = torch.nn.Module()
+    model.norm = torch.nn.LayerNorm(4)
+    model.other_norm = torch.nn.LayerNorm(4)
+    model.target = torch.nn.Linear(4, 4)
+    model.other = torch.nn.Linear(4, 4)
+    _compress(model.other)
+    quantizer = QuantizationModifier(targets=["target"], scheme="W8A8")
+    quantizer.on_initialize(State(model=model))
+    modifier = AWQModifier(
+        mappings=[
+            AWQMapping("norm", ["target"]),
+            AWQMapping("other_norm", ["other"]),
+        ]
+    )
+
+    modifier._set_resolved_mappings(model)
+
+    assert len(modifier._resolved_mappings) == 1
+    assert modifier._resolved_mappings[0].smooth_layer is model.norm
+
+
+def test_spinquant_resolves_inferred_targets_without_initializing_modifier(tiny_llama):
+    modifier = SpinQuantModifier(rotations=["R2"], norm_mappings=[])
+    targets = resolve_decompression_targets(tiny_llama, [modifier])
+    attention = tiny_llama.model.layers[0].self_attn
+
+    assert attention.v_proj in targets
+    assert attention.o_proj in targets
+    assert tiny_llama.model.embed_tokens in targets
+    assert attention.q_proj not in targets
+    assert attention.k_proj not in targets
+    assert modifier.mappings is None
+    assert modifier.transform_config is None
+
+
+def test_quip_resolves_targets_from_transform_config(tiny_llama):
+    config = QuIPModifier(targets=["re:.*k_proj$"], ignore=[])._create_config()
+    modifier = QuIPModifier(
+        targets=["re:.*q_proj$"], ignore=[], transform_config=config
+    )
+    targets = resolve_decompression_targets(tiny_llama, [modifier])
+    attention = tiny_llama.model.layers[0].self_attn
+
+    assert attention.k_proj in targets
+    assert attention.q_proj not in targets
+
+
+def test_expert_pruning_resolves_targets_and_respects_ignore():
+    model = FakeMoEModel(FakeMoEConfig(num_experts=2, num_hidden_layers=2))
+    modifier = REAPPruningModifier(sparsity=0.5, ignore=["layers.1"])
+    targets = resolve_decompression_targets(model, [modifier])
+
+    assert model.layers[0].gate in targets
+    assert model.layers[0].experts[0].gate_proj in targets
+    assert model.layers[1].gate not in targets
+    assert model.layers[1].experts[0].gate_proj not in targets
 
 
 @pytest.mark.parametrize("decompress_untargeted", [False, True])

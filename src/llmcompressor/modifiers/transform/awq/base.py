@@ -208,24 +208,6 @@ class AWQModifier(Modifier):
 
         return True
 
-    def get_decompression_dependencies(
-        self, model: Module, targets: set[Module]
-    ) -> set[Module]:
-        mappings = (
-            self.mappings
-            if self.mappings is not None
-            else get_layer_mappings_from_model(model)
-        )
-        dependencies = set()
-        for mapping in mappings:
-            for smooth, *balance in match_modules_set(
-                model, (mapping.smooth_layer, *mapping.balance_layers)
-            ):
-                layers = set(smooth + tree_leaves(balance))
-                if layers & targets:
-                    dependencies.update(layers)
-        return dependencies
-
     def on_calibration_start(self, state: State, event: Event, **kwargs):
         """
         Start AWQ on the given state. This runs after quantization mixin has been

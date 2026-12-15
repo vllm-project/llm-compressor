@@ -153,15 +153,6 @@ class SmoothQuantModifier(Modifier):
 
         return True
 
-    def get_decompression_targets(self, model: Module) -> set[Module]:
-        mappings = self._infer_mappings_from_model(model)
-        resolved = self._resolve_mappings(model, mappings)
-        return {
-            layer
-            for mapping in resolved
-            for layer in (mapping.smooth_layer, *mapping.balance_layers)
-        }
-
     def on_calibration_start(self, state: State, event: Event, **kwargs):
         self._setup_scale_hooks()
 
@@ -225,9 +216,7 @@ class SmoothQuantModifier(Modifier):
         return get_layer_mappings_from_model(model)
 
     @handle_mapping_resolution_errors
-    def _resolve_mappings(
-        self, model: Module, mappings: list[tuple | list] | None = None
-    ) -> list[SmoothQuantMapping]:
+    def _resolve_mappings(self, model: Module) -> list[SmoothQuantMapping]:
         """
         Transforms the list of activations to smooth and their corresponding weights
         into SmoothQuantMapping objects, resolving regular expressions.
@@ -246,7 +235,7 @@ class SmoothQuantModifier(Modifier):
                 name for name, _ in match_named_modules(model, self.ignore)
             )
 
-        for mapping in self.mappings if mappings is None else mappings:
+        for mapping in self.mappings:
             # we deliberately don't use the ignore list when matching mappings
             # so that we can handle layers that need smoothing but not all operations
             # we only skip if no layers in mapping would be smoothed.

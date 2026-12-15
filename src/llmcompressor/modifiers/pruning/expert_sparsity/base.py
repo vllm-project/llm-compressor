@@ -116,16 +116,6 @@ class ExpertPruningModifierBase(Modifier):
 
     # -- lifecycle ------------------------------------------------------------
 
-    def get_decompression_targets(self, model: torch.nn.Module) -> set[torch.nn.Module]:
-        targets = set()
-        for name, moe in model.named_modules():
-            experts, router = get_experts_router(name, moe)
-            if experts is None or router is None or is_match(name, moe, self.ignore):
-                continue
-            targets.update(experts.modules())
-            targets.update(router.modules())
-        return targets
-
     def on_initialize(self, state: State, **kwargs) -> bool:
         """
         Read the model's MoE structure and fail fast on bad sparsity targets.

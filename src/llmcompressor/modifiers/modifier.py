@@ -1,7 +1,6 @@
 from abc import abstractmethod
 
 import torch
-from compressed_tensors.utils import match_named_modules
 from pydantic import ConfigDict
 
 from llmcompressor.core.events import Event, EventType
@@ -68,29 +67,6 @@ class Modifier(ModifierInterface, HooksMixin):
         :return: True if the modifier has been finalized
         """
         return self.finalized_
-
-    def get_decompression_targets(self, model: torch.nn.Module) -> set[torch.nn.Module]:
-        """Resolve modules whose checkpoint weights this modifier needs to modify.
-
-        Modifiers with inferred or indirect targets should override this method.
-        Quantization modifiers expose ``resolved_targets`` because their targets can
-        also come from config groups, rather than from the ``targets`` field alone.
-        """
-        targets = getattr(self, "resolved_targets", None)
-        if targets is None:
-            targets = getattr(self, "targets", None)
-        if isinstance(targets, str):
-            targets = [targets]
-        ignore = getattr(self, "ignore", None)
-        if isinstance(ignore, str):
-            ignore = [ignore]
-        return {module for _, module in match_named_modules(model, targets, ignore)}
-
-    def get_decompression_dependencies(
-        self, model: torch.nn.Module, targets: set[torch.nn.Module]
-    ) -> set[torch.nn.Module]:
-        """Return additional modules modified as a consequence of other targets."""
-        return set()
 
     def initialize(self, state: State, **kwargs):
         """
