@@ -1,12 +1,11 @@
 import tempfile
 
 import torch
-from compressed_tensors.compressors import ModelCompressor
 from compressed_tensors.quantization import QuantizationArgs, QuantizationScheme
 from transformers import AutoModelForCausalLM, AutoTokenizer, Mxfp4Config
 
 from llmcompressor import oneshot
-from llmcompressor.modeling.moe.linearize import linearize_moe, repack_moe
+from llmcompressor.modeling.restructures.moe.linearize import linearize_moe, repack_moe
 from llmcompressor.modifiers.quantization import QuantizationModifier
 
 # Load the MXFP4 checkpoint dequantized to BF16.
@@ -63,9 +62,8 @@ recipe = QuantizationModifier(
 )
 oneshot(model=model, recipe=recipe)
 
-# Compress the experts, then repack them into gpt-oss's fused 3D layout, which
-# is what vLLM expects.
-ModelCompressor.from_pretrained_model(model).compress_model(model)
+# oneshot has already compressed the weights. Repack the experts into gpt-oss's
+# fused 3D layout, which is what vLLM expects.
 repack_moe(model)
 
 # Save to disk compressed.

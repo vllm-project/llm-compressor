@@ -661,7 +661,9 @@ def test_repack_kimi_k3_compressed_keeps_concatenated_layout(packed: bool):
     though its linearized class declares ``is_concatenated = False``."""
     from llmcompressor.modeling.kimi_k3.configuration_kimi_k3 import KimiLinearConfig
     from llmcompressor.modeling.kimi_k3.modeling_kimi_linear import KimiLinearExperts
-    from llmcompressor.modeling.moe.kimi_linear import KimiLinearLinearExperts
+    from llmcompressor.modeling.restructures.moe.kimi_linear import (
+        KimiLinearLinearExperts,
+    )
 
     config = KimiLinearConfig(
         vocab_size=128,
