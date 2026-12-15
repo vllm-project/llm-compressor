@@ -1,6 +1,5 @@
 # requires: einops, fla-core, tiktoken
 import torch.distributed as dist
-from compressed_tensors.compressors import ModelCompressor
 from compressed_tensors.distributed import init_dist
 from transformers import AutoConfig, AutoProcessor, CompressedTensorsConfig
 
@@ -32,9 +31,6 @@ with load_context(KimiK3ForConditionalGeneration), patch_kimi_k3_ignore():
     )
     processor = AutoProcessor.from_pretrained(MODEL_ID, trust_remote_code=True)
 
-# Decompress model upfront before calibrating
-ModelCompressor.from_pretrained_model(model).decompress_model(model)
-
 recipe = QuantizationModifier(
     targets="re:.*block_sparse_moe.*",
     scheme="NVFP4",
@@ -58,6 +54,7 @@ oneshot(
     trust_remote_code_model=True,
     batch_size=16,
     shuffle_calibration_samples=False,
+    layerwise_decompression=True,
 )
 
 SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4"
