@@ -10,6 +10,7 @@ from llmcompressor.modeling.restructures.offload import (
     subgraph_offload_modules,
 )
 from llmcompressor.pipelines.registry import CalibrationPipeline
+from llmcompressor.pipelines.sequential.helpers import compress_subgraph_modules
 from llmcompressor.utils.dev import get_main_device
 
 if TYPE_CHECKING:
@@ -27,8 +28,6 @@ class DataFreePipeline(CalibrationPipeline):
         dataloader: Optional[DataLoader],
         dataset_args: "DatasetArguments",
         restructure_handler: "RestructureHandler",
-        *,
-        restore: bool = True,
     ):
         """
         A pipeline for data-free calibration
@@ -37,7 +36,6 @@ class DataFreePipeline(CalibrationPipeline):
         :param dataloader: loads data for calibration
         :param dataset_args: dataset arguments relevant to pipelines
         :param restructure_handler: handler prepared before modifier initialization
-        :param restore: restore temporary module conversions after calibration
         """
         # some ops are still performed on the model by modifiers
         # we want those ops to occur on the GPU
@@ -59,9 +57,12 @@ class DataFreePipeline(CalibrationPipeline):
         LifecycleCallbacks.sequential_epoch_end(dict(model.named_modules()))
         LifecycleCallbacks.calibration_end()
 
-        if restore:
+        modules = dict(model.named_modules())
+        if dataset_args.layerwise_compression:
+            compress_subgraph_modules(modules)
+
+        if dataset_args.restore:
             # Restore temporary conversions, then offload the restored modules again.
-            modules = dict(model.named_modules())
             restructure_handler.restore_modules(modules)
             subgraph_offload_modules(
                 {

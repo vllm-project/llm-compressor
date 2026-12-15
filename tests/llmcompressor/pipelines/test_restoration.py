@@ -127,16 +127,14 @@ def test_pipeline_restore_default_and_override(
     # The split graph exercises persistent-module restoration independently of
     # fusion, which needs the norm and linear weights in the same subgraph.
     modifier = _NoOpModifier() if targets == ["linear"] else _FuseNormModifier()
+    args = DatasetArguments(
+        sequential_targets=targets, **({} if restore else {"restore": False})
+    )
     with create_session() as session:
         session.initialize(model=model, recipe=modifier, start=-1)
-        pipeline_cls()(
-            model,
-            data,
-            DatasetArguments(sequential_targets=targets),
-            handler,
-            **({} if restore else {"restore": False}),
-        )
+        pipeline_cls()(model, data, args, handler)
         session.finalize()
+    assert args.restore is restore
     _check_result(model, handler, data, expected, restore, offload_device)
 
 
@@ -161,14 +159,13 @@ def test_independent_keeps_offset_norm_until_final_pipeline(
         _NoOpModifier(requires_calibration_data=first_sequential),
         _FuseNormModifier(requires_calibration_data=last_sequential),
     ]
+    args = DatasetArguments(
+        sequential_targets=[""], **({} if restore else {"restore": False})
+    )
     with create_session() as session:
         session.initialize(model=model, recipe=recipe, start=-1)
-        IndependentPipeline()(
-            model,
-            data,
-            DatasetArguments(sequential_targets=[""]),
-            handler,
-            **({} if restore else {"restore": False}),
-        )
+        IndependentPipeline()(model, data, args, handler)
         session.finalize()
+    assert args.restore is restore
+    assert args.layerwise_compression is True
     _check_result(model, handler, data, expected, restore, offload_device)

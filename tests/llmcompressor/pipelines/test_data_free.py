@@ -72,7 +72,9 @@ def test_datafree_materializes_before_calibration_start(
     with create_session() as session:
         session.initialize(model=model, recipe=recipe, start=-1)
         assert model[0].weight.is_meta
-        DataFreePipeline()(model, None, DatasetArguments(), handler)
+        DataFreePipeline()(
+            model, None, DatasetArguments(layerwise_compression=False), handler
+        )
         session.finalize()
 
     assert calls == ["calibration_start", "observation"]
@@ -111,7 +113,9 @@ def test_datafree_restores_norm_after_calibration_before_offload(
     monkeypatch.setattr(LifecycleCallbacks, "calibration_end", update_calibrated_norm)
     with create_session() as session:
         session.initialize(model=model, start=-1)
-        DataFreePipeline()(model, None, DatasetArguments(), handler)
+        DataFreePipeline()(
+            model, None, DatasetArguments(layerwise_compression=False), handler
+        )
         assert model[0] is source
         assert not handler.mapping
         session.finalize()
@@ -181,7 +185,9 @@ def test_datafree_offloads_each_module_before_materializing_next(
             recipe=QuantizationModifier(scheme="FP8_DYNAMIC"),
             start=-1,
         )
-        DataFreePipeline()(model, None, DatasetArguments(), handler)
+        DataFreePipeline()(
+            model, None, DatasetArguments(layerwise_compression=False), handler
+        )
         session.finalize()
 
     assert reads == list(range(len(model)))
@@ -273,7 +279,9 @@ def test_datafree_matches_materialized_quantization(
         session.initialize(
             model=model, recipe=QuantizationModifier(scheme=scheme), start=-1
         )
-        DataFreePipeline()(model, None, DatasetArguments(), handler)
+        DataFreePipeline()(
+            model, None, DatasetArguments(layerwise_compression=False), handler
+        )
         assert not handler.mapping
         session.finalize()
 
@@ -337,7 +345,9 @@ def test_datafree_transform_then_quantization(monkeypatch, transform_name):
             recipe=[make_transform(), QuantizationModifier(scheme="FP8_DYNAMIC")],
             start=-1,
         )
-        IndependentPipeline()(model, None, DatasetArguments(), handler)
+        IndependentPipeline()(
+            model, None, DatasetArguments(layerwise_compression=False), handler
+        )
         assert not handler.mapping
         session.finalize()
 

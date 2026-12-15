@@ -57,7 +57,9 @@ def test_datafree_materialization_cpu_ddp_matches_single_process(monkeypatch):
                 session.initialize(
                     model=actual, recipe=QuantizationModifier(scheme=scheme), start=-1
                 )
-                DataFreePipeline()(actual, None, DatasetArguments(), handler)
+                DataFreePipeline()(
+                    actual, None, DatasetArguments(layerwise_compression=False), handler
+                )
                 session.finalize()
             # CPU qparams are shared across ranks; wait for every owner to finish
             # writing its scales before inspecting the shared tensors.

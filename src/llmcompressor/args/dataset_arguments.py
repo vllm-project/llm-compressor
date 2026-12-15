@@ -365,12 +365,19 @@ class DatasetArguments(CustomDatasetArguments):
             "expert weights independently of this flag."
         },
     )
-    layerwise_compression: bool = field(
-        default=False,
+    restore: bool = field(
+        default=True,
         metadata={
-            "help": "When True, each layer is compressed after propagation in the "
-            "sequential pipeline. Reduces peak memory by keeping only the "
-            "active layer decompressed. Default False."
+            "help": "Restore temporary calibration module conversions. Independent "
+            "pipelines restore only after the final modifier pass. Default True."
+        },
+    )
+    layerwise_compression: bool = field(
+        default=True,
+        metadata={
+            "help": "Pack calibrated weights before offloading each subgraph. "
+            "Set False to defer packing until saving, or to avoid packing when "
+            "using save_compressed=False. Default True."
         },
     )
 
