@@ -1,3 +1,5 @@
+import __future__
+
 import ast
 import contextlib
 import inspect
@@ -117,7 +119,22 @@ def autowrap_forward(module: torch.nn.Module, ignore: list[str]):
 
     # compile new forward function from autowrapped code
     filename = f"<Autowrapped {module.__class__.__name__} {id(module)}>"
-    code = compile(source, filename=filename, mode="exec")
+    # `inspect.getsource` only returns the `def` block, not the module-level
+    # `from __future__ import annotations`. Without that flag, annotations which
+    # reference names imported only under `TYPE_CHECKING` (e.g. `MtpCache` in
+    # transformers' `MtpModel.forward`) are evaluated eagerly at compile time and
+    # raise `NameError`. The source function records the future import in its code
+    # object, so carry the flag over from there. The recompiled forward then keeps
+    # the annotation behaviour of its module: functions from modules without the
+    # future import still evaluate their annotations eagerly.
+    flags = forward_fn.__code__.co_flags & __future__.annotations.compiler_flag
+    code = compile(
+        source,
+        filename=filename,
+        mode="exec",
+        flags=flags,
+        dont_inherit=True,
+    )
     with append_autowrap_source_on_fail():
         exec(code, namespace)  # ensure ns of functions is the same ns as torch.fx.wrap
 
