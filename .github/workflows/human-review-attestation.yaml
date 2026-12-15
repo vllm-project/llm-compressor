@@ -1,0 +1,136 @@
+name: Human Review Attestation
+
+# Verifies the agentic contributions policy in CONTRIBUTING.md: the original PR
+# author must post "I have reviewed this PR" (as a comment or as a review)
+# before the PR can be merged. A maintainer can force the check to pass by
+# adding the `attestation-override` label. See the "Human Review Attestation
+# Check" section of CONTRIBUTING.md for the full policy.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  issue_comment:
+    types: [created, edited, deleted]
+
+permissions:
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  human-review-attestation:
+    # For issue_comment events, only run when the comment is on a pull request
+    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Check for human review attestation"
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const ATTESTATION = "I have reviewed this PR";
+            const OVERRIDE_LABEL = "attestation-override";
+
+            // Works for pull_request, pull_request_review, and issue_comment
+            // payloads: the first two carry `pull_request`, the last `issue`.
+            const pullNumber =
+              context.payload.pull_request?.number ?? context.payload.issue?.number;
+            const { data: pull } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pullNumber,
+            });
+            const author = pull.user.login;
+
+            const matches = (body) =>
+              (body || "").toLowerCase().includes(ATTESTATION.toLowerCase());
+            const isAuthor = (user) => user?.login === author;
+
+            // A maintainer can force this check to pass by adding the
+            // `attestation-override` label; who added or removed the label is
+            // recorded in the pull request timeline, and removing it restores
+            // the normal attestation requirement on the next run.
+            if (pull.labels.some((label) => label.name === OVERRIDE_LABEL)) {
+              core.info(
+                `Attestation requirement overridden by the "${OVERRIDE_LABEL}" label.`
+              );
+              return;
+            }
+
+            // Conversation comments on the pull request
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: pullNumber,
+              per_page: 100,
+            });
+            // Review bodies (dismissed reviews do not count)
+            const reviews = await github.paginate(github.rest.pulls.listReviews, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pullNumber,
+              per_page: 100,
+            });
+            // Inline comments left on the diff
+            const reviewComments = await github.paginate(
+              github.rest.pulls.listReviewComments,
+              {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: pullNumber,
+                per_page: 100,
+              }
+            );
+
+            // Note: the pull request description intentionally does not count.
+            // It is usually written when the PR is opened (often by an agent),
+            // while the attestation is meant to be a deliberate post-open
+            // action by the human author.
+            const attested =
+              comments.some((comment) => isAuthor(comment.user) && matches(comment.body)) ||
+              reviews.some(
+                (review) =>
+                  isAuthor(review.user) &&
+                  review.state !== "DISMISSED" &&
+                  matches(review.body)
+              ) ||
+              reviewComments.some((comment) => isAuthor(comment.user) && matches(comment.body));
+
+            // A PR opened by a bot account can never be attested: the
+            // attestation is a human-only action and must come from the
+            // original PR author, so check this before anything else.
+            if (pull.user.type === "Bot") {
+              core.setFailed(
+                `This pull request was opened by the bot account @${author}, but the ` +
+                  `attestation must come from the pull request author and is a ` +
+                  `human-only action, so this check cannot pass as-is. A maintainer ` +
+                  `can force it to pass by adding the "${OVERRIDE_LABEL}" label. Open ` +
+                  `pull requests from a human account (an agent may still prepare the ` +
+                  `commits) and post the attestation from that account. See ` +
+                  `CONTRIBUTING.md (agentic contributions policy) for details.`
+              );
+              return;
+            }
+
+            if (attested) {
+              core.info(`Human review attestation found from @${author}.`);
+              return;
+            }
+
+            core.setFailed(
+              `No human review attestation found from @${author}. The original pull ` +
+                `request author must post the phrase below as a pull request review ` +
+                `(any review type, "Comment" is enough) or as a comment on this pull ` +
+                `request:\n\n` +
+                `    ${ATTESTATION}\n\n` +
+                `The phrase may appear anywhere in the comment or review body and is ` +
+                `matched case-insensitively. A maintainer can also force this check ` +
+                `to pass by adding the "${OVERRIDE_LABEL}" label. Submitting a review ` +
+                `re-runs this check immediately; posting a plain comment may not. If ` +
+                `the check does not turn green, close and reopen this pull request or ` +
+                `push a commit — no maintainer action is needed. See the "Human ` +
+                `Review Attestation Check" section of CONTRIBUTING.md for details.`
+            );

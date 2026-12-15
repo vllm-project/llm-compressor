@@ -2,6 +2,7 @@ import json
 
 import pytest
 from compressed_tensors.quantization import QuantizationConfig
+from compressed_tensors.utils.match import match_targets
 from loguru import logger
 from transformers import AutoConfig, AutoModelForCausalLM, LlamaConfig, LlamaForCausalLM
 
@@ -78,9 +79,10 @@ def test_oneshot_stacks(tmp_path):
             ),
         )
         model.save_pretrained(outdir2, save_original_format=False)
+        return model
 
     oneshot1()
-    oneshot2()
+    model = oneshot2()
 
     config = AutoConfig.from_pretrained(outdir2)
     quant_config = QuantizationConfig.model_validate(config.quantization_config)
@@ -88,10 +90,21 @@ def test_oneshot_stacks(tmp_path):
     ordered_names = list(quant_config.config_groups.keys())
     ordered_schemes = list(quant_config.config_groups.values())
 
+    def covered_modules(targets):
+        return {
+            name
+            for name, module in model.named_modules()
+            if match_targets(name, module, targets)
+        }
+
     assert ordered_names == ["group_0", "group_1"]
     assert set(quant_config.ignore) == set(["lm_head"])
-    assert ordered_schemes[0].targets[0] == attn_target
-    assert ordered_schemes[1].targets[0] == mlp_target
+    # compressed-tensors folds the saved targets into exact regexes naming
+    # the quantized modules, while older versions keep the targets as
+    # written. Compare the modules each group covers rather than the target
+    # strings themselves.
+    assert covered_modules(ordered_schemes[0].targets) == covered_modules([attn_target])
+    assert covered_modules(ordered_schemes[1].targets) == covered_modules([mlp_target])
 
     assert quant_config.format == "mixed-precision"
     assert ordered_schemes[0].format == "float-quantized"

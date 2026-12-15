@@ -4,11 +4,13 @@ from transformers import AutoProcessor, Qwen2AudioForConditionalGeneration
 
 from llmcompressor import oneshot
 from llmcompressor.modifiers.quantization import GPTQModifier
+from llmcompressor.utils import load_context
 
 # Select model and load it.
 MODEL_ID = "Qwen/Qwen2-Audio-7B-Instruct"
-model = Qwen2AudioForConditionalGeneration.from_pretrained(MODEL_ID)
-processor = AutoProcessor.from_pretrained(MODEL_ID)
+with load_context(Qwen2AudioForConditionalGeneration):
+    model = Qwen2AudioForConditionalGeneration.from_pretrained(MODEL_ID)
+    processor = AutoProcessor.from_pretrained(MODEL_ID)
 
 # Select calibration dataset.
 DATASET_ID = "MLCommons/peoples_speech"

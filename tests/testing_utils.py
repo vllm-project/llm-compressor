@@ -6,12 +6,13 @@ from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 from subprocess import PIPE, STDOUT, run
-from typing import Any, Callable, Dict, List, Literal, Optional, Union
+from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Set, Union
 
 import pandas as pd
 import pytest
 import torch
 import yaml
+from compressed_tensors.utils.match import match_name
 from datasets import Dataset
 from loguru import logger
 from pydantic import BaseModel, Field, model_validator
@@ -382,6 +383,37 @@ def get_accelerator_type() -> str:
         raise RuntimeError("No accelerator available")
 
     return torch.accelerator.current_accelerator().type
+
+
+def match_target_names(
+    targets: Union[str, List[str]], module_names: Iterable[str]
+) -> Set[str]:
+    """
+    Return the module names from ``module_names`` matched by a quantization
+    target list.
+
+    Each target is resolved with compressed-tensors' ``match_name``: targets
+    prefixed with ``re:`` match by regex (``re.match``, so the pattern only
+    has to match a prefix of the name), while any other target must match a
+    name exactly. Useful for asserting which modules a saved
+    ``quantization_config`` group describes, independently of how the target
+    list itself is written. Unlike ``match_targets``, this works purely on
+    names, so it can resolve against names parsed from a saved checkpoint
+    rather than a live model.
+
+    :param targets: target string or list of target strings, potentially
+        containing ``re:`` prefixes
+    :param module_names: module names to resolve the targets against
+    :return: set of module names matched by any target
+    """
+    if isinstance(targets, str):
+        targets = [targets]
+
+    return {
+        name
+        for name in module_names
+        if any(match_name(name, target) for target in targets)
+    }
 
 
 def requires_gpu_mem(required_amount: Union[int, float]) -> pytest.MarkDecorator:

@@ -9,7 +9,7 @@ from llmcompressor.utils import load_context
 MODEL_ID = "meta-llama/Llama-4-Scout-17B-16E-Instruct"
 with load_context(AutoModelForCausalLM):
     model = AutoModelForCausalLM.from_pretrained(MODEL_ID)
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
 # Configure the quantization algorithm and scheme.
 # In this case, we:

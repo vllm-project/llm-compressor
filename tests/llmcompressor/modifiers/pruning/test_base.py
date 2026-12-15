@@ -17,6 +17,7 @@ import json
 import pytest
 import torch
 from compressed_tensors.config import MoESparsityMethod
+from compressed_tensors.offload import offload_module
 from pydantic import PrivateAttr
 
 from llmcompressor.core import Event, EventType
@@ -213,6 +214,49 @@ def test_mone_initialize_accepts_aggressive_sparsity():
     modifier.initialize(make_state(model))
     assert modifier.initialized
     assert modifier._n_experts_to_drop == 6
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "modifier_cls",
+    [
+        REAPPruningModifier,
+        MoNePruningModifier,
+        HOPEPruningModifier,
+        RazorPruningModifier,
+    ],
+)
+@pytest.mark.parametrize("weight_device", ["cpu", "meta"])
+def test_pruning_statistics_use_real_execution_device(
+    modifier_cls, weight_device, monkeypatch
+):
+    model = _model().to(weight_device)
+    if weight_device == "cpu":
+        for module in model.modules():
+            offload_module(module, onload_device="cpu", offload_device="cpu")
+    modifier = modifier_cls(sparsity=0.5)
+    state = make_state(model)
+    modifier.initialize(state)
+
+    def meta_execution_device():
+        assert weight_device == "meta", "Real models must keep their execution device"
+        return torch.device("cpu")
+
+    monkeypatch.setattr(
+        "llmcompressor.modifiers.pruning.expert_sparsity.base.get_main_device",
+        meta_execution_device,
+    )
+
+    modifier.update_event(state, Event(type_=EventType.CALIBRATION_START))
+
+    assert set(modifier._moe_stats) == {"layers.0", "layers.1"}
+    for stats in modifier._moe_stats.values():
+        for value in stats.values():
+            assert value.device == torch.device("cpu")
+            assert value.count_nonzero().item() == 0
+    assert all(
+        parameter.device.type == weight_device for parameter in model.parameters()
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -11,7 +11,7 @@ from llmcompressor.utils import load_context
 model_id = "ibm-granite/granite-4.0-tiny-preview"
 with load_context():
     model = AutoModelForCausalLM.from_pretrained(model_id)
-tokenizer = AutoTokenizer.from_pretrained(model_id)
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
 
 recipe = QuantizationModifier(
     targets=["Linear"],

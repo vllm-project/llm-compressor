@@ -23,14 +23,13 @@ MODEL_ID = "RedHatAI/DeepSeek-V4-Flash-BF16"
 
 with load_context():
     model = AutoModelForCausalLM.from_pretrained(MODEL_ID, device_map="cpu")
+    tokenizer = AutoTokenizer.from_pretrained("RedHatAI/DeepSeek-V4-Flash-BF16")
 
 # kluge for the way I saved the decompressed checkpoint
 # mds = model.model.layers[-1].self_attn.wq_a._hf_hook.weights_map.dataset.index
 # mds["model.hc_head.base"] = mds['model.hc_head.hc_base']
 # mds["model.hc_head.fn"] = mds['model.hc_head.hc_fn']
 # mds["model.hc_head.scale"] = mds['model.hc_head.hc_scale']
-
-tokenizer = AutoTokenizer.from_pretrained("RedHatAI/DeepSeek-V4-Flash-BF16")
 
 # Select calibration dataset.
 DATASET_ID = "HuggingFaceH4/ultrachat_200k"

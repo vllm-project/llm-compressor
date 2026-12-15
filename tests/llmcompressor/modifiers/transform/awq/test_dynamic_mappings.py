@@ -480,7 +480,7 @@ class TestGemma4Mappings:
                 assert all(len(balance) == 1 for balance in group[1:])
 
     def test_moe_model_balances_experts_via_second_prenorm(self):
-        from llmcompressor.modeling.moe.linearize import linearize_moe
+        from llmcompressor.modeling.restructures.moe.linearize import linearize_moe
 
         # linearize_moe is not meta-device compatible; the tiny model is cheap on cpu
         model = _make_tiny_gemma4(moe=True, device="cpu")
