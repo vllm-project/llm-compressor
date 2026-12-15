@@ -82,7 +82,7 @@ class QuantizationMixin(HooksMixin):
         - Apply freeze status
         - Keep quantization enabled for future steps
 
-    NOTE: QuantizationMixin does not update quantization parameters on its own,
+    NOTE: QuantizationMixin does not update scales and zero-points on its own,
         as this is not desired for all Modifiers inheriting from it. Modifier must
         explicitly call `observe(modules, base_name="weight")` then
         `update_qparams(modules, base_name="weight")`.
@@ -120,8 +120,7 @@ class QuantizationMixin(HooksMixin):
         `k_proj` and `v_proj` in their names. If this is not the case
         and kv_cache_scheme != None, the quantization of kv cache will fail
     :param weight_observer: optional observer name for weight quantization.
-        Overrides the default observer specified in the scheme. For codebook
-        weights, use "codebook_mse" or "codebook_imatrix". Other valid values
+        Overrides the default observer specified in the scheme. Valid values
         include "minmax", "mse", "static_minmax", "memoryless_minmax",
         "memoryless_mse", and "imatrix_mse". Defaults to ``imatrix_mse`` when
         calibration data is available and ``memoryless_minmax`` otherwise, except
@@ -523,10 +522,6 @@ class QuantizationMixin(HooksMixin):
             return
         if args.dynamic is True:
             raise ValueError("Dynamic weight quantization is not supported")
-
-        if args.type == QuantizationType.CODEBOOK:
-            # Experimental codebook formats require an explicit observer.
-            return
 
         default_observer = get_default_weight_observer(scheme, has_calibration_data)
         if args.observer is None or "observer" not in args.model_fields_set:

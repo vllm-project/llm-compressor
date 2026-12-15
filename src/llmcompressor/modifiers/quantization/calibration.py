@@ -7,7 +7,6 @@ from compressed_tensors.quantization import (
     DynamicType,
     QuantizationArgs,
     QuantizationStatus,
-    QuantizationType,
 )
 from compressed_tensors.quantization.lifecycle.forward import forward_quantize
 from compressed_tensors.utils import (
@@ -73,8 +72,7 @@ def initialize_observer(
     The name is then used to load the observer from the registry and attached
     to the module. The name of the observer uses the base_name provided.
 
-    Weight observers use memoryless variants where available. Codebook weights
-    use dedicated codebook fitting observers.
+    This function always initializes memoryless observers for weights
 
     :param module: torch.nn.Module that the observer is being attached to
     :param base_name: str used to name the observer attribute
@@ -103,11 +101,6 @@ def initialize_observer(
 
     observer = args.observer
     if observer is None:
-        if args.type == QuantizationType.CODEBOOK:
-            raise ValueError(
-                "Codebook quantization requires an explicit observer, such as "
-                "'codebook_mse' or 'codebook_imatrix'"
-            )
         observer = "memoryless_minmax" if base_name == "weight" else "minmax"
 
     # training is no longer supported: always use memoryless for weights
