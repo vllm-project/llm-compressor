@@ -365,13 +365,6 @@ class DatasetArguments(CustomDatasetArguments):
             "expert weights independently of this flag."
         },
     )
-    restore: bool = field(
-        default=True,
-        metadata={
-            "help": "Restore temporary calibration module conversions. Independent "
-            "pipelines restore only after the final modifier pass. Default True."
-        },
-    )
     layerwise_compression: bool = field(
         default=True,
         metadata={

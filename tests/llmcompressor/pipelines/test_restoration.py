@@ -127,19 +127,18 @@ def test_pipeline_restore_default_and_override(
     # The split graph exercises persistent-module restoration independently of
     # fusion, which needs the norm and linear weights in the same subgraph.
     modifier = _NoOpModifier() if targets == ["linear"] else _FuseNormModifier()
-    args = DatasetArguments(
-        sequential_targets=targets, **({} if restore else {"restore": False})
-    )
+    args = DatasetArguments(sequential_targets=targets)
     with create_session() as session:
         session.initialize(model=model, recipe=modifier, start=-1)
-        pipeline_cls()(model, data, args, handler)
+        pipeline_cls()(
+            model, data, args, handler, **({} if restore else {"restore": False})
+        )
         session.finalize()
-    assert args.restore is restore
     _check_result(model, handler, data, expected, restore, offload_device)
 
 
 @pytest.mark.parametrize("offload_device", ["cpu", "disk"])
-@pytest.mark.parametrize("restore", [True, False])
+@pytest.mark.parametrize("layerwise_compression", [True, False])
 @pytest.mark.parametrize(
     "first_sequential,last_sequential",
     [(False, False), (False, True), (True, False), (True, True)],
@@ -151,7 +150,7 @@ def test_pipeline_restore_default_and_override(
     ],
 )
 def test_independent_keeps_offset_norm_until_final_pipeline(
-    tmp_path, offload_device, restore, first_sequential, last_sequential
+    tmp_path, offload_device, layerwise_compression, first_sequential, last_sequential
 ):
     model, handler, data, expected = _prepare(tmp_path, offload_device)
     recipe = [
@@ -160,12 +159,11 @@ def test_independent_keeps_offset_norm_until_final_pipeline(
         _FuseNormModifier(requires_calibration_data=last_sequential),
     ]
     args = DatasetArguments(
-        sequential_targets=[""], **({} if restore else {"restore": False})
+        sequential_targets=[""], layerwise_compression=layerwise_compression
     )
     with create_session() as session:
         session.initialize(model=model, recipe=recipe, start=-1)
         IndependentPipeline()(model, data, args, handler)
         session.finalize()
-    assert args.restore is restore
-    assert args.layerwise_compression is True
-    _check_result(model, handler, data, expected, restore, offload_device)
+    assert args.layerwise_compression is layerwise_compression
+    _check_result(model, handler, data, expected, True, offload_device)
