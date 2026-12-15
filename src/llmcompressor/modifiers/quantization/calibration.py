@@ -46,7 +46,7 @@ def materialize_qparams(module: Module, device: torch.device) -> None:
         base_name, _, suffix = name.partition("_")
         if (
             base_name not in ("input", "weight", "output", "q", "k", "v")
-            or suffix not in ("scale", "global_scale", "zero_point")
+            or suffix not in ("scale", "global_scale", "zero_point", "codebook")
             or not current_tensor.is_meta
         ):
             continue
