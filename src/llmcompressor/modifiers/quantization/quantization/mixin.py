@@ -17,7 +17,6 @@ from compressed_tensors.quantization import (
     QuantizationConfig,
     QuantizationScheme,
     QuantizationStatus,
-    QuantizationType,
     apply_quantization_config,
     disable_quantization,
     enable_quantization,

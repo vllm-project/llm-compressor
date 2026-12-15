@@ -7,13 +7,13 @@ from compressed_tensors.quantization import (
     preset_name_to_scheme,
 )
 
+from llmcompressor.modifiers.experimental.lutb.observers import codebook  # noqa: F401
 from llmcompressor.modifiers.quantization.calibration import (
     initialize_observer,
     observe,
     update_qparams,
 )
 from llmcompressor.observers import Observer
-from llmcompressor.modifiers.experimental.lutb.observers import codebook  # noqa: F401
 
 
 def _args(sub_block_structure=None):

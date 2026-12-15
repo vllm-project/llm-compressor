@@ -7,8 +7,8 @@ from compressed_tensors.quantization.quant_args import ActivationOrdering
 from compressed_tensors.utils import getattr_chain, update_offload_parameter
 
 from llmcompressor.core import Event, State
-from llmcompressor.modifiers.gptq.base import GPTQModifier
 from llmcompressor.modifiers.experimental.lutb.quantize import quantize_weight_lut_b
+from llmcompressor.modifiers.gptq.base import GPTQModifier
 from llmcompressor.utils.metric_logging import CompressionLogger
 
 __all__ = ["GPTQLutBModifier"]

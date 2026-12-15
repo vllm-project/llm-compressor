@@ -12,11 +12,11 @@ from loguru import logger
 from torch import distributed as dist
 from torch.utils.hooks import RemovableHandle
 
-from llmcompressor.modifiers.utils.hooks import HooksMixin
-from llmcompressor.observers.base import Observer
 from llmcompressor.modifiers.experimental.lutb.observers.codebook_fitting import (
     fit_lut_b_codebook,
 )
+from llmcompressor.modifiers.utils.hooks import HooksMixin
+from llmcompressor.observers.base import Observer
 
 __all__ = ["CodebookMSEObserver", "CodebookIMatrixObserver"]
 

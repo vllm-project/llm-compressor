@@ -27,13 +27,13 @@ from compressed_tensors.quantization.utils.lut_b import (
 )
 from pydantic import Field
 
-from llmcompressor.modifiers.gptq.helpers import (
-    GPTQ_PRECISION,
-    factorize_hessian,
-)
 from llmcompressor.modifiers.experimental.lutb.gptq import GPTQLutBModifier
 from llmcompressor.modifiers.experimental.lutb.observers.codebook_fitting import (
     fit_lut_b_codebook,
+)
+from llmcompressor.modifiers.gptq.helpers import (
+    GPTQ_PRECISION,
+    factorize_hessian,
 )
 
 __all__ = [
@@ -309,12 +309,10 @@ def quantize_weight_lut_b_delayed(
                     scale_exponents, quant_args
                 ).reshape(num_row_tiles, block_n, block_k)
                 column_in_tile = original_column % block_k
-                scale_for_rows = scale_factors[
-                    row_to_tile, row_in_tile, column_in_tile
-                ]
-                fitted_qparams[tile_index] = centers[row_to_tile] * scale_for_rows[
-                    :, None
-                ]
+                scale_for_rows = scale_factors[row_to_tile, row_in_tile, column_in_tile]
+                fitted_qparams[tile_index] = (
+                    centers[row_to_tile] * scale_for_rows[:, None]
+                )
 
             column_centers = fitted_qparams[tile_index]
             value = weight_block[:, offset]
@@ -399,7 +397,9 @@ class GPTQLutBDelayedModifier(GPTQLutBModifier):
                     "activation_ordered": self.actorder is not None,
                     "activation_rank_ratio": lutb_activation_rank_metrics(
                         hessian, quant_args.block_structure[1]
-                    ) if self.actorder is not None else None,
+                    )
+                    if self.actorder is not None
+                    else None,
                 }
             )
             path = Path(self.first_touch_stats_path)
