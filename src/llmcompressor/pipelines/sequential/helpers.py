@@ -26,7 +26,6 @@ from transformers import PreTrainedModel
 from transformers.configuration_utils import PretrainedConfig
 from transformers.utils import ModelOutput
 
-from llmcompressor.modeling.restructures.decompression import DecompressionRestructure
 from llmcompressor.modeling.restructures.moe.linearize import (
     MoELinearizationRestructure,
 )
@@ -187,12 +186,6 @@ def compress_subgraph_modules(modules: dict[str, Module]) -> None:
     else:
         for module in tqdm(quantized_modules, desc="Compressing modules"):
             compress_module(module)
-    for module in quantized_modules:
-        if (
-            getattr(module, "quantization_status", None)
-            == QuantizationStatus.COMPRESSED
-        ):
-            DecompressionRestructure._wrap_compressed_forward(module)
 
 
 def find_modules_outside_graph(model: Module, graph: GraphModule) -> dict[str, Module]:

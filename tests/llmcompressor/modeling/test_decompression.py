@@ -112,7 +112,6 @@ def test_untargeted_activation_only_scheme_keeps_its_forward():
     handler = RestructureHandler(model)
     handler.convert_model_to_meta()
     handler.apply_restructuring()
-    assert not getattr(model[0].forward, "_llmcompressor_packed_forward", False)
     onload_and_restructure_modules(
         dict(model.named_modules()), handler, torch.device("cpu")
     )
@@ -353,10 +352,6 @@ def test_oneshot_preserves_untargeted_checkpoint_weights(
         {"input_ids": torch.tensor([[1, 2, 3, 4]])},
         {"input_ids": torch.tensor([[5, 6, 7, 8]])},
     ]
-    hook_calls = []
-    model.ct_decompress_hook = model.register_forward_pre_hook(
-        lambda *_: hook_calls.append(True)
-    )
     for candidate in (reference, model):
         modifier = modifier_class(
             config_groups={
@@ -381,8 +376,6 @@ def test_oneshot_preserves_untargeted_checkpoint_weights(
             layerwise_compression=recompress,
         )
 
-    assert not hook_calls
-    assert not hasattr(model, "ct_decompress_hook")
     torch.testing.assert_close(
         attention.q_proj.state_dict(),
         reference.model.layers[0].self_attn.q_proj.state_dict(),

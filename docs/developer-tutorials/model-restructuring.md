@@ -130,11 +130,10 @@ calibration_end()
 ```
 
 Outside MoE linearization, `layerwise_decompression=False` retains checkpoint tensors
-and quantization schemes for untargeted modules. Calibration forwards use a temporary
-decompressed copy where needed, since compressed-tensors does not execute packed
-weights directly. `layerwise_compression=True` skips modules that are already
-compressed. When `oneshot` loads a compressed checkpoint from a model path, it
-retains the packed weights until this restructuring step.
+and quantization schemes for untargeted modules. Calibration uses compressed-tensors'
+compressed forwards for packed linear layers. `layerwise_compression=True` skips
+modules that are already compressed. When `oneshot` loads a compressed checkpoint
+from a model path, it retains the packed weights until this restructuring step.
 
 Persistent modules supply state outside traced subgraphs, such as direct root
 parameters and buffers. They are materialized before partitioning so the automatic

@@ -336,13 +336,6 @@ class Oneshot:
         # (Helen INFERENG-661): validate recipe modifiers before initialization
         # Apply calibration contexts for the entire calibration process
         with ExitStack() as stack:
-            # This hook decompresses the whole model on its first forward. It is no
-            # longer valid for a mixture of checkpoint and new recipe states; packed
-            # modules have their own forward adapters instead.
-            handle = getattr(self.model, "ct_decompress_hook", None)
-            if handle is not None:
-                handle.remove()
-                del self.model.ct_decompress_hook
             if self.dataset_args.moe_calibrate_all_experts:
                 stack.enter_context(moe_calibration_context())
             if self.use_eager_attention:
