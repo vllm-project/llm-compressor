@@ -23,6 +23,8 @@ class IndependentPipeline(CalibrationPipeline):
         dataloader: DataLoader,
         dataset_args: "DatasetArguments",
         restructure_handler: "RestructureHandler",
+        *,
+        restore: bool = True,
     ):
         """
         Data pipeline where each modifier is assigned its own calibration epoch and data
@@ -32,6 +34,7 @@ class IndependentPipeline(CalibrationPipeline):
         :param dataloader: loads data for calibration
         :param dataset_args: dataset arguments relevant to pipelines
         :param restructure_handler: handler prepared before modifier initialization
+        :param restore: restore temporary conversions in the final child pipeline
         """
         _logger = logger.patch(lambda r: r.update(function="IndependentPipeline"))
 
@@ -45,11 +48,16 @@ class IndependentPipeline(CalibrationPipeline):
                 pipeline_name = pipeline.__class__.__name__
                 _logger.info(f"Inferred `{pipeline_name}` for `{mod_type}`")
 
+                is_last = index == len(modifiers) - 1
                 # Later modifier passes still need unpacked weights.
-                compress_last = dataset_args.layerwise_compression and (
-                    index == len(modifiers) - 1
-                )
+                compress_last = dataset_args.layerwise_compression and is_last
                 with patch_attr(dataset_args, "layerwise_compression", compress_last):
-                    pipeline(model, dataloader, dataset_args, restructure_handler)
+                    pipeline(
+                        model,
+                        dataloader,
+                        dataset_args,
+                        restructure_handler,
+                        restore=restore and is_last,
+                    )
 
                 # restore modifiers on exit so model can be compressed based on recipe

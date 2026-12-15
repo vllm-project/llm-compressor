@@ -69,6 +69,8 @@ class SequentialPipeline(CalibrationPipeline):
         dataloader: DataLoader,
         dataset_args: "DatasetArguments",
         restructure_handler: RestructureHandler,
+        *,
+        restore: bool = True,
     ):
         """
         Run a sequential data pipeline according to the following steps:
@@ -93,6 +95,7 @@ class SequentialPipeline(CalibrationPipeline):
         :param dataloader: loads data for calibration
         :param dataset_args: dataset arguments relevant to pipelines
         :param restructure_handler: handler prepared before modifier initialization
+        :param restore: restore temporary conversions before offloading each subgraph
         """
         _logger = logger.patch(lambda r: r.update(function="SequentialPipeline"))
 
@@ -320,7 +323,8 @@ class SequentialPipeline(CalibrationPipeline):
                 if dataset_args.layerwise_compression:
                     compress_subgraph_modules(subgraph_modules)
 
-                restructure_handler.restore_modules(subgraph_modules)
+                if restore:
+                    restructure_handler.restore_modules(subgraph_modules)
                 subgraph_offload_modules(subgraph_modules, offload_kwargs)
                 #######################
                 #### END OF ONLOAD ####
@@ -333,5 +337,6 @@ class SequentialPipeline(CalibrationPipeline):
 
             # Restore temporary conversions that weren't part of a traced subgraph,
             # such as persistent modules.
-            restructure_handler.restore_modules(persistent_modules)
+            if restore:
+                restructure_handler.restore_modules(persistent_modules)
             subgraph_offload_modules(persistent_modules, persistent_offload_kwargs)
