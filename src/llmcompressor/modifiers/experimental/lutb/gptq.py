@@ -85,7 +85,7 @@ class GPTQLutBModifier(GPTQModifier):
             name = self._module_names[module]
             quant_args = getattr_chain(module, "quantization_scheme.weights")
             hessian = self._hessians.pop(module)
-            num_samples = self._num_samples.pop(module).to(device=hessian.device)
+            num_tokens = self._num_tokens.pop(module).to(device=hessian.device)
 
             with (
                 torch.no_grad(),
@@ -95,7 +95,7 @@ class GPTQLutBModifier(GPTQModifier):
                 loss, q_param_dict, used_rtn_fallback = self._quantize_weight(
                     module=module,
                     quant_args=quant_args,
-                    hessian=hessian / num_samples,
+                    hessian=hessian / num_tokens.clamp(min=1),
                 )
                 comp_logger.set_results(name="GPTQ", loss=loss)
 
