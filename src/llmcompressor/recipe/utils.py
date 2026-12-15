@@ -90,7 +90,12 @@ def get_yaml_serializable_dict(modifiers: list[Modifier], stage: str) -> dict[st
         skip = set()
         devices = {}
         for key, value in modifier:
-            if key.endswith("_") or key == "group" or value is None:
+            if key.endswith("_") or key == "group":
+                skip.add(key)
+            elif value is None and key not in modifier.model_fields_set:
+                # an unset None is left out so the default is resolved again
+                # on load; an explicitly set None is kept so the round trip
+                # preserves it (e.g. GPTQModifier(actorder=None))
                 skip.add(key)
             elif isinstance(value, Sentinel):
                 # left out so that the default is resolved again on load
