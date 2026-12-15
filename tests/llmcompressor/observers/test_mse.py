@@ -132,6 +132,44 @@ def test_mse_triton_matches_eager_for_realistic_schemes(
     assert torch.equal(eager[1], triton[1])
 
 
+@pytest.mark.parametrize(
+    "quant_args",
+    [
+        pytest.param(
+            QuantizationArgs(
+                num_bits=4, symmetric=False, strategy="group", group_size=128
+            ),
+            id="int4-group-packed",
+        ),
+        pytest.param(
+            QuantizationArgs(num_bits=8, symmetric=False, strategy="channel"),
+            id="int8-channel-split",
+        ),
+    ],
+)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("device", ["cuda", "xpu"])
+def test_mse_triton_matches_eager_for_asymmetric_schemes(quant_args, dtype, device):
+    """Asymmetric candidates round their scale and zero point in the observed
+    dtype as calculate_qparams does, so both backends pick the same range."""
+    device_module = getattr(torch, device, None)
+    if device_module is None or not device_module.is_available():
+        pytest.skip(f"{device} is not available")
+
+    torch.manual_seed(0)
+    observed = flatten_for_calibration(
+        torch.randn(16, 1024, device=device, dtype=dtype), "weight", quant_args
+    )
+    search_args = (observed, quant_args, 0.5, 0, 100.0, 2.4)
+    search_kwargs = {"magnitude_normalization": True}
+    eager = ImplBackend.call("_grid_search_observer", *search_args, **search_kwargs)
+    triton = ImplBackend.call(
+        "_grid_search_observer_triton", *search_args, **search_kwargs
+    )
+    assert torch.equal(eager[0], triton[0])
+    assert torch.equal(eager[1], triton[1])
+
+
 @triton.jit
 def _qdq_kernel(
     values_ptr,
