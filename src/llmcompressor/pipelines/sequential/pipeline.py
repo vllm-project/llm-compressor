@@ -326,10 +326,12 @@ class SequentialPipeline(CalibrationPipeline):
                 #### END OF ONLOAD ####
                 #######################
 
+            # Finish calibration before packing modules outside the traced subgraphs.
+            LifecycleCallbacks.calibration_end()
+            if dataset_args.layerwise_compression:
+                compress_subgraph_modules(persistent_modules)
+
             # Restore temporary conversions that weren't part of a traced subgraph,
             # such as persistent modules.
             restructure_handler.restore_modules(persistent_modules)
             subgraph_offload_modules(persistent_modules, persistent_offload_kwargs)
-
-            # redundant, finish any remaining compression
-            LifecycleCallbacks.calibration_end()

@@ -24,6 +24,7 @@ class CalibrationPipeline(ABC, RegistryMixin):
         dataset_args: "DatasetArguments",
         restructure_handler: "RestructureHandler",
     ):
+        """Calibrate, deferring packing for intermediate independent passes."""
         raise NotImplementedError()
 
     @classmethod
