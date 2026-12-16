@@ -472,19 +472,19 @@ def _grid_search_observer_triton_packed_kernel(
                 SYMMETRIC=SYMMETRIC,
                 COMPUTE_DTYPE=OBSERVED_DTYPE,
             )
+            scale = tl.maximum(scale, scale_eps)
             if HAS_ZP:
                 # The zero point is recomputed per candidate, as eager does;
                 # rounding in the observed dtype can move it between candidates.
                 zp = calculate_candidate_zero_point(
                     candidate_min,
-                    tl.maximum(scale, scale_eps),
+                    scale,
                     q_min,
                     q_max,
                     COMPUTE_DTYPE=OBSERVED_DTYPE,
                 )
             else:
                 zp = tl.zeros((TILE_QPARAMS,), tl.float32)
-            scale = tl.maximum(scale, scale_eps)
             quantized = quantize_dequantize(
                 values,
                 scale[:, None],
@@ -621,19 +621,19 @@ def _grid_search_observer_triton_split_kernel(
             SYMMETRIC=SYMMETRIC,
             COMPUTE_DTYPE=OBSERVED_DTYPE,
         )
+        scale = tl.maximum(scale, scale_eps)
         if HAS_ZP:
             # The zero point is recomputed per candidate, as eager does;
             # rounding in the observed dtype can move it between candidates.
             zp = calculate_candidate_zero_point(
                 candidate_min,
-                tl.maximum(scale, scale_eps),
+                scale,
                 q_min,
                 q_max,
                 COMPUTE_DTYPE=OBSERVED_DTYPE,
             )
         else:
             zp = 0.0
-        scale = tl.maximum(scale, scale_eps)
         quantized = quantize_dequantize(
             values,
             scale,
