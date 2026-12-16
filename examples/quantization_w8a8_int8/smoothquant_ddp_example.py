@@ -56,14 +56,21 @@ recipe = [
 # ---------------------------------------------------------------------------
 torch.accelerator.reset_peak_memory_stats()
 start_time = time.time()
+SAVE_DIR = (
+    MODEL_ID.rstrip("/").split("/")[-1]
+    + "-W8A8-SmoothQuant-DDP"
+    + str(dist.get_world_size())
+)
 
 oneshot(
     model=model,
+    processor=tokenizer,
     dataset="perfectblend",
     splits="train[:512]",
     recipe=recipe,
     max_seq_length=2048,
     num_calibration_samples=512,
+    output_dir=SAVE_DIR,
 )
 
 elapsed = time.time() - start_time
@@ -88,16 +95,9 @@ if rank == 0:
     logger.info("========================================\n")
 
 # ---------------------------------------------------------------------------
-# Save (rank 0 only — save_pretrained handles dist internally)
+# Checkpoint saved by oneshot
 # ---------------------------------------------------------------------------
 if rank == 0:
-    SAVE_DIR = (
-        MODEL_ID.rstrip("/").split("/")[-1]
-        + "-W8A8-SmoothQuant-DDP"
-        + str(dist.get_world_size())
-    )
-    model.save_pretrained(SAVE_DIR, save_compressed=True)
-    tokenizer.save_pretrained(SAVE_DIR)
     logger.info(f"[Rank {rank}] Saved to {SAVE_DIR}")
 
 dist.destroy_process_group()

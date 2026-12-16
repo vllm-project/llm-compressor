@@ -34,6 +34,11 @@ torch.accelerator.reset_peak_memory_stats()
 start_time = time.time()
 
 # Apply algorithms.
+SAVE_DIR = (
+    MODEL_ID.rstrip("/").split("/")[-1]
+    + "-awq-asym-DDP"
+    + str(torch.distributed.get_world_size())
+)
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -41,6 +46,8 @@ oneshot(
     recipe=recipe,
     max_seq_length=512,
     num_calibration_samples=256,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 
 elapsed_time = time.time() - start_time
@@ -60,13 +67,5 @@ output = model.generate(input_ids, max_new_tokens=100)
 print(tokenizer.decode(output[0]))
 print("==========================================\n\n")
 
-# Save to disk compressed.
-SAVE_DIR = (
-    MODEL_ID.rstrip("/").split("/")[-1]
-    + "-awq-asym-DDP"
-    + str(torch.distributed.get_world_size())
-)
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)
 
 torch.distributed.destroy_process_group()

@@ -39,6 +39,7 @@ recipe = QuantizationModifier(
     config_groups={"group_0": scheme_0, "group_1": scheme_1}, ignore=["lm_head"]
 )
 # Apply quantization.
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4-FP8-Dynamic"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -46,6 +47,8 @@ oneshot(
     recipe=recipe,
     max_seq_length=2048,
     num_calibration_samples=20,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 
 print("\n\n")
@@ -65,6 +68,3 @@ print("==========================================\n\n")
 # with two different formats: nvfp4-pack-quantized and float-quantized.
 # The presence of multiple compressors is indicated by the
 # `mixed-precision` format in the model's config.json.
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4-FP8-Dynamic"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

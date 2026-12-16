@@ -116,6 +116,7 @@ Due to the size of DeepSeek-V4, `sequential_targets` is used to process one deco
 ```python
 from llmcompressor import oneshot
 
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4-FP8-BLOCK"
 oneshot(
     model=model,
     processor=tokenizer,
@@ -125,13 +126,10 @@ oneshot(
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
     sequential_targets=["DeepseekV4DecoderLayer"],
     batch_size=1,
+    output_dir=SAVE_DIR,
 )
 ```
 
 ### 5. Save to Disk
 
-```python
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4-FP8-BLOCK"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)
-```
+The model and processor are saved to `SAVE_DIR` by `oneshot`.

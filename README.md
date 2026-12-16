@@ -220,7 +220,8 @@ recipe = QuantizationModifier(
 )
 
 # Apply quantization.
-oneshot(model=model, recipe=recipe)
+SAVE_DIR = MODEL_ID.split("/")[1] + "-FP8-BLOCK"
+oneshot(model=model, recipe=recipe, processor=tokenizer, output_dir=SAVE_DIR)
 
 # Confirm generations of the quantized model look sane.
 print("========== SAMPLE GENERATION ==============")
@@ -231,11 +232,6 @@ input_ids = tokenizer("Hello my name is", return_tensors="pt").input_ids.to(
 output = model.generate(input_ids, max_new_tokens=20)
 print(tokenizer.decode(output[0]))
 print("==========================================")
-
-# Save to disk in compressed-tensors format.
-SAVE_DIR = MODEL_ID.split("/")[1] + "-FP8-BLOCK"
-model.save_pretrained(SAVE_DIR)
-tokenizer.save_pretrained(SAVE_DIR)
 ```
 
 ### Inference with vLLM

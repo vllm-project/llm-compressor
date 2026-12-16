@@ -18,6 +18,7 @@ with load_context():
 recipe = GPTQModifier(targets="Linear", scheme="W8A8", ignore=["lm_head"])
 
 # 3) Apply quantization
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-INT8"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -25,6 +26,8 @@ oneshot(
     recipe=recipe,
     max_seq_length=2048,
     num_calibration_samples=512,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 
 # Confirm generations of the quantized model look sane.
@@ -42,6 +45,3 @@ print(tokenizer.decode(output[0]))
 print("==========================================")
 
 # 4) Save to disk in compressed-tensors format.
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-INT8"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

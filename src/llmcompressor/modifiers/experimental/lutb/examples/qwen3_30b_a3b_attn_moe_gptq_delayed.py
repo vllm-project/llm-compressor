@@ -34,6 +34,7 @@ recipe = GPTQLutBDelayedModifier(
     ),
     first_touch_stats_path=os.environ.get("LUTB_FIRST_TOUCH_STATS"),
 )
+save_dir = os.environ.get("SAVE_DIR", "Qwen3-30B-A3B-LUTB-Attn-MoE-GPTQ-Delayed")
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -42,8 +43,6 @@ oneshot(
     max_seq_length=2048,
     num_calibration_samples=512,
     moe_calibrate_all_experts=True,
+    processor=tokenizer,
+    output_dir=save_dir,
 )
-
-save_dir = os.environ.get("SAVE_DIR", "Qwen3-30B-A3B-LUTB-Attn-MoE-GPTQ-Delayed")
-model.save_pretrained(save_dir, save_compressed=True)
-tokenizer.save_pretrained(save_dir)

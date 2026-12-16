@@ -55,6 +55,7 @@ def data_collator(features):
 
 
 # Perform oneshot
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W4A16-G128"
 oneshot(
     model=model.thinker,  # base model does not define forward: pass `thinker` instead
     processor=processor,
@@ -65,6 +66,7 @@ oneshot(
     max_seq_length=MAX_SEQUENCE_LENGTH,
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
     data_collator=data_collator,
+    output_dir=SAVE_DIR,
 )
 
 # Confirm generations of the quantized model look sane.
@@ -101,6 +103,3 @@ print("==========================================")
 
 # Save to disk compressed.
 modify_save_pretrained(model)
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W4A16-G128"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-processor.save_pretrained(SAVE_DIR)

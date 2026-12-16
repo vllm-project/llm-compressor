@@ -27,6 +27,11 @@ recipe = [
     QuantizationModifier(targets="Linear", scheme="W8A8", ignore=["lm_head"]),
 ]
 
+SAVE_DIR = (
+    MODEL_ID.rstrip("/").split("/")[-1]
+    + "-W8A8-DDP"
+    + str(torch.distributed.get_world_size())
+)
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -34,6 +39,8 @@ oneshot(
     recipe=recipe,
     max_seq_length=2048,
     num_calibration_samples=256,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 
 # Confirm generations of the quantized model look sane.
@@ -47,12 +54,5 @@ print(tokenizer.decode(output[0]))
 print("==========================================\n\n")
 
 print("Saving...")
-SAVE_DIR = (
-    MODEL_ID.rstrip("/").split("/")[-1]
-    + "-W8A8-DDP"
-    + str(torch.distributed.get_world_size())
-)
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)
 
 torch.distributed.destroy_process_group()

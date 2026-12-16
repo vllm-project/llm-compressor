@@ -33,6 +33,7 @@ recipe = QuantizationModifier(
 # Feel free to update the definition under
 # llm-compressor/src/llmcompressor/modeling/qwen3_moe.py to play around with
 # this behavior and evaluate its impact on quantization performance.
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -41,6 +42,8 @@ oneshot(
     max_seq_length=2048,
     num_calibration_samples=20,
     moe_calibrate_all_experts=True,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 
 
@@ -53,8 +56,3 @@ input_ids = tokenizer("Hello my name is", return_tensors="pt").input_ids.to(
 output = model.generate(input_ids, max_new_tokens=100)
 print(tokenizer.decode(output[0]))
 print("==========================================\n\n")
-
-# Save to disk in compressed-tensors format.
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

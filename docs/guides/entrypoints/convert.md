@@ -182,6 +182,7 @@ convert_checkpoint(
 oneshot(
     model="DeepSeek-V3.2-bf16",
     recipe=...,
+    output_dir="./compressed-model",
 )
 ```
 

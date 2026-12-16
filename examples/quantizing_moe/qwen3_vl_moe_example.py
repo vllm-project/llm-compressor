@@ -99,15 +99,19 @@ recipe = [
     ),
 ]
 # Perform oneshot
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W4A16"
 oneshot(
     model=model,
-    tokenizer=model_id,
+    processor=processor,
     dataset=ds,
     recipe=recipe,
     max_seq_length=MAX_SEQUENCE_LENGTH,
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
     data_collator=data_collator,
     batch_size=4,
+    output_dir=SAVE_DIR,
+    # Avoid errors repacking qparams.
+    save_pretrained_kwargs={"save_original_format": False},
 )
 
 # Confirm generations of the quantized model look sane.
@@ -139,10 +143,3 @@ inputs = processor(
 output = model.generate(**inputs, max_new_tokens=100)
 print(processor.decode(output[0], skip_special_tokens=True))
 print("==========================================")
-
-
-# Save to disk compressed.
-# NOTE: for now, must use `save_original_format` to avoid errors with repacking qparams
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W4A16"
-model.save_pretrained(SAVE_DIR, save_compressed=True, save_original_format=False)
-processor.save_pretrained(SAVE_DIR)

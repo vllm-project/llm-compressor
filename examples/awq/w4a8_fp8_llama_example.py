@@ -27,6 +27,7 @@ recipe = [
 ]
 
 # Apply algorithms.
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-awq-w4a8-fp8"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -34,6 +35,10 @@ oneshot(
     recipe=recipe,
     max_seq_length=512,
     num_calibration_samples=256,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
+    # Use pack-quantized for vLLM compatibility.
+    save_pretrained_kwargs={"quantization_format": "pack-quantized"},
 )
 
 # Confirm generations of the quantized model look sane.
@@ -46,11 +51,3 @@ input_ids = tokenizer("Hello my name is", return_tensors="pt").input_ids.to(
 output = model.generate(input_ids, max_new_tokens=100)
 print(tokenizer.decode(output[0]))
 print("==========================================\n\n")
-
-# Save to disk compressed.
-# Use quantization_format="pack-quantized" for vLLM compatibility
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-awq-w4a8-fp8"
-model.save_pretrained(
-    SAVE_DIR, save_compressed=True, quantization_format="pack-quantized"
-)
-tokenizer.save_pretrained(SAVE_DIR)

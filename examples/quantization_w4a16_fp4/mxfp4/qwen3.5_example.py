@@ -30,7 +30,8 @@ recipe = QuantizationModifier(
 )
 
 # Apply quantization.
-oneshot(model=model, recipe=recipe)
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-MXFP4A16"
+oneshot(model=model, recipe=recipe, processor=processor, output_dir=SAVE_DIR)
 
 print("\n\n========== SAMPLE GENERATION ==============")
 dispatch_model(model)
@@ -42,8 +43,3 @@ inputs = processor(text=prompt, return_tensors="pt").to(model.device)
 output = model.generate(**inputs, max_new_tokens=100)
 print(processor.decode(output[0], skip_special_tokens=True))
 print("==========================================\n\n")
-
-# Save to disk in compressed-tensors format.
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-MXFP4A16"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-processor.save_pretrained(SAVE_DIR)

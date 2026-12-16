@@ -30,11 +30,9 @@ recipe = QuantizationModifier(
     ignore=IGNORE,
     weight_observer="codebook_mse",
 )
-oneshot(model=model, recipe=recipe)
-
 save_dir = os.environ.get("SAVE_DIR", "Qwen3-30B-A3B-LUTB-MoE-RTN")
-model.save_pretrained(save_dir, save_compressed=True)
-tokenizer.save_pretrained(save_dir)
+oneshot(model=model, recipe=recipe, processor=tokenizer, output_dir=save_dir)
+
 
 # LUT-B fake quantization refits codebooks during Transformers forwards. Keep
 # the example's optional generation check after the artifact is safely saved.

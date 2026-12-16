@@ -26,6 +26,7 @@ recipe = GPTQModifier(
     ],
 )
 
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-FP8"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -33,6 +34,8 @@ oneshot(
     recipe=recipe,
     max_seq_length=2048,
     num_calibration_samples=512,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 
 print("========== SAMPLE GENERATION ==============")
@@ -43,7 +46,3 @@ input_ids = tokenizer("Hello my name is", return_tensors="pt").input_ids.to(
 output = model.generate(input_ids, max_new_tokens=20)
 print(tokenizer.decode(output[0]))
 print("==========================================")
-
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-FP8"
-model.save_pretrained(SAVE_DIR)
-tokenizer.save_pretrained(SAVE_DIR)

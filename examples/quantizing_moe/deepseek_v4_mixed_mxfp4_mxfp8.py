@@ -115,6 +115,7 @@ recipe = QuantizationModifier(
 # Apply algorithms.
 # due to the large size of DeepSeek-V4, we specify sequential targets such that
 # only one block is loaded into GPU memory at a time
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-Mixed-MXFP4-MXFP8"
 oneshot(
     model=model,
     processor=tokenizer,
@@ -126,9 +127,5 @@ oneshot(
     batch_size=1,
     shuffle_calibration_samples=True,
     propagate_error=False,  # work around reliance on transformers cache
+    output_dir=SAVE_DIR,
 )
-
-# Save to disk compressed.
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-Mixed-MXFP4-MXFP8"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

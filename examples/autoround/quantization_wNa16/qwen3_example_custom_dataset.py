@@ -56,12 +56,15 @@ recipe = AutoRoundModifier(
     iters=ITERS,
 )
 
+save_dir = MODEL_ID.rstrip("/").split("/")[-1] + "-W4A16-G128-AutoRound-Ultrachat200k"
 oneshot(
     model=model,
     dataset=dataset,
     recipe=recipe,
     max_seq_length=MAX_SEQUENCE_LENGTH,
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
+    processor=tokenizer,
+    output_dir=save_dir,
 )
 
 print("\n\n========== SAMPLE GENERATION ==============")
@@ -71,7 +74,3 @@ sample = {key: value.to(model.device) for key, value in sample.items()}
 output = model.generate(**sample, max_new_tokens=100)
 print(tokenizer.decode(output[0]))
 print("==========================================\n\n")
-
-save_dir = MODEL_ID.rstrip("/").split("/")[-1] + "-W4A16-G128-AutoRound-Ultrachat200k"
-model.save_pretrained(save_dir, save_compressed=True)
-tokenizer.save_pretrained(save_dir)

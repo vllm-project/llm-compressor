@@ -17,7 +17,8 @@ recipe = QuantizationModifier(
     ignore=["lm_head"],
 )
 
-oneshot(model=model, recipe=recipe)
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-<SCHEME>"
+oneshot(model=model, recipe=recipe, processor=tokenizer, output_dir=SAVE_DIR)
 
 print("========== SAMPLE GENERATION ==============")
 dispatch_model(model)
@@ -27,7 +28,3 @@ input_ids = tokenizer("Hello my name is", return_tensors="pt").input_ids.to(
 output = model.generate(input_ids, max_new_tokens=20)
 print(tokenizer.decode(output[0]))
 print("==========================================")
-
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-<SCHEME>"
-model.save_pretrained(SAVE_DIR)
-tokenizer.save_pretrained(SAVE_DIR)

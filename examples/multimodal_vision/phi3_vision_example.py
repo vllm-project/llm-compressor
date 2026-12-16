@@ -80,6 +80,7 @@ recipe = GPTQModifier(
 )
 
 # Perform oneshot
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W4A16-G128"
 oneshot(
     model=model,
     dataset=ds,
@@ -88,6 +89,8 @@ oneshot(
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
     data_collator=data_collator,
     sequential_targets=["Phi3DecoderLayer"],
+    processor=processor,
+    output_dir=SAVE_DIR,
 )
 
 # Confirm generations of the quantized model look sane.
@@ -99,8 +102,3 @@ input_ids = processor(text="Hello my name is", return_tensors="pt").input_ids.to
 output = model.generate(input_ids, max_new_tokens=20)
 print(processor.decode(output[0]))
 print("==========================================")
-
-# Save to disk compressed.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W4A16-G128"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-processor.save_pretrained(SAVE_DIR)

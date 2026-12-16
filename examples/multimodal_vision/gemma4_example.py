@@ -37,7 +37,7 @@ recipe = [
 def get_calib_dataset(processor: ProcessorMixin):
     ds = load_dataset(
         DATASET_ID,
-        split=f"{DATASET_SPLIT}[:{NUM_CALIBRATION_SAMPLES*10}]",
+        split=f"{DATASET_SPLIT}[:{NUM_CALIBRATION_SAMPLES * 10}]",
     )
 
     def preprocess(example):
@@ -58,6 +58,7 @@ def get_calib_dataset(processor: ProcessorMixin):
 
 
 # Perform oneshot
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-NVFP4"
 oneshot(
     model=model,
     processor=processor,
@@ -68,6 +69,7 @@ oneshot(
     max_seq_length=MAX_SEQUENCE_LENGTH,
     num_calibration_samples=1,  # NUM_CALIBRATION_SAMPLES,
     # pipeline="datafree"
+    output_dir=SAVE_DIR,
 )
 
 # Confirm generations of the quantized model look sane.
@@ -91,8 +93,3 @@ inputs = processor(images=raw_image, text=prompt, return_tensors="pt").to(model.
 output = model.generate(**inputs, max_new_tokens=100, disable_compile=True)
 print(processor.decode(output[0], skip_special_tokens=True))
 print("==========================================")
-
-# Save to disk compressed.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-NVFP4"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-processor.save_pretrained(SAVE_DIR)

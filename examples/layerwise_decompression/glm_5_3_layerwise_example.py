@@ -43,6 +43,7 @@ recipe = QuantizationModifier(
     ignore=IGNORE,
 )
 
+model.generation_config.top_p = None
 oneshot(
     model=model,
     tokenizer=tokenizer,
@@ -57,8 +58,5 @@ oneshot(
     pipeline="sequential",
     sequential_targets=["GlmMoeDsaAttention", "GlmMoeDsaMoE"],
     layerwise_decompression=True,
+    output_dir=SAVE_DIR,
 )
-
-model.generation_config.top_p = None
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

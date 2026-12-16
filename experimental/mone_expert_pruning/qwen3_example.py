@@ -17,6 +17,7 @@ with load_context():
 recipe = MoNePruningModifier(sparsity=0.25)
 
 # Apply algorithms.
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-MoNe-25"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -26,6 +27,8 @@ oneshot(
     max_seq_length=2048,
     num_calibration_samples=512,
     sequential_offload_device="cuda",
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 
 # Confirm generations of the compressed model look sane.
@@ -37,8 +40,3 @@ sample = {key: value.to(model.device) for key, value in sample.items()}
 output = model.generate(**sample, max_new_tokens=100)
 print(tokenizer.decode(output[0]))
 print("==========================================\n\n")
-
-# Save to disk compressed.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-MoNe-25"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

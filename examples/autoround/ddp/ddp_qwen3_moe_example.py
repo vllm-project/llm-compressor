@@ -76,6 +76,12 @@ recipe = AutoRoundModifier(
 ###### QUANTIZE #####
 logger.info(f"[Rank {rank}] Starting oneshot...")
 quant_start = time.perf_counter()
+save_dir = (
+    MODEL.rstrip("/").split("/")[-1]
+    + f"-{SCHEME}-AutoRound"
+    + f"-iters{ITERS}-nsamples{NSAMPLES}"
+    + f"-DDP{world_size}"
+)
 oneshot(
     model=model,
     dataset=ds,
@@ -83,6 +89,8 @@ oneshot(
     max_seq_length=2048,
     num_calibration_samples=NSAMPLES,
     shuffle_calibration_samples=False,
+    processor=tokenizer,
+    output_dir=save_dir,
 )
 logger.info(
     f"[Rank {rank}] Quantization done in {time.perf_counter() - quant_start:.1f}s"
@@ -91,14 +99,7 @@ logger.info(
 ###### SAVE #####
 # Both ranks must participate — save_pretrained internally calls
 # collectives (broadcast_object_list). Only rank 0 writes to disk.
-save_dir = (
-    MODEL.rstrip("/").split("/")[-1]
-    + f"-{SCHEME}-AutoRound"
-    + f"-iters{ITERS}-nsamples{NSAMPLES}"
-    + f"-DDP{world_size}"
-)
 logger.info(f"[Rank {rank}] Saving to {save_dir}...")
-model.save_pretrained(save_dir, save_compressed=True)
 if rank == 0:
     tokenizer.save_pretrained(save_dir)
 logger.info(f"[Rank {rank}] Saved to {save_dir}")

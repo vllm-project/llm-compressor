@@ -31,6 +31,7 @@ oneshot(
     recipe=recipe,
     max_seq_length=MAX_SEQUENCE_LENGTH,
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
+    output_dir="./compressed-model",
 )
 ```
 During `oneshot`, only one gpu is required which will be used to onload each layer for calibration in a sequential manner.

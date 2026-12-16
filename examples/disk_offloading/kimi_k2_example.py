@@ -30,6 +30,7 @@ MAX_SEQUENCE_LENGTH = 2048
 recipe = QuantizationModifier(targets="Linear", scheme="NVFP4", ignore=["lm_head"])
 
 # Apply algorithms.
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-NVFP4"
 oneshot(
     model=model,
     processor=tokenizer,
@@ -38,9 +39,5 @@ oneshot(
     recipe=recipe,
     max_seq_length=MAX_SEQUENCE_LENGTH,
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
+    output_dir=SAVE_DIR,
 )
-
-# Save to disk compressed.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-NVFP4"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

@@ -1,15 +1,17 @@
 """
-Benchmark: Single-GPU vs Multi-GPU DDP SmoothQuant calibration time.
+Benchmark: Single-GPU vs Multi-GPU DDP SmoothQuant calibration and save time.
 
 Usage:
     # 1 GPU
-    python benchmark_smoothquant_ddp.py --num_gpus 1
+    python benchmark_smoothquant_ddp.py --num_gpus 1 --output-dir ./checkpoint
 
     # 2 GPU
-    torchrun --standalone --nproc_per_node=2 benchmark_smoothquant_ddp.py --num_gpus 2
+    torchrun --standalone --nproc_per_node=2 benchmark_smoothquant_ddp.py \
+        --num_gpus 2 --output-dir ./checkpoint
 
     # 4 GPU
-    torchrun --standalone --nproc_per_node=4 benchmark_smoothquant_ddp.py --num_gpus 4
+    torchrun --standalone --nproc_per_node=4 benchmark_smoothquant_ddp.py \
+        --num_gpus 4 --output-dir ./checkpoint
 """
 
 import argparse
@@ -49,7 +51,7 @@ def get_world_size():
     return 1
 
 
-def main(num_gpus: int):
+def main(num_gpus: int, output_dir: str):
     is_distributed = num_gpus > 1
 
     # ------------------------------------------------------------------
@@ -117,10 +119,12 @@ def main(num_gpus: int):
 
     oneshot(
         model=model,
+        processor=tokenizer,
         dataset=ds,
         recipe=recipe,
         max_seq_length=MAX_SEQUENCE_LENGTH,
         num_calibration_samples=NUM_CALIBRATION_SAMPLES,
+        output_dir=output_dir,
     )
 
     elapsed = time.time() - start_time
@@ -134,7 +138,7 @@ def main(num_gpus: int):
         logger.info(f"Calibration:     {NUM_CALIBRATION_SAMPLES} samples total")
         logger.info(f"Samples/rank:    {samples_per_rank}")
         logger.info(f"World size:      {world_size}")
-        logger.info(f"Total time:      {elapsed:.1f}s ({elapsed/60:.2f} min)")
+        logger.info(f"Total time:      {elapsed:.1f}s ({elapsed / 60:.2f} min)")
         logger.info(f"Peak GPU mem:    {peak_mem_gb:.2f} GB (rank 0)")
         logger.info("=" * 60)
 
@@ -145,5 +149,6 @@ def main(num_gpus: int):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--num_gpus", type=int, default=1)
+    parser.add_argument("--output-dir", required=True)
     args = parser.parse_args()
-    main(args.num_gpus)
+    main(args.num_gpus, args.output_dir)

@@ -40,6 +40,7 @@ oneshot(
     num_calibration_samples=512,
     max_seq_length=2048,
     batch_size=1,
+    output_dir="./compressed-model",
 )
 ```
 
