@@ -78,11 +78,13 @@ def initialize_observer(
     :param module: torch.nn.Module that the observer is being attached to
     :param base_name: str used to name the observer attribute
     :param observer_kwargs: resolved observer keyword arguments
-    :param force_datafree: force the weight observer to a data-free observer
-        (memoryless_minmax). Used for modules that never run during calibration
-        (e.g. MTP draft layers living outside the traced forward graph), where a
-        data-dependent observer such as ``imatrix_mse`` would have no activation
-        statistics and would produce a degenerate MX scale.
+    :param force_datafree: replace a weight observer that depends on calibration
+        data with a data-free one (``memoryless_minmax``). Used for modules that
+        never run during calibration (e.g. MTP draft layers living outside the
+        traced forward graph), where a data-dependent observer such as
+        ``imatrix_mse`` would have no activation statistics and would produce a
+        degenerate MX scale. Observers that work from the weights alone, such as
+        ``memoryless_minmax`` or ``memoryless_mse``, are kept as they are.
     """
     if observer_kwargs is None:
         observer_kwargs = {}
@@ -124,12 +126,19 @@ def initialize_observer(
             log_once=True,
         )
     if base_name == "weight" and force_datafree:
-        # MTP draft layers (model.mtp subtree) are not forwarded during the
-        # calibration pipelines, so a data-dependent weight observer cannot
-        # accumulate activation statistics. The MX (MXFP4/MXFP8) scale itself
-        # is data-free (generate_mx_scales uses only the weight block max), so
-        # memoryless_minmax produces the correct scale without activations.
-        observer = "memoryless_minmax"
+        # The module is not forwarded during calibration, so an observer that
+        # needs activation statistics would never collect any. The MX
+        # (MXFP4/MXFP8) scale itself is data-free (generate_mx_scales uses only
+        # the weight block max), so memoryless_minmax produces a correct scale.
+        # Observers that already work from the weights alone are left untouched.
+        observer_type = Observer.get_value_from_registry(observer)
+        if observer_type.requires_calibration_data:
+            logger.warning(
+                "Overriding weight observer for modules that are not forwarded "
+                f"during calibration ({observer} -> memoryless_minmax)",
+                log_once=True,
+            )
+            observer = "memoryless_minmax"
 
     observer = Observer.load_from_registry(
         observer, base_name=base_name, args=args, **observer_kwargs

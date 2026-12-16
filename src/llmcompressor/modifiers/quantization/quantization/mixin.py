@@ -314,9 +314,9 @@ class QuantizationMixin(HooksMixin):
         # subtree) never get their weight observers passed to
         # `on_sequential_epoch_end`, so they have no statistics at all (unlike
         # `remaining` above, which has statistics but was never consumed). Their
-        # weight observers are data-free (memoryless_minmax), so observe the
-        # weight directly here to compute a correct scale instead of leaving the
-        # uninitialized `torch.empty` scale in place.
+        # weight observers are data-free, so observe the weight directly here to
+        # compute a correct scale instead of leaving the uninitialized
+        # `torch.empty` scale in place.
         unobserved = [
             module
             for name, module in modules.items()

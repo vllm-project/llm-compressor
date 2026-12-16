@@ -19,7 +19,9 @@ from torch import nn
 from llmcompressor import oneshot, reset_session
 from llmcompressor.core import Data, Event, EventType, State
 from llmcompressor.modifiers.quantization import QuantizationModifier
-from llmcompressor.observers import IMatrixMSEObserver, MemorylessMinMaxObserver
+from llmcompressor.observers.imatrix import IMatrixMSEObserver
+from llmcompressor.observers.min_max import MemorylessMinMaxObserver
+from llmcompressor.observers.mse import MemorylessMSEObserver
 from llmcompressor.transformers.compression.mtp import is_mtp_module_name
 from llmcompressor.transformers.compression.mtp_compat import Glm5NextMtpModel
 from llmcompressor.utils import load_context
@@ -106,6 +108,28 @@ def test_mtp_weights_use_a_data_free_observer_and_are_quantized():
         (absmax * 2 / 255).item(), rel=1e-5
     )
     assert not hasattr(draft, "weight_observer")
+
+
+@pytest.mark.unit
+def test_mtp_weights_keep_an_observer_that_needs_no_calibration_data():
+    """A data-free observer chosen for the weights works on the draft as it is."""
+    model = _ModelWithDraft()
+    weights = QuantizationArgs(
+        num_bits=8,
+        type="int",
+        symmetric=True,
+        strategy="tensor",
+        observer="memoryless_mse",
+    )
+    modifier = QuantizationModifier(
+        config_groups={"w8": QuantizationScheme(targets=["Linear"], weights=weights)}
+    )
+    state = State(model=model, data=Data(calib=[None]))
+    assert modifier.on_initialize(state)
+    modifier.on_calibration_start(state, None)
+
+    for module in (model.mtp.layers[0], model.layers[0]):
+        assert isinstance(module.weight_observer, MemorylessMSEObserver)
 
 
 @pytest.mark.unit
