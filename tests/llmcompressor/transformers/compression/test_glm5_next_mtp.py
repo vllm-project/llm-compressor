@@ -336,7 +336,16 @@ def test_oneshot_quantizes_the_glm5_next_mtp_draft(checkpoint, tmp_path, model_c
             scale = saved[name.removesuffix(".weight") + ".weight_scale"]
             assert torch.isfinite(scale).all() and (scale > 0).all()
         else:
-            torch.testing.assert_close(saved[name], expected[name], atol=0, rtol=0)
+            # Copied unchanged. Transformers may keep some modules in float32
+            # whatever the checkpoint dtype (e.g. the MoE router), which is a
+            # lossless change of dtype, so compare the values.
+            torch.testing.assert_close(
+                saved[name].float(),
+                expected[name].float(),
+                atol=0,
+                rtol=0,
+                msg=lambda message, name=name: f"{name}: {message}",
+            )
     assert not any(name.startswith("mtp.") for name in saved)
     assert (
         saved[f"model.language_model.layers.{DRAFT_LAYER}.eh_proj.weight"].dtype
