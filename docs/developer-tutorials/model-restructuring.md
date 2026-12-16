@@ -101,12 +101,10 @@ handler.apply_restructuring()
 model = handler.model
 initialize_modifiers(model)
 
-# Trace the calibration structure, keeping registered state on meta.
-graph, targets = trace_graph(model, ...)
-persistent = find_modules_outside_graph(model, graph)
-persistent_offload = onload_and_restructure_modules(persistent, handler, device)
+# Start modifiers, then trace the calibration structure on meta, keeping
+# registered state on the sources.
 calibration_start()
-subgraphs = partition_subgraphs(model, graph, targets, ...)
+subgraphs, token_budget = trace_subgraphs(model, ...)
 validate_subgraphs(model, subgraphs, handler)
 
 for subgraph in subgraphs:
@@ -120,15 +118,15 @@ for subgraph in subgraphs:
     handler.restore_modules(modules)
     subgraph_offload_modules(modules, offload_settings)
 
-handler.restore_modules(persistent)
-subgraph_offload_modules(persistent, persistent_offload)
 calibration_end()
 ```
 
-Persistent modules supply state outside traced subgraphs, such as direct root
-parameters and buffers. They are materialized before partitioning so the automatic
-planner can account for their memory. A whole-model subgraph can own the root
-itself. Staging may overlap with calibration of a different subgraph; overlapping
+Modules which no traced node calls, such as direct root parameters and buffers or
+modules called inside wrapped functions, are appended to the first subgraph so that
+their state is materialized when it runs. Ancestors of subgraph modules (the root,
+container modules) are traced through rather than called, so their state is
+referenced in-place by the subgraphs below them and they are never owned by a
+subgraph. Staging may overlap with calibration of a different subgraph; overlapping
 live modules or source holders disable that prefetch.
 
 ### Materializing one subgraph

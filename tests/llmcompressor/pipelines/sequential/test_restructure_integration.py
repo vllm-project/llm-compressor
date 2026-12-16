@@ -19,6 +19,7 @@ from compressed_tensors.quantization import (
 )
 from compressed_tensors.transform import TransformArgs, TransformScheme
 from compressed_tensors.transform.factory.hadamard import HadamardFactory
+from compressed_tensors.utils.match import match_named_modules
 from pydantic import PrivateAttr
 from torch.utils.data import DataLoader
 from transformers import LlamaConfig, LlamaForCausalLM, Qwen3MoeConfig
@@ -42,6 +43,7 @@ from llmcompressor.modifiers import Modifier
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.pipelines import IndependentPipeline
+from llmcompressor.pipelines.sequential.helpers import get_sequential_ancestors
 from llmcompressor.utils.dev import get_main_device
 from tests.testing_utils import requires_gpu, torchrun
 
@@ -133,7 +135,14 @@ def _calibrate(model, handler, recipe, *, recompress=False):
             model, DataLoader(_samples(), batch_size=None), args, handler
         )
         session.finalize()
-    assert not handler.mapping
+
+    # every module a subgraph owns is materialized and offloaded. The root and other
+    # ancestors of the sequential targets are never owned by a subgraph, so they are
+    # the only entries the pipeline may leave unresolved
+    targets = {
+        module for _, module in match_named_modules(model, args.sequential_targets)
+    }
+    assert set(handler.mapping) <= get_sequential_ancestors(model, targets)
 
 
 @pytest.mark.parametrize("offload_device", ["cpu", "disk"])
@@ -215,9 +224,22 @@ def test_shared_state_survives_sequential_offload(
             rtol=1e-5,
             atol=1e-6,
         )
+    # modules owned by a subgraph are materialized and offloaded; ancestors of the
+    # sequential targets (the root, containers) are owned by no subgraph, so their
+    # state is never onloaded or offloaded
+    targets = {
+        module
+        for _, module in match_named_modules(
+            model, [type(model.model.layers[0]).__name__]
+        )
+    }
+    ancestors = get_sequential_ancestors(model, targets)
     assert all(
-        isinstance(module._parameters, OffloadCache) for module in model.modules()
+        isinstance(module._parameters, OffloadCache)
+        for module in model.modules()
+        if module not in ancestors
     )
+    assert all(not isinstance(module._parameters, OffloadCache) for module in ancestors)
 
 
 def _compressed_moe():
@@ -390,7 +412,10 @@ def test_all_restructures_with_real_sequential_prefetch(
     assert len(stage_threads) == 1
     assert stage_threads[0] is not threading.main_thread()
     assert restored_layers == list(model.model.layers)
-    assert all(persistent_norm not in epoch for epoch in calibration._epochs)
+    # the norm outside the traced subgraphs is appended to subgraph 0 so its state is
+    # materialized, but it never executes and belongs to no other subgraph
+    assert persistent_norm in calibration._epochs[0]
+    assert all(persistent_norm not in epoch for epoch in calibration._epochs[1:])
     _assert_models_equal(model, reference)
 
 
@@ -455,7 +480,13 @@ def test_independent_reuses_handler_without_replaying_restructures(
         session.finalize()
 
     assert converted == expected
-    assert not handler.mapping
+    # every module a subgraph owns is materialized and offloaded; the root and other
+    # ancestors of the sequential targets are never owned by a subgraph, so they are
+    # the only entries the pipelines may leave unresolved
+    targets = {
+        module for _, module in match_named_modules(model, args.sequential_targets)
+    }
+    assert set(handler.mapping) <= get_sequential_ancestors(model, targets)
     assert all(
         not restructure.original_modules
         for restructure in handler.restructures

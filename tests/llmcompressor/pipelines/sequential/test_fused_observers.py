@@ -38,8 +38,10 @@ def test_split_fused_group_raises_before_calibration(
     calibration_model, monkeypatch, modifier_cls, targets_per_subgraph
 ):
     model, data = calibration_model
-    # Exercise the auto planner's fallback to one target per subgraph too.
-    monkeypatch.setattr(helpers, "plan_subgraph_memory", lambda *args: None)
+    if targets_per_subgraph == "auto":
+        # a budget without room for two targets groups one target per subgraph,
+        # like `sequential_targets_per_subgraph=1`
+        monkeypatch.setattr(helpers, "_get_max_memory", lambda utilization: 0)
     epochs = []
     monkeypatch.setattr(LifecycleCallbacks, "sequential_epoch_end", epochs.append)
 

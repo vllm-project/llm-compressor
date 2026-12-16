@@ -171,7 +171,7 @@ def calibration_forward_context(model: torch.nn.Module):
         yield
 
 
-@deprecated
+@deprecated()
 @contextlib.contextmanager
 def use_eager_attention(model: torch.nn.Module):
     """

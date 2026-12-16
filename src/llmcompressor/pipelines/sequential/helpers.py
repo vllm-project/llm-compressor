@@ -27,13 +27,13 @@ from compressed_tensors.utils.binary_search import (
     max_binary_search,
 )
 from compressed_tensors.utils.match import match_named_modules
-from datasets import IterableDataset
+from datasets import IterableDataset as _HfIterableDataset
 from loguru import logger
 from torch.fx import Graph, GraphModule, Node
 from torch.fx.graph import PythonCode
 from torch.fx.proxy import Argument
 from torch.nn import Module
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, IterableDataset
 from tqdm import tqdm
 from transformers import PreTrainedConfig, PreTrainedModel
 from transformers.configuration_utils import PretrainedConfig
@@ -167,6 +167,7 @@ def _create_whole_model_graph(model: Module) -> Subgraph:
     def _forward_whole_model(model: Module, inputs: dict[str, Any]):
         return model(**inputs)
 
+    # TODO: resolve real names for placeholders
     graph = Graph()
     root = graph.placeholder("self")
     inputs = graph.placeholder("**kwargs")
@@ -309,10 +310,14 @@ def _trace_graph(
         # shortcut: used by basic pipeline; bypass tracing logic
         graph = _create_whole_model_graph(model)
 
-        # copy metadata
-        graph.config = model.config
+        # copy metadata; plain modules carry no config or device, and the
+        # whole-model path runs no memory estimates which would read them
+        graph.config = getattr(model, "config", None)
         graph.class_for_deserialization = model.__class__
-        graph.device = model.device
+        graph.device = getattr(model, "device", None)
+        _attach_root_model(graph, model)
+        # subgraph inputs are the dataloader batch keys, not the graph's placeholders
+        graph.input_names = set(sample_input)
 
         return graph
 
@@ -362,8 +367,26 @@ def _trace_graph(
     graph.config = model.config
     graph.class_for_deserialization = model.__class__
     graph.device = model.device
+    _attach_root_model(graph, model)
 
     return graph
+
+
+# TODO: avoid or make this cleaner
+def _attach_root_model(graph: GraphModule, model: Module) -> None:
+    """
+    Remember the model a graph was traced from. Wrap-hidden modules (see
+    `INVOKED_SUBMODULES_META_KEY`) and the root itself are never copied into the
+    GraphModule, so memory estimates resolve their names against the model instead
+    """
+    # bypass `nn.Module.__setattr__` so the model is not registered as a submodule
+    object.__setattr__(graph, "_root_model", model)
+
+
+def _get_traced_module(graph: GraphModule, module_name: str) -> Module:
+    """Resolve a module name against the traced model, falling back to the graph"""
+    model = graph.__dict__.get("_root_model", graph)
+    return model.get_submodule(module_name)
 
 
 def _partition_subgraphs(
@@ -381,29 +404,42 @@ def _partition_subgraphs(
     executing the original model
 
     :param model: model which owns the produced Subgraphs
-    :param graph: graph produced by `trace_graph`
+    :param graph: graph produced by `_trace_graph`
     :param targets: sequential target modules produced by `trace_graph`
     :param targets_per_subgraph: number of targets to include per subgraph, or "auto"
         to group as many consecutive targets as fit in device memory
-    :param dataloader: with "auto", the calibration data
-    :param modifiers: with "auto", the modifiers which will calibrate the subgraphs
-    :param dataset_args: with "auto", the arguments which set the memory budget
-    :return: a list of Subgraphs in order of execution
+    :param token_budget: number of tokens a subgraph processes, or "auto" to choose a
+        batch size which fits in memory
+    :param modifiers: modifiers which will calibrate the subgraphs
+    :param gpu_memory_utilization: fraction of device memory available to subgraphs
+    :return: a list of Subgraphs in order of execution and the token budget used
     """
     assert not (targets_per_subgraph == "auto" and token_budget == "auto")
 
     max_memory = _get_max_memory(gpu_memory_utilization)
     target_nodes = find_target_nodes(graph, targets)
 
-    partitions = _topological_partition(
-        graph,
-        target_nodes,
-        targets_per_subgraph,
-        token_budget,
-        max_memory,
-        modifiers,
-    )
-    subgraphs = _partition_graph(model, graph, partitions)
+    if targets == {model}:
+        # the root owns every module, see `_trace_graph`; its graph is a single
+        # subgraph whose inputs are the dataloader batch keys
+        partitions = [list(graph.graph.nodes)]
+        subgraphs = [
+            Subgraph(
+                graph=graph.graph,
+                input_names=graph.input_names,
+                consumed_names=set(),
+            )
+        ]
+    else:
+        partitions = _topological_partition(
+            graph,
+            target_nodes,
+            targets_per_subgraph,
+            token_budget,
+            max_memory,
+            modifiers,
+        )
+        subgraphs = _partition_graph(model, graph, partitions)
 
     # use memory estimates to select a token budget
     if token_budget == "auto":
@@ -417,7 +453,8 @@ def _sync_dataloader_info(
 ) -> tuple[int | Literal["auto"], dict]:
     if is_distributed():
         if isinstance(token_budget, int):
-            _token_budget = torch.tensor(token_budget)
+            # the process group may require accelerator tensors, ex. nccl
+            _token_budget = torch.tensor(token_budget, device=get_main_device())
             dist.all_reduce(_token_budget, dist.ReduceOp.MIN)
             token_budget = _token_budget.item()
 
@@ -429,7 +466,8 @@ def _sync_dataloader_info(
 
 
 def _get_max_tokens(dataloader: DataLoader) -> int:
-    if isinstance(dataloader.dataset, IterableDataset):
+    dataset = getattr(dataloader, "dataset", None)
+    if isinstance(dataset, (IterableDataset, _HfIterableDataset)):
         logger.warning("Cannot estimate max tokens for streaming dataset")
         return sys.maxsize
 
@@ -452,7 +490,7 @@ def _get_max_tokens(dataloader: DataLoader) -> int:
 
 def _get_max_memory(gpu_memory_utilization: float) -> int:
     device = get_main_device()
-    if device != "cpu":
+    if device.type != "cpu":
         memory = torch.accelerator.get_memory_info(device)[1]
     else:
         memory = psutil.virtual_memory().total
@@ -466,7 +504,7 @@ def _estimate_node_held_memory(
     with disable_onloading():
         memory = 0
         for module_name in get_node_roots(node):
-            module = graph.get_submodule(module_name)
+            module = _get_traced_module(graph, module_name)
             memory += module_size(module)
             for modifier in modifiers:
                 memory += modifier.estimate_sequential_memory(module, num_tokens)[0]
@@ -489,7 +527,7 @@ def _estimate_node_scratch_memory(
     with disable_onloading():
         memory = 0
         for module_name in get_node_roots(node):
-            module = graph.get_submodule(module_name)
+            module = _get_traced_module(graph, module_name)
             memory += _estimate_module_act_memory(module, num_tokens, config)  # noqa: E501
             for modifier in modifiers:
                 memory += modifier.estimate_sequential_memory(module, num_tokens)[1]
@@ -531,7 +569,7 @@ def _estimate_module_act_memory(
 
         case _:
             return sum(
-                _estimate_module_act_memory(child, num_tokens, attn_impl)
+                _estimate_module_act_memory(child, num_tokens, config)
                 for child in module.children()
             )
 
@@ -549,7 +587,7 @@ def _get_attention_config(config: PretrainedConfig) -> int:
 
 def _estimate_residual_stream_memory(graph: GraphModule, token_budget: int):
     max_hidden_size = 0
-    dtype: torch.dtype = graph.config.dtype
+    dtype: torch.dtype = graph.config.dtype or torch.get_default_dtype()
     configs: list[PreTrainedConfig] = [graph.config]
 
     while configs:

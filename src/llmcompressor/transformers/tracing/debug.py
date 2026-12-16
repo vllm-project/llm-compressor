@@ -1,18 +1,17 @@
-from typing import Any
-
 import argparse
 from contextlib import nullcontext
+from typing import Any
 
 import torch
 import transformers
-from transformers import AutoProcessor, PreTrainedModel, AutoTokenizer
+from torch.utils.data import DataLoader
+from transformers import AutoProcessor, AutoTokenizer, PreTrainedModel
 
-from llmcompressor.utils.pytorch.module import get_no_split_params
-from llmcompressor.pipelines.sequential.helpers import trace_subgraphs, Subgraph
-from llmcompressor.transformers import TextGenerationDataset
 from llmcompressor.args import DatasetArguments
-
+from llmcompressor.pipelines.sequential.helpers import Subgraph, trace_subgraphs
+from llmcompressor.transformers import TextGenerationDataset
 from llmcompressor.utils.dev import skip_weights_download
+from llmcompressor.utils.pytorch.module import get_no_split_params
 
 __all__ = ["trace"]
 
@@ -110,14 +109,18 @@ def trace(
         f"    sequential_targets={sequential_targets}\n"
         f"    ignore={dataset_args.tracing_ignore}\n"
     )
-    subgraphs = trace_subgraphs(
+    subgraphs, token_budget = trace_subgraphs(
         model,
-        sample,
+        DataLoader([sample], batch_size=None),
         sequential_targets,
         dataset_args.tracing_ignore,
-        targets_per_subgraph
+        targets_per_subgraph,
+        batch_size=1,
+        modifiers=[],
+        gpu_memory_utilization=1,
     )
     print(f"Successfully traced model into {len(subgraphs)} subgraphs!\n")
+    print(f"Estimated token budget: {token_budget}\n")
 
     return model, subgraphs, sample
 
