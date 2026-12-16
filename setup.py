@@ -133,9 +133,9 @@ setup(
         ),
         ("pillow>=12.0.0" if BUILD_TYPE == "release" else "pillow>=12.0.0"),
         (
-            "compressed-tensors==0.20.1"
+            "compressed-tensors==0.21.0"
             if BUILD_TYPE == "release"
-            else "compressed-tensors>=0.20.2a2"
+            else "compressed-tensors>=0.21.1a2"
         ),
     ],
     extras_require={
