@@ -26,6 +26,7 @@ class CalibrationPipeline(ABC, RegistryMixin):
         *,
         restore: bool = True,
         streaming_save: bool = False,
+        max_shard_size: int | str = "subgraph",
         output_dir: str | None = None,
         stage: str | None = None,
         save_compressed: bool = True,

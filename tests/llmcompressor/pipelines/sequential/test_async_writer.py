@@ -263,6 +263,128 @@ def test_saving_accumulates_subgraphs_into_write_once_shards(tmp_path, monkeypat
         writer.abort()
 
 
+def test_default_saves_each_subgraph_before_the_next(tmp_path, monkeypatch):
+    model = torch.nn.Sequential(*(torch.nn.Linear(4, 4) for _ in range(3)))
+    expected = {name: tensor.clone() for name, tensor in model.state_dict().items()}
+    started = threading.Event()
+    write = AsyncWriter._write_shard
+
+    def record(path, tensors):
+        started.set()
+        write(path, tensors)
+
+    monkeypatch.setattr(AsyncWriter, "_write_shard", staticmethod(record))
+    writer = AsyncWriter(output_dir=tmp_path, streaming_save=True)
+    try:
+        subgraph_offload_modules(
+            {"0": model[0], "1": model[1]}, {}, writer, async_offload=True
+        )
+        assert started.wait(timeout=5)
+        subgraph_offload_modules({"2": model[2]}, {}, writer, async_offload=True)
+        subgraph_offload_modules({}, {}, writer, async_offload=True)
+        writer.close()
+
+        paths = set(writer.weight_map.values())
+        assert len(paths) == 2
+        assert writer.weight_map["0.weight"] == writer.weight_map["1.bias"]
+        assert writer.weight_map["0.weight"] != writer.weight_map["2.weight"]
+        saved = {}
+        for path in paths:
+            saved.update(load_file(tmp_path / path))
+        torch.testing.assert_close(saved, expected)
+    finally:
+        writer.abort()
+
+
+def test_streaming_backpressure_precedes_next_snapshot(tmp_path, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    write = AsyncWriter._write_shard
+
+    def delayed_write(*args):
+        started.set()
+        assert release.wait(timeout=10)
+        write(*args)
+
+    monkeypatch.setattr(AsyncWriter, "_write_shard", staticmethod(delayed_write))
+    writer = AsyncWriter(
+        max_pending_bytes=100, output_dir=tmp_path, streaming_save=True
+    )
+    first = torch.nn.Linear(4, 4, bias=False)
+    second = torch.nn.Linear(4, 4, bias=False)
+    second_weight = second.weight
+    snapshot_started = threading.Event()
+    snapshot = writer._holding_for_offload
+
+    def record_snapshot(tensor):
+        if tensor is second_weight:
+            snapshot_started.set()
+        return snapshot(tensor)
+
+    monkeypatch.setattr(writer, "_holding_for_offload", record_snapshot)
+    try:
+        subgraph_offload_modules({"first": first}, {}, writer, async_offload=True)
+        assert started.wait(timeout=5)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            try:
+                future = executor.submit(
+                    subgraph_offload_modules,
+                    {"second": second},
+                    {},
+                    writer,
+                    async_offload=True,
+                )
+                with pytest.raises(TimeoutError):
+                    future.result(timeout=0.1)
+                assert not snapshot_started.is_set()
+            finally:
+                release.set()
+            future.result(timeout=5)
+        assert snapshot_started.is_set()
+        writer.close()
+    finally:
+        release.set()
+        writer.abort()
+
+
+def test_failed_streaming_close_removes_partial_shard(tmp_path, monkeypatch):
+    def fail(path, tensors):
+        path.write_bytes(b"partial shard")
+        raise OSError("injected shard failure")
+
+    monkeypatch.setattr(AsyncWriter, "_write_shard", staticmethod(fail))
+    writer = AsyncWriter(output_dir=tmp_path, streaming_save=True)
+    with pytest.raises(RuntimeError, match="Asynchronous offload failed"):
+        with writer:
+            _offload(torch.nn.Linear(4, 4), writer, tmp_path / "cache")
+    assert writer.closed
+    assert not list(tmp_path.glob(f"{writer.SHARD_PREFIX}*"))
+
+
+def test_size_limit_keeps_oversized_tensors_whole(tmp_path):
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4))
+    expected = {name: tensor.clone() for name, tensor in model.state_dict().items()}
+    writer = AsyncWriter(output_dir=tmp_path, streaming_save=True, max_shard_size=32)
+    try:
+        for name, module in model.named_children():
+            subgraph_offload_modules({name: module}, {}, writer, async_offload=True)
+        writer.close()
+        saved = {}
+        for filename in set(writer.weight_map.values()):
+            tensors = load_file(tmp_path / filename)
+            size = sum(t.numel() * t.element_size() for t in tensors.values())
+            assert size <= 32 or len(tensors) == 1
+            saved.update(tensors)
+        torch.testing.assert_close(saved, expected)
+    finally:
+        writer.abort()
+
+
+@pytest.mark.parametrize("size", [0, -1, "0KB", "invalid"])
+def test_rejects_invalid_shard_sizes(tmp_path, size):
+    with pytest.raises(ValueError):
+        AsyncWriter(output_dir=tmp_path, streaming_save=True, max_shard_size=size)
+
+
 def test_backpressure_precedes_next_module_snapshot(tmp_path, monkeypatch):
     started, release = threading.Event(), threading.Event()
     write = AsyncWriter._write_offloads

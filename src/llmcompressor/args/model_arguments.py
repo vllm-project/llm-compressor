@@ -91,3 +91,15 @@ class ModelArguments:
             "(can be a branch name, tag name or commit id)"
         },
     )
+    # HfArgumentParser treats a str | int field as int and rejects "subgraph".
+    # Programmatic oneshot calls can also supply an integer byte count.
+    max_shard_size: str = field(
+        default="subgraph",
+        metadata={
+            "help": (
+                "For streaming saves, write one shard per subgraph by default. "
+                "Set a size in bytes or use a string such as '20GB' to group "
+                "tensors into size-limited shards."
+            )
+        },
+    )

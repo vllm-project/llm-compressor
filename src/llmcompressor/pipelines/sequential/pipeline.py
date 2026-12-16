@@ -76,6 +76,7 @@ class SequentialPipeline(CalibrationPipeline):
         *,
         restore: bool = True,
         streaming_save: bool = False,
+        max_shard_size: int | str = "subgraph",
         output_dir: str | None = None,
         stage: str | None = None,
         save_compressed: bool = True,
@@ -105,6 +106,7 @@ class SequentialPipeline(CalibrationPipeline):
         :param restructure_handler: handler prepared before modifier initialization
         :param restore: restore temporary conversions before offloading each subgraph
         :param streaming_save: write checkpoint shards during the final calibration pass
+        :param max_shard_size: streaming shard size or "subgraph"
         :param output_dir: base checkpoint directory
         :param stage: optional recipe-stage subdirectory
         :param save_compressed: whether the saved checkpoint is compressed
@@ -173,7 +175,10 @@ class SequentialPipeline(CalibrationPipeline):
         with contextlib.ExitStack() as stack:
             async_writer = stack.enter_context(
                 AsyncWriter(
-                    output_dir=output_dir, stage=stage, streaming_save=streaming_save
+                    output_dir=output_dir,
+                    stage=stage,
+                    streaming_save=streaming_save,
+                    max_shard_size=max_shard_size,
                 )
             )
             stack.enter_context(calibration_forward_context(model))
