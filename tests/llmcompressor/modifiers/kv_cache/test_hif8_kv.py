@@ -8,7 +8,7 @@ import pytest
 import torch
 from torch import nn
 
-from llmcompressor.core import State
+from llmcompressor.core import Event, EventType, State
 from llmcompressor.modifiers import ModifierFactory
 from llmcompressor.modifiers.kv_cache import Hif8KVScaleModifier
 from llmcompressor.modifiers.kv_cache.base import HIF8_MAX
@@ -111,14 +111,46 @@ def test_latent_dims_can_be_overridden():
 
 
 @pytest.mark.unit
-def test_modifier_without_sparse_mla_layers_does_nothing():
+def test_modifier_without_sparse_mla_layers_is_a_no_op():
     modifier = Hif8KVScaleModifier()
     state = State(model=nn.Linear(4, 4))
 
-    assert modifier.on_initialize(state) is False
-    modifier.on_calibration_start(state, None)
-    modifier.on_calibration_end(state, None)
+    # Initialized through the lifecycle, as `oneshot` does. The modifier must
+    # report itself initialized: the lifecycle forwards every event to every
+    # modifier of the recipe and raises for an uninitialized one.
+    modifier.initialize(state)
+    assert modifier.initialized_
+    modifier.update_event(state, Event(EventType.CALIBRATION_START))
+    modifier.update_event(state, Event(EventType.CALIBRATION_END))
+
     assert not modifier._hooks
+    assert not dict(state.model.named_buffers())
+
+
+@pytest.mark.unit
+def test_attention_module_can_be_the_model_itself():
+    modifier = Hif8KVScaleModifier()
+    state = State(model=_ToyAttention())
+
+    assert modifier.on_initialize(state) is True
+    assert sorted(latent.kind for latent in modifier._latents) == ["k", "q"]
+
+
+@pytest.mark.unit
+def test_scales_are_recomputed_on_an_already_scaled_model():
+    torch.manual_seed(0)
+    model = _model()
+    attention = model.model.layers[0].self_attn
+    for name in ("fa_q", "fa_k"):
+        holder = nn.Module()
+        holder.register_buffer("scale", torch.full((1,), -1.0))
+        attention.add_module(name, holder)
+    modifier = Hif8KVScaleModifier()
+
+    _calibrate(model, modifier)
+
+    for name in ("fa_q", "fa_k"):
+        assert getattr(attention, name).scale.item() > 0
 
 
 @pytest.mark.unit

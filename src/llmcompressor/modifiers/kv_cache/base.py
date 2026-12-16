@@ -68,7 +68,7 @@ class _Latent:
 
 
 def _first_known(*values: int | None) -> int | None:
-    return next((value for value in values if value), None)
+    return next((value for value in values if value is not None), None)
 
 
 def _normalized_dim(norm: Module | None) -> int | None:
@@ -95,7 +95,8 @@ def _find_latents(
     for name, module in model.named_modules():
         if not name.endswith(_KV_PROJECTIONS):
             continue
-        prefix = name.rsplit(".", 1)[0]
+        # ``prefix`` is empty when the attention module is the model itself.
+        prefix = name.rpartition(".")[0]
         attention = model.get_submodule(prefix) if prefix else model
         if attention in seen:
             continue
@@ -147,10 +148,8 @@ def _register_scale(attention: Module, name: str, scale: torch.Tensor) -> None:
     if not isinstance(holder, Module):
         holder = Module()
         attention.add_module(name, holder)
-    if _SCALE_BUFFER in holder._buffers:
-        holder._buffers[_SCALE_BUFFER] = scale
-    else:
-        holder.register_buffer(_SCALE_BUFFER, scale)
+    # ``register_buffer`` replaces a buffer registered by an earlier calibration.
+    holder.register_buffer(_SCALE_BUFFER, scale)
 
 
 class Hif8KVScaleModifier(Modifier):
@@ -187,7 +186,9 @@ class Hif8KVScaleModifier(Modifier):
                 f"{type(self).__name__} found no sparse MLA layers; no scales will "
                 "be computed."
             )
-        return bool(self._latents)
+        # Always initialized: an uninitialized modifier makes the lifecycle
+        # raise on its next event, and the modifier is a no-op without latents.
+        return True
 
     def on_calibration_start(self, state: State, event, **kwargs):
         for latent in self._latents:
@@ -232,6 +233,8 @@ class Hif8KVScaleModifier(Modifier):
         return hook
 
     def _write_scales(self) -> None:
+        if not self._latents:
+            return
         if not self._absmax:
             logger.warning(
                 "No HiF8 scale was collected. Check that the recipe runs with a "
@@ -240,6 +243,7 @@ class Hif8KVScaleModifier(Modifier):
             return
 
         tiny = torch.finfo(torch.float32).tiny
+        written = 0
         for latent in self._latents:
             absmax = self._absmax.get(id(latent.attention), {}).get(latent.kind)
             if absmax is None:
@@ -247,5 +251,6 @@ class Hif8KVScaleModifier(Modifier):
             scale = (absmax / HIF8_MAX).clamp_min(tiny).reshape(1).cpu().contiguous()
             name = FA_Q_SCALE if latent.kind == "q" else FA_K_SCALE
             _register_scale(latent.attention, name, scale)
+            written += 1
 
-        logger.info("Wrote HiF8 scales for {} latents", len(self._latents))
+        logger.info("Wrote HiF8 scales for {} latents", written)
