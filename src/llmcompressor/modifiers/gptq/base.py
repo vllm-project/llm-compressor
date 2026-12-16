@@ -45,6 +45,7 @@ from llmcompressor.modifiers.quantization.helpers import (
 from llmcompressor.modifiers.quantization.quantization import QuantizationMixin
 from llmcompressor.modifiers.utils.pytorch_helpers import get_current_loss_mask
 from llmcompressor.observers import ACTIVATION_OBS
+from llmcompressor.observers.imatrix import IMatrixMSEObserver
 from llmcompressor.sentinel import Sentinel
 from llmcompressor.utils.dist import broadcast_qparams_and_cleanup
 from llmcompressor.utils.metric_logging import CompressionLogger
@@ -271,8 +272,7 @@ class GPTQModifier(Modifier, QuantizationMixin):
         modules = [module for module in modules.values() if is_module_quantized(module)]
         self.sync_obs_act_stats(modules)
         update_qparams(modules, ACTIVATION_OBS, only_update_onload=not is_src())
-        observe(modules, base_name="weight")
-        self.compress_modules()
+        self.compress_modules(modules)
 
     def on_calibration_end(self, state: State, event: Event, **kwargs):
         """
@@ -356,12 +356,14 @@ class GPTQModifier(Modifier, QuantizationMixin):
             mask=get_current_loss_mask(),
         )
 
-    def compress_modules(self):
+    def compress_modules(self, modules_to_observe: list[torch.nn.Module] | None = None):
         """
         Quantize modules which have been calibrated
         """
         ### Not Distributed
         if not is_distributed():
+            if modules_to_observe is not None:
+                observe(modules_to_observe, base_name="weight")
             self.compress_module_list(list(self._num_tokens.keys()))
             return
 
@@ -375,6 +377,27 @@ class GPTQModifier(Modifier, QuantizationMixin):
             world_size,
             item_weight_fn=lambda mod: self._hessians[mod].shape[0],
         )
+
+        if modules_to_observe is not None:
+            # Every rank has already synchronized the activation statistics.
+            # Fused observers can read sibling ranges. Strict observers must
+            # report invalid inputs on every rank before the next collective.
+            local = []
+            for module in modules_to_observe:
+                obs = getattr(module, "weight_observer", None)
+                if (
+                    module_to_rank.get(module, rank) != rank
+                    and type(obs) is IMatrixMSEObserver
+                    and obs.args.strategy == QuantizationStrategy.GROUP
+                    and not obs.strict
+                    and not obs.fusion_handler.is_fused
+                ):
+                    # Without min/max, has_statistics stays false and the
+                    # usual post-broadcast cleanup would retain the sums.
+                    obs.delete_statistics()
+                    continue
+                local.append(module)
+            observe(local, base_name="weight")
 
         # send hessians to assigned ranks
         self._reduce_hessian_to_target_rank(module_list, module_to_rank)
