@@ -63,6 +63,7 @@ def test_mtp_vllm(tmp_path, model_id, revision, model_cls, mtp_prefix):
                 r"re:.*\.visual\..*",
             ],
         ),
+        output_dir=str(tmp_path / "oneshot"),
     )
     model.save_pretrained(tmp_path)
     AutoProcessor.from_pretrained(model_id, revision=revision).save_pretrained(tmp_path)

@@ -10,7 +10,9 @@ from llmcompressor.entrypoints.oneshot import (
 class TestTokenizerParallelism:
     """Tests for tokenizer parallelism warning suppression (issue #2007)."""
 
-    def test_oneshot_sets_tokenizers_parallelism_when_not_set(self, monkeypatch):
+    def test_oneshot_sets_tokenizers_parallelism_when_not_set(
+        self, tmp_path, monkeypatch
+    ):
         """
         Test that Oneshot sets TOKENIZERS_PARALLELISM=false when not already set.
 
@@ -27,11 +29,13 @@ class TestTokenizerParallelism:
         # Create a minimal Oneshot instance to trigger __init__
         # We expect it to fail due to missing model, but the env var should be set
         with pytest.raises(Exception):
-            Oneshot(model="nonexistent-model")
+            Oneshot(model="nonexistent-model", output_dir=str(tmp_path / "oneshot"))
 
         assert os.environ[_TOKENIZERS_PARALLELISM_ENV] == "false"
 
-    def test_oneshot_respects_existing_tokenizers_parallelism(self, monkeypatch):
+    def test_oneshot_respects_existing_tokenizers_parallelism(
+        self, tmp_path, monkeypatch
+    ):
         """
         Test that Oneshot respects user's existing TOKENIZERS_PARALLELISM setting.
 
@@ -42,6 +46,6 @@ class TestTokenizerParallelism:
         from llmcompressor.entrypoints.oneshot import Oneshot
 
         with pytest.raises(Exception):
-            Oneshot(model="nonexistent-model")
+            Oneshot(model="nonexistent-model", output_dir=str(tmp_path / "oneshot"))
 
         assert os.environ[_TOKENIZERS_PARALLELISM_ENV] == "true"

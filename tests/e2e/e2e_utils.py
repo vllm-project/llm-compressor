@@ -6,7 +6,6 @@ from typing import Callable
 import torch
 import torch.distributed as dist
 import transformers
-from compressed_tensors.distributed import is_source_process
 from compressed_tensors.entrypoints.convert import convert_checkpoint
 from compressed_tensors.entrypoints.convert.converters import (
     AutoAWQConverter,
@@ -169,15 +168,15 @@ def run_oneshot_single(
         shuffle_calibration_samples=shuffle_calibration_samples,
     )
     oneshot_kwargs.setdefault("data_collator", data_collator)
+    oneshot_kwargs.update(
+        processor=processor,
+        output_dir=save_dir,
+        save_compressed=save_compressed,
+        clear_sparse_session=save_compressed,
+    )
 
     logger.info(f"ONESHOT KWARGS: {oneshot_kwargs}")
     _run_oneshot(**oneshot_kwargs)
-
-    logger.info("================= SAVING TO DISK ======================")
-    if save_dir is not None:
-        save_model_and_processor(
-            loaded_model, processor, save_dir, save_compressed, reset_session=True
-        )
     return loaded_model
 
 
@@ -208,12 +207,12 @@ def run_oneshot_ddp(config: dict, save_compressed: bool = False):
         scheme=config.get("scheme"),
         shuffle_calibration_samples=config.get("shuffle_calibration_samples", True),
     )
-    _run_oneshot(**oneshot_kwargs)
-
-    logger.info("================= SAVING TO DISK ======================")
-    save_model_and_processor(
-        loaded_model, processor, config["save_dir"], save_compressed
+    oneshot_kwargs.update(
+        processor=processor,
+        output_dir=config["save_dir"],
+        save_compressed=save_compressed,
     )
+    _run_oneshot(**oneshot_kwargs)
 
     dist.barrier()
 
@@ -302,25 +301,6 @@ def build_recipe(recipe, quant_type, scheme):
         scheme=scheme,
         ignore=["lm_head", "re:.*mlp.gate[.].*"],
     )
-
-
-def save_model_and_processor(
-    model, processor, save_dir, save_compressed, reset_session=False
-):
-    model.save_pretrained(save_dir, save_compressed=save_compressed)
-    if not is_source_process():
-        return
-    processor.save_pretrained(save_dir)
-    if save_compressed:
-        from llmcompressor.core import active_session
-
-        session = active_session()
-        recipe_yaml_str = session.get_serialized_recipe()
-        assert recipe_yaml_str is not None, "Session contains no recipe after oneshot"
-        with open(os.path.join(save_dir, "recipe.yaml"), "w") as f:
-            f.write(recipe_yaml_str)
-        if reset_session:
-            session.reset()
 
 
 ### Model Free PTQ ###

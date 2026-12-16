@@ -83,7 +83,7 @@ def _compute_perplexity(model, text):
 @pytest.mark.multi_gpu
 @requires_gpu(2)
 @torchrun(world_size=2)
-def test_gptq_distributed_disk_offload():
+def test_gptq_distributed_disk_offload(tmp_path):
     """
     Verify distributed GPTQ with disk offloading produces a model with
     reasonable perplexity on a simple sentence.
@@ -97,6 +97,7 @@ def test_gptq_distributed_disk_offload():
             recipe=_recipe(),
             num_calibration_samples=NUM_CALIBRATION_SAMPLES,
             max_seq_length=MAX_SEQ_LENGTH,
+            output_dir=str(tmp_path / "oneshot"),
         )
 
         if dist.get_rank() == 0:
