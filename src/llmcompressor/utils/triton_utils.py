@@ -218,8 +218,8 @@ def round_fp32_to_fp8_e4m3_without_native_cast(value):
     bits = value.to(tl.int32, bitcast=True)
     # E4M3 keeps 3 mantissa bits; subnormals share the step of exponent -6.
     exponent = tl.maximum(((bits >> 23) & 0xFF) - 127, -6)
-    step = ((exponent - 3 + 127) << 23).to(tl.float32, bitcast=True)
-    inverse_step = ((127 - exponent + 3) << 23).to(tl.float32, bitcast=True)
+    step = ((exponent + 124) << 23).to(tl.float32, bitcast=True)
+    inverse_step = ((130 - exponent) << 23).to(tl.float32, bitcast=True)
     return tldevice.rint(value * inverse_step) * step
 
 
