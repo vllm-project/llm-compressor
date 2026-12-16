@@ -11,7 +11,7 @@ from typing import Any, Callable, Iterable, Mapping, TypeVar
 import torch
 from compressed_tensors.offload import disable_onloading, unwrap_offload_forward
 from compressed_tensors.quantization import disable_quantization, enable_quantization
-from compressed_tensors.utils import patch_attr
+from compressed_tensors.utils import deprecated, patch_attr
 from loguru import logger
 from transformers import PreTrainedModel
 
@@ -153,7 +153,7 @@ def disable_hf_kernels(module: torch.nn.Module):
 
 
 @contextlib.contextmanager
-def calibration_forward_context(model: torch.nn.Module, eager_attention: bool = False):
+def calibration_forward_context(model: torch.nn.Module):
     """
     Context in which all calibration forward passes should occur.
 
@@ -168,11 +168,10 @@ def calibration_forward_context(model: torch.nn.Module, eager_attention: bool = 
         stack.enter_context(disable_cache(model))
         stack.enter_context(eval_context(model))
         stack.enter_context(disable_lm_head(model))
-        if eager_attention:
-            stack.enter_context(use_eager_attention(model))
         yield
 
 
+@deprecated
 @contextlib.contextmanager
 def use_eager_attention(model: torch.nn.Module):
     """

@@ -166,12 +166,11 @@ def _attention_implementation_info(module):
         }
 
     registry = namespace.get("ALL_ATTENTION_FUNCTIONS")
-    fallback = namespace.get("eager_attention_forward")
     selected = None
     selection_error = None
     if registry is not None and implementation is not None:
         try:
-            selected = registry.get_interface(implementation, fallback)
+            selected = registry.get_interface(implementation)
         except Exception as error:
             selection_error = f"{type(error).__name__}: {error}"
 
@@ -1277,7 +1276,6 @@ def test_reap_ddp_qwen3():
             max_seq_length=MAX_SEQ_LENGTH,
             shuffle_calibration_samples=False,
             pipeline="sequential",
-            use_eager_attention=True,
         )
 
         ref_report_data = _load_report(ref_report)
@@ -1327,7 +1325,6 @@ def test_reap_ddp_qwen3():
             max_seq_length=MAX_SEQ_LENGTH,
             shuffle_calibration_samples=False,
             pipeline="sequential",
-            use_eager_attention=True,
         )
 
         local_debug = _modifier_diagnostics(

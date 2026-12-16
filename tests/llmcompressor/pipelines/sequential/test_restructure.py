@@ -247,7 +247,6 @@ def test_plain_tensor_attributes_remain_real_through_tracing(tmp_path):
         pipeline="sequential",
         sequential_targets=["LlamaDecoderLayer"],
         dataset=DataLoader([inputs], batch_size=None),
-        use_eager_attention=True,
     )
 
     assert projection.offset is offset
