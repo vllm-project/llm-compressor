@@ -35,7 +35,7 @@ def qat_active(module: Module) -> bool:
     return False
 
 
-@deprecated
+@deprecated()
 def get_no_split_params(model: PreTrainedModel) -> str | list[str]:
     """
     Get list of module classes that shouldn't be split when sharding. For
@@ -56,7 +56,7 @@ def get_no_split_params(model: PreTrainedModel) -> str | list[str]:
     return no_split_modules
 
 
-@deprecated
+@deprecated()
 def infer_sequential_targets(
     model: Module, sequential_targets: str | list[str] | None = None
 ) -> str | list[str]:

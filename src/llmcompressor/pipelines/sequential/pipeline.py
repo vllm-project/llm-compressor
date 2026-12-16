@@ -104,6 +104,10 @@ class SequentialPipeline(CalibrationPipeline):
         offload_device = torch.device(dataset_args.sequential_offload_device)
         stage_weights_in_pinned_memory = dataset_args.stage_weights_in_pinned_memory
 
+        # start modifiers before tracing, so that the state they attach (ex. fused
+        # observer groups) is visible when subgraph ownership is validated
+        LifecycleCallbacks.calibration_start()
+
         # trace subgraphs
         subgraphs, token_budget = trace_subgraphs(
             model,
@@ -126,8 +130,6 @@ class SequentialPipeline(CalibrationPipeline):
             dataloader, onload_device, offload_device
         )
         session.state.sequential_activations = activations
-
-        LifecycleCallbacks.calibration_start()
 
         with contextlib.ExitStack() as stack:
             stack.enter_context(calibration_forward_context(model))

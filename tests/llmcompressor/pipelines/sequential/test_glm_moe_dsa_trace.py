@@ -3,6 +3,7 @@ import pytest
 pytest.importorskip("transformers.models.glm_moe_dsa")
 
 import torch  # noqa: E402
+from torch.utils.data import DataLoader  # noqa: E402
 from transformers.models.glm_moe_dsa.configuration_glm_moe_dsa import (  # noqa: E402
     GlmMoeDsaConfig,
 )
@@ -48,11 +49,15 @@ def test_linear_targets_trace_with_attention_boundaries(tiny_glm_moe_dsa):
     """Attention boundaries keep the untraceable indexer out of the FX trace."""
     model = tiny_glm_moe_dsa
     sample_input = {"input_ids": torch.zeros(1, 8, dtype=torch.long)}
-    subgraphs = trace_subgraphs(
+    subgraphs, _ = trace_subgraphs(
         model,
-        sample_input,
-        sequential_targets=["Linear"],
+        DataLoader([sample_input], batch_size=None),
+        ["Linear"],
         ignore=DatasetArguments().tracing_ignore,
+        targets_per_subgraph=1,
+        batch_size=1,
+        modifiers=[],
+        gpu_memory_utilization=1,
     )
     assert len(subgraphs) > 1
     assert any(
@@ -66,10 +71,14 @@ def test_attention_expert_targets_trace(tiny_glm_moe_dsa):
     """sequential_targets=['GlmMoeDsaAttention', 'ExpertMLP'] must trace cleanly."""
     model = tiny_glm_moe_dsa
     sample_input = {"input_ids": torch.zeros(1, 8, dtype=torch.long)}
-    subgraphs = trace_subgraphs(
+    subgraphs, _ = trace_subgraphs(
         model,
-        sample_input,
-        sequential_targets=["GlmMoeDsaAttention", "ExpertMLP"],
+        DataLoader([sample_input], batch_size=None),
+        ["GlmMoeDsaAttention", "ExpertMLP"],
         ignore=DatasetArguments().tracing_ignore,
+        targets_per_subgraph=1,
+        batch_size=1,
+        modifiers=[],
+        gpu_memory_utilization=1,
     )
     assert len(subgraphs) > 1
