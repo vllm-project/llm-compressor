@@ -62,6 +62,9 @@ Since the v0.15.0 release, a number of meaningful improvements have landed:
 
 The Red Hat AI team has been using LLM Compressor to produce a fresh batch of production-ready quantized checkpoints:
 
+* **Ergo NVFP4**: A mixed NVFP4/FP8 quantized checkpoint for [Ergo](https://huggingface.co/Amazon-FMR/Ergo-bf16). The routed experts are quantized to NVFP4 with GPTQ, while attention and the shared expert are quantized to FP8, reducing the checkpoint from ~2.22 TB to ~598 GB (~73% smaller).
+  - [RedHatAI/Ergo-NVFP4](https://huggingface.co/RedHatAI/Ergo-NVFP4)
+  - [Ergo NVFP4 MoE GPTQ Example](https://github.com/vllm-project/llm-compressor/pull/3622)
 * **Qwen4-35B-A3B FP4 Checkpoints**: FP4 quantized checkpoints for [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), with a format tailored to each GPU generation:
   - [RedHatAI/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RedHatAI/Qwen4-35B-A3B-NVFP4): NVFP4, optimal for Blackwell GPUs.
   - [RedHatAI/Qwen4-35B-A3B-MXFP4xFP8](https://huggingface.co/RedHatAI/Qwen4-35B-A3B-MXFP4xFP8): MXFP4xFP8, optimal for Hopper GPUs.
