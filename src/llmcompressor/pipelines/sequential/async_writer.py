@@ -19,6 +19,7 @@ from compressed_tensors.offload import offload_module
 from compressed_tensors.offload.cache import DiskCache
 from compressed_tensors.offload.utils import send_tensors
 from safetensors.torch import save_file
+from transformers.utils.hub import convert_file_size_to_int
 
 
 class AsyncWriter:
@@ -44,15 +45,19 @@ class AsyncWriter:
         output_dir: str | os.PathLike | None = None,
         stage: str | None = None,
         streaming_save: bool = False,
-        max_shard_size: int = 20 * 1024**3,
+        max_shard_size: int | str = "subgraph",
     ):
         if max_pending_bytes < 1:
             raise ValueError("max_pending_bytes must be at least 1")
         if streaming_save and output_dir is None:
             raise ValueError("Streaming checkpoint saving requires output_dir")
+        if max_shard_size != "subgraph":
+            if isinstance(max_shard_size, str) and max_shard_size.isdecimal():
+                max_shard_size = int(max_shard_size)
+            max_shard_size = convert_file_size_to_int(max_shard_size)
+            if max_shard_size <= 0:
+                raise ValueError("max shard size must be positive")
         self.max_shard_size = max_shard_size
-        if self.max_shard_size <= 0:
-            raise ValueError("max shard size must be positive")
         self.streaming_save = streaming_save
         self.output_dir = Path(output_dir or ".")
         if stage is not None:
@@ -176,9 +181,10 @@ class AsyncWriter:
     def save(self, module_name: str, module: torch.nn.Module) -> None:
         """Snapshot final module tensors and assign them to checkpoint shards.
 
-        D2H finishes here. Completed shards are submitted for background writing;
-        the partial shard stays in CPU memory until full or ``close()``. Streaming
-        only runs in the final pipeline, so module tensor data is not read again.
+        D2H finishes here. By default, each subgraph is submitted as a shard.
+        With a size limit, tensors accumulate across subgraphs until the shard
+        is full or ``close()``. Streaming runs only in the final pipeline, so
+        modules remain on meta and their tensor data is not read again.
         """
         for storage in ("_parameters", "_buffers"):
             mapping = getattr(module, storage)
@@ -196,7 +202,11 @@ class AsyncWriter:
                     size = tensor.numel() * tensor.element_size()
                     # Keep tensors whole: seal the current shard if adding this
                     # tensor would exceed the target size.
-                    if self._shard and self._shard_size + size > self.max_shard_size:
+                    if (
+                        self.max_shard_size != "subgraph"
+                        and self._shard
+                        and self._shard_size + size > self.max_shard_size
+                    ):
                         self._finish_shard()
                     # Include the partial shard when waiting for snapshot space.
                     self._wait_for_capacity(self._shard_size + size)
@@ -215,7 +225,10 @@ class AsyncWriter:
                     self._total_parameters += snapshot.numel()
                     self._total_size += size
                     # An oversized tensor gets a shard to itself.
-                    if self._shard_size >= self.max_shard_size:
+                    if (
+                        self.max_shard_size != "subgraph"
+                        and self._shard_size >= self.max_shard_size
+                    ):
                         self._finish_shard()
                 # Keep names, shapes, and dtypes for metadata saving, but release
                 # tensor storage on every rank. No CT cache or read handle remains.
@@ -230,6 +243,11 @@ class AsyncWriter:
             self._pending.append((future, self._shard_size))
             self._pending_bytes += self._shard_size
             self._shard, self._shard_size = {}, 0
+
+    def finish_subgraph(self) -> None:
+        """Submit a shard at the subgraph boundary when using the default size."""
+        if self.max_shard_size == "subgraph":
+            self._finish_shard()
 
     @staticmethod
     @torch.no_grad()

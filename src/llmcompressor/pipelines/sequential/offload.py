@@ -171,3 +171,5 @@ def _async_offload_modules(
         else:
             settings = _get_offload_kwargs(name, module, offload_kwargs, default)
             async_writer.offload(module, settings)
+    if async_writer.streaming_save:
+        async_writer.finish_subgraph()

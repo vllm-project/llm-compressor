@@ -26,6 +26,7 @@ class IndependentPipeline(CalibrationPipeline):
         *,
         restore: bool = True,
         streaming_save: bool = False,
+        max_shard_size: int | str = "subgraph",
         output_dir: str | None = None,
         stage: str | None = None,
         save_compressed: bool = True,
@@ -40,6 +41,7 @@ class IndependentPipeline(CalibrationPipeline):
         :param restructure_handler: handler prepared before modifier initialization
         :param restore: restore temporary conversions in the final child pipeline
         :param streaming_save: enable checkpoint writes only for the final modifier
+        :param max_shard_size: streaming shard size or "subgraph"
         :param output_dir: base checkpoint directory
         :param stage: optional recipe-stage subdirectory
         :param save_compressed: whether the saved checkpoint is compressed
@@ -67,6 +69,7 @@ class IndependentPipeline(CalibrationPipeline):
                         restructure_handler,
                         restore=restore and is_last,
                         streaming_save=streaming_save and is_last,
+                        max_shard_size=max_shard_size,
                         output_dir=output_dir,
                         stage=stage,
                         save_compressed=save_compressed,

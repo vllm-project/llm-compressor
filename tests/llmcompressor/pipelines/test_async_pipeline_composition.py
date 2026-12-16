@@ -11,11 +11,12 @@ import torch.distributed as dist
 from compressed_tensors.offload import offload_module, update_offload_parameter
 from safetensors.torch import load_file, save_file
 from torch.utils.data import DataLoader
-from transformers import AutoModelForCausalLM, LlamaConfig
+from transformers import AutoModelForCausalLM, HfArgumentParser, LlamaConfig
 from transformers.utils import PushToHubMixin
 
+from llmcompressor.args import ModelArguments
 from llmcompressor.core import LifecycleCallbacks, active_session
-from llmcompressor.entrypoints.oneshot import Oneshot
+from llmcompressor.entrypoints.oneshot import Oneshot, oneshot
 from llmcompressor.modifiers import Modifier
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.pipelines.sequential.async_writer import (
@@ -27,6 +28,15 @@ from tests.testing_utils import torchrun
 class _Processor(PushToHubMixin):
     def save_pretrained(self, directory):
         (Path(directory) / "processor.marker").touch()
+
+
+@pytest.mark.parametrize("size", [None, "subgraph", "20GB", "1000"])
+def test_shard_size_argument_parses_for_command_line(size):
+    args = ["--model", "example"]
+    if size is not None:
+        args.extend(["--max_shard_size", size])
+    model_args = HfArgumentParser(ModelArguments).parse_args_into_dataclasses(args)[0]
+    assert model_args.max_shard_size == (size or "subgraph")
 
 
 class _IncrementWeights(Modifier):
@@ -187,6 +197,65 @@ def test_only_final_sequential_pass_streams_checkpoint(
     finally:
         if checkpoint := active_session().state.streaming_checkpoint_index:
             AsyncWriter.discard_index(checkpoint)
+
+
+@pytest.mark.parametrize(
+    "pipeline,max_shard_size",
+    [
+        ("sequential", None),
+        ("sequential", 1000),
+        ("sequential", "1000"),
+        ("sequential", "1KB"),
+        ("sequential", "20GB"),
+        ("basic", "subgraph"),
+        ("independent", "20GB"),
+    ],
+)
+def test_oneshot_streaming_shard_size(
+    tmp_path, composition_model, streamed_tensors, pipeline, max_shard_size
+):
+    output_dir = tmp_path / "checkpoint"
+    recipe = [_IncrementWeights(requires_calibration_data=True)]
+    if pipeline == "independent":
+        recipe.append(_IncrementWeights(requires_calibration_data=True))
+    size_args = {} if max_shard_size is None else {"max_shard_size": max_shard_size}
+    oneshot(
+        model=composition_model,
+        processor=_Processor(),
+        recipe=recipe,
+        dataset=DataLoader(
+            [{"input_ids": torch.tensor([[1, 2, 3, 4]])}], batch_size=None
+        ),
+        pipeline=pipeline,
+        streaming_save=True,
+        layerwise_compression=True,
+        output_dir=str(output_dir),
+        **size_args,
+    )
+
+    index = json.loads((output_dir / AsyncWriter.INDEX_NAME).read_text())
+    weight_map = index["weight_map"]
+    filenames = set(weight_map.values())
+    if pipeline == "sequential" and max_shard_size is None:
+        layer_shards = [
+            {path for name, path in weight_map.items() if name.startswith(prefix)}
+            for prefix in ("model.layers.0.", "model.layers.1.")
+        ]
+        assert all(len(paths) == 1 for paths in layer_shards)
+        assert layer_shards[0] != layer_shards[1]
+    elif max_shard_size in (1000, "1000", "1KB"):
+        assert len(filenames) > 1
+    else:
+        assert len(filenames) == 1
+
+    saved = {}
+    for filename in filenames:
+        tensors = load_file(output_dir / filename)
+        if max_shard_size in (1000, "1000", "1KB"):
+            size = sum(t.numel() * t.element_size() for t in tensors.values())
+            assert size <= 1000 or len(tensors) == 1
+        saved.update(tensors)
+    torch.testing.assert_close(saved, streamed_tensors, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("pipeline", ["sequential", "basic", "independent", None])

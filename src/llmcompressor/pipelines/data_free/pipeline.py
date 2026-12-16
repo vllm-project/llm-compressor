@@ -31,6 +31,7 @@ class DataFreePipeline(CalibrationPipeline):
         *,
         restore: bool = True,
         streaming_save: bool = False,
+        max_shard_size: int | str = "subgraph",
         output_dir: str | None = None,
         stage: str | None = None,
         save_compressed: bool = True,
@@ -45,6 +46,7 @@ class DataFreePipeline(CalibrationPipeline):
         :param restore: restore temporary module conversions after calibration
         :param streaming_save: accepted for composition; data-free offloads and saving
             keep their existing synchronous behavior
+        :param max_shard_size: streaming shard size (unused)
         :param output_dir: base checkpoint directory (unused)
         :param stage: optional recipe stage (unused)
         :param save_compressed: whether the saved checkpoint is compressed (unused)
