@@ -18,6 +18,13 @@ from compressed_tensors.utils import (
 from llmcompressor.modifiers.utils.pytorch_helpers import apply_loss_mask
 
 GPTQ_PRECISION = torch.float32
+# Hessians of inputs with large outlier channels are ill-conditioned. Accumulating
+# them in FP32 introduces rounding errors larger than the dampening, which leaves
+# them indefinite and forces a fallback to RTN
+HESSIAN_ACCUMULATION_PRECISION = torch.float64
+# Inputs are multiplied in chunks of tokens so that the error of each tensor
+# core product stays small relative to the accumulated Hessian
+HESSIAN_CHUNK_SIZE = 1024
 MIN_BATCHED_CHOLESKY_SIZE = 16
 
 
@@ -32,11 +39,15 @@ class FusedQuantType:
 def make_empty_hessian(
     module: torch.nn.Module, device: torch.device | None = None
 ) -> torch.Tensor:
-    """Allocate the FP32 square Hessian accumulator for a module's input width."""
+    """Allocate the FP64 square Hessian accumulator for a module's input width."""
     weight = module.weight
     num_columns = weight.shape[1]
     device = device if device is not None else weight.device
-    return torch.zeros((num_columns, num_columns), device=device, dtype=GPTQ_PRECISION)
+    return torch.zeros(
+        (num_columns, num_columns),
+        device=device,
+        dtype=HESSIAN_ACCUMULATION_PRECISION,
+    )
 
 
 def accumulate_hessian(
@@ -77,8 +88,16 @@ def accumulate_hessian(
             inp = unfold(inp).permute([1, 0, 2]).flatten(1)
 
     num_tokens += inp.shape[-1]
-    inp = math.sqrt(2) * inp.to(dtype=GPTQ_PRECISION)
-    hessian += inp.matmul(inp.t())
+    if inp.dtype in (torch.float16, torch.bfloat16) and inp.device.type == "cuda":
+        # products of 16-bit floats are exact in FP32: multiply chunks of tokens on
+        # tensor cores, which is several times faster than an FP32 matmul
+        for start in range(0, inp.shape[1], HESSIAN_CHUNK_SIZE):
+            chunk = inp[:, start : start + HESSIAN_CHUNK_SIZE]
+            product = torch.mm(chunk, chunk.t(), out_dtype=GPTQ_PRECISION)
+            hessian.add_(product, alpha=2)
+    else:
+        inp = math.sqrt(2) * inp.to(dtype=GPTQ_PRECISION)
+        hessian += inp.matmul(inp.t())
     return hessian, num_tokens
 
 
@@ -107,7 +126,7 @@ def prepare_batch(
         # a module can accumulate zero tokens, e.g. when a loss mask excludes
         # every token it saw or (for MoE experts) when it never activates
         # during calibration
-        hessian_list.append(hessian / num_tokens.clamp(min=1))
+        hessian_list.append((hessian / num_tokens.clamp(min=1)).to(GPTQ_PRECISION))
     hessians = torch.stack(hessian_list)
     del hessian_list
 
@@ -339,9 +358,15 @@ def factorize_hessian(
                 hessians[index], check_errors=False, out=(hessians[index], info)
             )
             if info.item() == 0:
+                # the inverse of an ill-conditioned Hessian may lose definiteness
                 torch.cholesky_inverse(hessians[index], out=hessians[index])
-                torch.linalg.cholesky(hessians[index], upper=True, out=hessians[index])
-            else:
+                torch.linalg.cholesky_ex(
+                    hessians[index],
+                    upper=True,
+                    check_errors=False,
+                    out=(hessians[index], info),
+                )
+            if info.item() != 0:
                 if identity is None:
                     identity = torch.eye(
                         num_columns, dtype=hessians.dtype, device=hessians.device
@@ -354,8 +379,23 @@ def factorize_hessian(
     diag.add_(damp.unsqueeze(-1))
     info = torch.empty(batch_size, dtype=torch.int32, device=hessians.device)
     torch.linalg.cholesky_ex(hessians, check_errors=False, out=(hessians, info))
+    _replace_failed_factors(hessians, info, used_rtn_fallback)
+    torch.cholesky_inverse(hessians, out=hessians)
+    # the inverse of an ill-conditioned Hessian may lose definiteness
+    torch.linalg.cholesky_ex(
+        hessians, upper=True, check_errors=False, out=(hessians, info)
+    )
+    _replace_failed_factors(hessians, info, used_rtn_fallback)
+    return hessians
+
+
+def _replace_failed_factors(
+    hessians: torch.Tensor, info: torch.Tensor, used_rtn_fallback: torch.Tensor
+):
+    """Replace failed factorizations with identity factors, marked for RTN"""
     bad = info.nonzero(as_tuple=False).flatten()
     if bad.numel():
+        num_columns = hessians.shape[-1]
         hessians.index_copy_(
             0,
             bad,
@@ -364,9 +404,6 @@ def factorize_hessian(
             ),
         )
         used_rtn_fallback[bad] = True
-    torch.cholesky_inverse(hessians, out=hessians)
-    torch.linalg.cholesky(hessians, upper=True, out=hessians)
-    return hessians
 
 
 def column_scale_window(

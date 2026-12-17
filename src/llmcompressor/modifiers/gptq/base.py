@@ -26,7 +26,7 @@ from llmcompressor.core import Event, State
 from llmcompressor.modifiers import Modifier
 from llmcompressor.modifiers.gptq.gptq_quantize import quantize_weight
 from llmcompressor.modifiers.gptq.helpers import (
-    GPTQ_PRECISION,
+    HESSIAN_ACCUMULATION_PRECISION,
     accumulate_hessian,
     assign_batches,
     make_empty_hessian,
@@ -298,7 +298,7 @@ class GPTQModifier(Modifier, QuantizationMixin):
         # the Hessian is allocated from the weight's second dimension whatever its
         # shape, see `make_empty_hessian`
         num_columns = module.weight.shape[1]
-        held = num_columns * num_columns * GPTQ_PRECISION.itemsize
+        held = num_columns * num_columns * HESSIAN_ACCUMULATION_PRECISION.itemsize
 
         # batched_quantization="auto" sizes batches to the memory left over at
         # compression time, so only a batch of one module has to fit

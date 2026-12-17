@@ -272,11 +272,11 @@ def test_estimate_sequential_memory(batched_quantization):
     )
     modifier.initialize(State(model=model))
 
-    # fp32 Hessian of the input width, and the activation ordering peak:
+    # fp64 Hessian of the input width, and the fp32 activation ordering peak:
     # (3 * 256 * 256 + 2 * 128 * 256) * 4 bytes for one module
     batch_size = 4 if batched_quantization == 4 else 1
     held, scratch = modifier.estimate_sequential_memory(model[0], num_tokens=64)
-    assert held == 256 * 256 * 4
+    assert held == 256 * 256 * 8
     assert scratch == batch_size * (3 * 256 * 256 + 2 * 128 * 256) * 4
 
     assert modifier.estimate_sequential_memory(model[1], 64) == (0, 0)  # ignored
@@ -293,7 +293,7 @@ def test_estimate_sequential_memory_non_2d_weights():
     # and the quantization peak of the weight flattened to [128, 64 * 3 * 3]
     model[0].weight = torch.nn.Parameter(torch.zeros(128, 64, 3, 3))
     held, scratch = modifier.estimate_sequential_memory(model[0], num_tokens=64)
-    assert held == 64 * 64 * 4
+    assert held == 64 * 64 * 8
     assert scratch == (3 * 576 * 576 + 2 * 128 * 576) * 4
 
 
