@@ -314,6 +314,49 @@ def test_topological_partition_multiple_targets():
     assert len(topological_partition(gm, targets, 2)) == 4
 
 
+class DummyModelSiblingTargets(torch.nn.Module):
+    """
+    Fan-out pattern analogous to an MoE layer: several sibling targets share one
+    input, and each target's output is immediately consumed by its own user
+    before the next target runs in the traced order.
+    """
+
+    def __init__(self, num_experts: int = 3):
+        super().__init__()
+        self.experts = torch.nn.ModuleList(
+            torch.nn.Linear(10, 10) for _ in range(num_experts)
+        )
+        self.users = torch.nn.ModuleList(
+            torch.nn.Linear(10, 10) for _ in range(num_experts)
+        )
+
+    def forward(self, x):
+        outputs = []
+        for expert, user in zip(self.experts, self.users):
+            outputs.append(user(expert(x)))
+        return torch.cat(outputs, dim=-1)
+
+
+def test_topological_partition_visits_ready_nodes_in_traced_order():
+    with skip_weights_initialize():
+        model = DummyModelSiblingTargets(num_experts=3)
+
+    gm = torch.fx.symbolic_trace(model)
+    targets = set(model.experts)
+
+    partitions = topological_partition(gm, targets)
+    # each expert is immediately followed by its own user, so the expert's
+    # output does not need to stay cached while the other experts run. Under
+    # breadth-first visiting, every expert would land in earlier partitions
+    # than every user, keeping all expert outputs alive at once.
+    assert [[node.name for node in partition] for partition in partitions] == [
+        ["x"],
+        ["experts_0", "users_0"],
+        ["experts_1", "users_1"],
+        ["experts_2", "users_2", "cat", "output"],
+    ]
+
+
 def test_topological_partition_invalid():
     with skip_weights_initialize():
         model = DummyModelMultipleSequentialLayers()
