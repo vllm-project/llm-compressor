@@ -243,9 +243,9 @@ def test_zaya_vllm_parity(tmp_path: Path):
     torch.accelerator.empty_cache()
 
     # 2. Outputs from Custom Modeling Package
-    tokenizer = AutoTokenizer.from_pretrained(tmp_path)
     device = _get_device()
     with load_context(ZayaForCausalLM):
+        tokenizer = AutoTokenizer.from_pretrained(tmp_path)
         hf_model = ZayaForCausalLM.from_pretrained(
             tmp_path, dtype=torch.bfloat16, device_map=device
         ).eval()
