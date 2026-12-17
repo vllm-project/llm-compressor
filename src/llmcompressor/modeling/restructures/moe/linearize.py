@@ -154,7 +154,7 @@ def linearize_moe(model: PreTrainedModel):
         "https://docs.vllm.ai/projects/llm-compressor/en/latest/developer-tutorials/add-moe-support"  # noqa: E501
     )
 
-    from llmcompressor.pipelines.sequential.offload import offload_modules
+    from llmcompressor.pipelines.sequential.offload import subgraph_offload_modules
 
     # The standalone path owns dispatch; the converters only restructure tensors.
     # Process one experts tree at a time, leaving other layers offloaded.
@@ -165,7 +165,9 @@ def linearize_moe(model: PreTrainedModel):
                 module, getattr(model, "config", None)
             )
         if str(offload_kwargs["offload_device"]) != "meta":
-            offload_modules(dict(target.named_modules()), {"": offload_kwargs})
+            subgraph_offload_modules(
+                dict(target.named_modules()), {"": offload_kwargs}, async_offload=False
+            )
         model = replace_module_references(model, module, target)
     return model
 

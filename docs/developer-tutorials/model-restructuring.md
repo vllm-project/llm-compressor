@@ -43,7 +43,7 @@ from llmcompressor.modeling.restructures import (
 )
 from llmcompressor.pipelines.sequential.offload import (
     onload_and_restructure_modules,
-    offload_modules,
+    subgraph_offload_modules,
     subgraph_stage_modules,
 )
 ```
@@ -87,10 +87,10 @@ weight values belong in source conversion.
 
 ## Sequential lifecycle
 
-The following pseudocode uses synchronous `offload_modules` and omits activation
+The following pseudocode uses synchronous `subgraph_offload_modules` and omits activation
 caching, error propagation, and recipe details, but preserves the lifecycle order.
-The sequential pipeline batches final offloads through its writer and closes it
-before `calibration_end()`.
+The sequential pipeline batches final offloads through its writer, flushes before
+`calibration_end()`, and closes after offloading persistent modules.
 
 ```python
 # Oneshot preparation: configure source caches before making meta placeholders.
@@ -118,11 +118,12 @@ for subgraph in subgraphs:
     propagate_if_requested(subgraph)
     compress_if_requested(modules)
     handler.restore_modules(modules)
-    offload_modules(modules, offload_settings)
+    subgraph_offload_modules(modules, offload_settings, async_offload=False)
 
-handler.restore_modules(persistent)
-offload_modules(persistent, persistent_offload)
 calibration_end()
+compress_if_requested(persistent)
+handler.restore_modules(persistent)
+subgraph_offload_modules(persistent, persistent_offload, async_offload=False)
 ```
 
 Persistent modules supply state outside traced subgraphs, such as direct root

@@ -34,6 +34,7 @@ def _offload(model, writer, directory, destination="disk"):
             }
         },
         writer,
+        async_offload=True,
     )
 
 

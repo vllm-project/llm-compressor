@@ -36,7 +36,6 @@ __all__ = [
     "subgraph_stage_modules",
     "onload_and_restructure_modules",
     "subgraph_offload_modules",
-    "offload_modules",
 ]
 
 
@@ -132,25 +131,39 @@ def _get_offload_kwargs(
     return settings
 
 
-def offload_modules(
+def subgraph_offload_modules(
     modules: dict[str, Module],
     offload_kwargs: dict[str, dict],
+    async_writer: AsyncWriter | None = None,
     default: dict | None = None,
+    *,
+    async_offload: bool = False,
 ) -> None:
-    """Synchronous CT offloading used by data-free execution and restructuring."""
+    """Offload synchronously, or use the writer when async_offload is set."""
+    if async_offload:
+        assert async_writer is not None, "async_offload requires an AsyncWriter"
+        _async_offload_modules(modules, offload_kwargs, async_writer, default)
+    else:
+        _sync_offload_modules(modules, offload_kwargs, default)
+
+
+def _sync_offload_modules(
+    modules: dict[str, Module],
+    offload_kwargs: dict[str, dict],
+    default: dict | None,
+) -> None:
     for name, module in modules.items():
         offload_module(
             module, **_get_offload_kwargs(name, module, offload_kwargs, default)
         )
 
 
-def subgraph_offload_modules(
+def _async_offload_modules(
     modules: dict[str, Module],
     offload_kwargs: dict[str, dict],
     async_writer: AsyncWriter,
-    default: dict | None = None,
+    default: dict | None,
 ) -> None:
-    """Offload subgraph tensors through the pipeline's background disk writer."""
     with async_writer.batch():
         for name, module in modules.items():
             settings = _get_offload_kwargs(name, module, offload_kwargs, default)

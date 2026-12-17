@@ -310,6 +310,7 @@ class SequentialPipeline(CalibrationPipeline):
                     subgraph_modules,
                     offload_kwargs,
                     async_writer=async_writer,
+                    async_offload=True,
                 )
                 #######################
                 #### END OF ONLOAD ####
@@ -330,6 +331,7 @@ class SequentialPipeline(CalibrationPipeline):
                 persistent_modules,
                 persistent_offload_kwargs,
                 async_writer=async_writer,
+                async_offload=True,
             )
             # Finish persistent-module writes before later pipelines read caches.
             async_writer.close()
