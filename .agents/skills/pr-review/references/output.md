@@ -5,6 +5,7 @@ A review is one `review.json` file. `scripts/review_payload.py` checks it and tu
 ```json
 {
   "version": 1,
+  "model": "<the model that wrote this review>",
   "pr": 1234,
   "summary": "",
   "findings": [
@@ -16,6 +17,7 @@ A review is one `review.json` file. `scripts/review_payload.py` checks it and tu
 ```
 
 - `pr` is the number of the PR in the context directory; a review for any other PR is refused.
+- `model` is the name of the model that reviewed the PR, as that model is known to its users; it is named in the review footer. Leave out any routing or gateway prefix in front of the name. A draft without a `model` is refused.
 - `summary` is markdown and usually empty: it holds only what no finding can (see the rubric). It is posted only when at least one finding survives.
 - `body` is markdown: the comment as the author first reads it. `detail` is optional markdown, posted under the body in a collapsed section (see the rubric for what goes where).
 - A finding about the PR as a whole (description, contribution rules, splitting) has no `file` or `line`. It goes into the review body.

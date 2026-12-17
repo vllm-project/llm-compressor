@@ -19,7 +19,8 @@ Enforced here so every caller gets the same rules:
 - a finding's `detail` is posted under its body in a collapsed section;
 - `path:line` references to changed files become permalinks at the
   reviewed head;
-- the body ends with a link to the skill at the commit that produced it.
+- the body ends with the model that reviewed the PR and a link to the
+  skill at the commit that produced it.
 
 Exits with status 3 and prints nothing when no finding survives: clean PRs
 get no review.
@@ -121,6 +122,12 @@ def _validate(review: dict) -> None:
         )
     if not isinstance(review.get("summary"), str):
         raise SystemExit("review_payload: review.json needs a string `summary`")
+    model = review.get("model")
+    if not isinstance(model, str) or not model.strip():
+        raise SystemExit(
+            "review_payload: review.json needs a `model`, the name of the model "
+            "that reviewed the PR"
+        )
     for i, finding in enumerate(review.get("findings", [])):
         if not isinstance(finding.get("confidence"), int):
             raise SystemExit(f"review_payload: finding {i} needs an int `confidence`")
@@ -281,7 +288,10 @@ def build_payload(
     counts.update(inline=len(comments), in_body=len(in_body))
 
     skill_url = f"https://github.com/{repo}/tree/{skill_ref}/{skill_path.strip('/')}"
-    footer = f"Review criteria: [`pr-review` skill @ `{skill_ref[:12]}`]({skill_url})"
+    footer = (
+        f"Reviewed by `{review['model'].strip()}` · "
+        f"Review criteria: [`pr-review` skill @ `{skill_ref[:12]}`]({skill_url})"
+    )
     if byline:
         footer = f"{byline} · {footer}"
     # The summary is often empty: the findings then stand on their own.
