@@ -36,8 +36,8 @@ with load_context():
         max_memory={"cpu": "500GiB"},
         offload_folder="offload_folder",
     )
+    tokenizer = AutoTokenizer.from_pretrained("RedHatAI/DeepSeek-V4-Flash-BF16")
 
-tokenizer = AutoTokenizer.from_pretrained("RedHatAI/DeepSeek-V4-Flash-BF16")
 
 # Select calibration dataset.
 DATASET_ID = "HuggingFaceH4/ultrachat_200k"

@@ -24,7 +24,7 @@ with load_context():
         max_memory={"cpu": "500GiB"},
         offload_folder="offload_folder",
     )
-tokenizer = AutoTokenizer.from_pretrained(model_id)
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
 
 # Configure the quantization algorithm to run.
 recipe = QuantizationModifier(

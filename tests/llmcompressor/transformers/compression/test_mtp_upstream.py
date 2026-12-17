@@ -265,7 +265,7 @@ def test_mtp_copy_uses_backbone_hub_revision(tmp_path, entrypoint):
         ),
         patch(
             "llmcompressor.transformers.compression.compressed_tensors_utils."
-            "copy_python_files_from_model_cache",
+            "copy_files_from_model_cache",
         ),
     ):
         if entrypoint == "helper":

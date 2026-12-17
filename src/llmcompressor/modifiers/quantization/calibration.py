@@ -17,6 +17,7 @@ from loguru import logger
 from torch.nn import Module
 
 from llmcompressor.observers import Observer
+from llmcompressor.observers.base import ObserverKwargs
 
 __all__ = [
     "materialize_qparams",
@@ -45,7 +46,7 @@ def materialize_qparams(module: Module, device: torch.device) -> None:
         base_name, _, suffix = name.partition("_")
         if (
             base_name not in ("input", "weight", "output", "q", "k", "v")
-            or suffix not in ("scale", "global_scale", "zero_point")
+            or suffix not in ("scale", "global_scale", "zero_point", "codebook")
             or not current_tensor.is_meta
         ):
             continue
@@ -62,6 +63,8 @@ def materialize_qparams(module: Module, device: torch.device) -> None:
 def initialize_observer(
     module: Module,
     base_name: str,
+    *,
+    observer_kwargs: ObserverKwargs | None = None,
 ):
     """
     Initialize observer module and attach as submodule.
@@ -73,8 +76,12 @@ def initialize_observer(
 
     :param module: torch.nn.Module that the observer is being attached to
     :param base_name: str used to name the observer attribute
+    :param observer_kwargs: resolved observer keyword arguments
 
     """
+    if observer_kwargs is None:
+        observer_kwargs = {}
+
     if base_name == "weight":
         arg_name = "weights"
     elif base_name == "output":
@@ -85,7 +92,11 @@ def initialize_observer(
     args: QuantizationArgs = getattr_chain(
         module, f"quantization_scheme.{arg_name}", None
     )
-    if args is None or args.dynamic is True:
+    if args is None:
+        return
+    if args.dynamic is True:
+        if base_name == "weight":
+            raise ValueError("Dynamic weight quantization cannot use an observer")
         return
 
     observer = args.observer
@@ -108,10 +119,11 @@ def initialize_observer(
             log_once=True,
         )
 
-    if args is not None and args.dynamic is not True:
-        observer = Observer.load_from_registry(observer, base_name=base_name, args=args)
-        module.register_module(f"{base_name}_observer", observer)
-        observer.attach(module)
+    observer = Observer.load_from_registry(
+        observer, base_name=base_name, args=args, **observer_kwargs
+    )
+    module.register_module(f"{base_name}_observer", observer)
+    observer.attach(module)
 
 
 def _is_module_collection(value: Any) -> bool:
@@ -262,12 +274,6 @@ def freeze_module_quantization(module: Module):
         # no quantization scheme nothing to do
         return
 
-    if module.quantization_status in (
-        QuantizationStatus.FROZEN,
-        QuantizationStatus.COMPRESSED,
-    ):
-        return
-
     # remove observers
     for name in ("input", "weight", "output", "q", "k", "v"):
         obs_name = f"{name}_observer"
@@ -275,7 +281,8 @@ def freeze_module_quantization(module: Module):
             getattr(module, obs_name).detach(module)
             delattr(module, obs_name)
 
-    module.quantization_status = QuantizationStatus.FROZEN
+    if module.quantization_status != QuantizationStatus.COMPRESSED:
+        module.quantization_status = QuantizationStatus.FROZEN
 
 
 def reset_quantization_status(model: Module):

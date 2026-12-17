@@ -17,6 +17,7 @@ from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
+from compressed_tensors import ModelCompressor
 from compressed_tensors.base import (
     QUANTIZATION_CONFIG_NAME,
     QUANTIZATION_METHOD,
@@ -340,9 +341,6 @@ class Oneshot:
             session.state.layerwise_decompression = (
                 self.dataset_args.layerwise_decompression
             )
-            session.state.layerwise_compression = (
-                self.dataset_args.layerwise_compression
-            )
 
             session.initialize(
                 model=self.model,
@@ -368,6 +366,11 @@ class Oneshot:
             )
 
         session.finalize()
+        # Pipeline compression also runs when the caller doesn't save the model.
+        if self.dataset_args.layerwise_compression:
+            ModelCompressor.from_pretrained_model(self.model).add_decompress_hook(
+                self.model
+            )
 
     def validate_model(self, model: PreTrainedModel):
         """
@@ -568,8 +571,8 @@ def oneshot(
         is 0 (safe for low CPU/GPU memory). Set to 2 or more for faster calibration if
         you have sufficient RAM. Custom data collators may not work with
         multiprocessing.
-    :param min_tokens_per_module: Minimum percentage of tokens per
-        module, relevant for MoE models.
+    :param min_tokens_per_module: Deprecated and has no effect. Will be removed in
+        a future release.
     :param moe_calibrate_all_experts: Whether to calibrate all experts during MoE
         model calibration. When True, all experts will see all tokens during
         calibration, ensuring proper quantization statistics. When False, only

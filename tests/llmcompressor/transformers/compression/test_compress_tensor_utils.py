@@ -15,9 +15,10 @@ from compressed_tensors.quantization import (
     quantize,
 )
 from torch import nn
-from transformers import AutoModelForCausalLM
+from transformers import AutoModelForCausalLM, LlamaConfig, LlamaForCausalLM
 
 from llmcompressor import oneshot
+from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.transformers.compression.compressed_tensors_utils import (
     modify_save_pretrained,
     suspend_distributed_timeout,
@@ -107,6 +108,39 @@ def test_model_reload_gpu(offload, dtype, tie_word_embeddings, device, tmp_path)
     test_model_reload(offload, dtype, tie_word_embeddings, device, tmp_path)
 
 
+def test_save_copies_generation_config(tmp_path):
+    """The generation config is copied byte-for-byte from the base model.
+
+    Transformers regenerates ``generation_config.json`` on save, which can
+    reorder fields or drop those matching defaults. The wrapped save must
+    instead preserve the original file exactly.
+    """
+    source_dir = tmp_path / "source"
+    model = LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size=128,
+            hidden_size=64,
+            intermediate_size=128,
+            num_hidden_layers=1,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+        )
+    )
+    model.save_pretrained(source_dir)
+
+    # compact formatting plus a default-valued field, neither of which would
+    # survive transformers re-serialization
+    generation_config = '{"do_sample": false, "max_new_tokens": 64}'
+    (source_dir / "generation_config.json").write_text(generation_config)
+
+    model = AutoModelForCausalLM.from_pretrained(source_dir)
+    modify_save_pretrained(model)
+    model.save_pretrained(tmp_path / "destination")
+
+    saved = (tmp_path / "destination" / "generation_config.json").read_text()
+    assert saved == generation_config
+
+
 def _saved_weight_keys(save_path):
     """Return the set of tensor names actually written to disk."""
     import json
@@ -121,6 +155,42 @@ def _saved_weight_keys(save_path):
 
     with safe_open(os.path.join(save_path, "model.safetensors"), framework="pt") as f:
         return set(f.keys())
+
+
+def test_dense_save_removes_packed_weight_metadata(tmp_path):
+    """Dense saves should not retain tensors used only by packed weights."""
+    source = tmp_path / "source"
+    source.mkdir()
+    model = LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size=128,
+            hidden_size=128,
+            intermediate_size=256,
+            num_hidden_layers=1,
+            num_attention_heads=4,
+            num_key_value_heads=4,
+            max_position_embeddings=64,
+        )
+    ).eval()
+    model.config.save_pretrained(source)
+    model.config.name_or_path = str(source)
+    model.name_or_path = str(source)
+
+    oneshot(
+        model=model,
+        recipe=QuantizationModifier(scheme="W4A16", ignore=["lm_head"]),
+        layerwise_compression=True,
+    )
+    assert hasattr(model.model.layers[0].self_attn.q_proj, "weight_packed")
+
+    save_path = tmp_path / "dense"
+    model.save_pretrained(save_path, save_compressed=False)
+
+    saved_keys = _saved_weight_keys(save_path)
+    assert "model.layers.0.self_attn.q_proj.weight" in saved_keys
+    assert not any(
+        key.endswith(("weight_packed", "weight_shape")) for key in saved_keys
+    )
 
 
 @pytest.mark.parametrize("offload", [False, True])

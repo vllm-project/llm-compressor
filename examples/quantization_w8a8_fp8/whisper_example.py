@@ -11,8 +11,8 @@ MODEL_ID = "openai/whisper-large-v2"
 # Load model.
 with load_context(WhisperForConditionalGeneration):
     model = WhisperForConditionalGeneration.from_pretrained(MODEL_ID)
+    processor = AutoProcessor.from_pretrained(MODEL_ID)
 model.config.forced_decoder_ids = None
-processor = AutoProcessor.from_pretrained(MODEL_ID)
 processor.tokenizer.set_prefix_tokens(language="en", task="transcribe")
 
 # Configure the quantization algorithm and scheme.

@@ -31,6 +31,9 @@ from llmcompressor.pytorch.model_load.helpers import parse_dtype
 from llmcompressor.transformers.compression.compressed_tensors_utils import (
     modify_save_pretrained,
 )
+from llmcompressor.transformers.compression.processor_utils import (
+    modify_save_pretrained as modify_processor_save_pretrained,
+)
 from llmcompressor.typing import Processor
 from llmcompressor.utils import untie_word_embeddings
 
@@ -91,6 +94,11 @@ def pre_process(
 
     # wrap model.save_pretrained
     modify_save_pretrained(model_args.model)
+
+    # wrap processor.save_pretrained to preserve the original
+    # tokenizer/processor files on save
+    if hasattr(model_args.processor, "save_pretrained"):
+        modify_processor_save_pretrained(model_args.processor)
 
 
 def post_process(

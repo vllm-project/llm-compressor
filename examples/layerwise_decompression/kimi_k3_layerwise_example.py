@@ -46,7 +46,7 @@ with load_context(KimiK3ForConditionalGeneration):
         dtype="auto",
         trust_remote_code=True,
     )
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, trust_remote_code=True)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, trust_remote_code=True)
 
 ds = load_dataset(DATASET_ID, split=f"{DATASET_SPLIT}[:{NUM_CALIBRATION_SAMPLES}]")
 ds = ds.shuffle(seed=42)
@@ -96,7 +96,6 @@ oneshot(
     ],  # Determines what is selected for subgraphs
     sequential_targets_per_subgraph=1,  # Number of targets for subgraph
     layerwise_decompression=True,
-    layerwise_compression=True,
 )
 
 SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4"
