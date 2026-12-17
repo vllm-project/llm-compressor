@@ -19,14 +19,15 @@ from safetensors.torch import save_file
 
 
 class AsyncWriter:
-    """Own CPU snapshots and disk writes for one sequential pipeline call.
+    """Offload modules while writing their disk caches in the background.
 
-    D2H copies and CPU offloading finish on the calling thread. The worker writes
-    immutable CPU snapshots to CT cache files. Closing the writer finishes the
-    files before later callbacks or pipelines read the ordinary offload caches.
+    For disk offloads, the calling thread synchronously copies each module's
+    tensors into independent CPU snapshots and submits them as one task. A single
+    executor worker writes the tasks while the pipeline continues. CPU offloads
+    are handled by CT directly.
 
-    :param max_pending_bytes: Maximum snapshot bytes being written or queued.
-        A module larger than the limit is allowed when no writes are pending.
+    :param max_pending_bytes: Budget for submitted snapshot bytes. A module
+        larger than the budget is allowed when no writes are pending.
     """
 
     def __init__(self, max_pending_bytes: int = 1024**3):
@@ -37,6 +38,8 @@ class AsyncWriter:
         self._executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="llmc-writer"
         )
+        # The executor owns the work queue. These futures track submitted tasks
+        # and their snapshot sizes, including completed tasks not yet awaited.
         self._pending: deque[tuple[Future, int]] = deque()
         self._pending_bytes = 0
         self._max_pending_bytes = max_pending_bytes
@@ -44,6 +47,7 @@ class AsyncWriter:
         self.closed = False
 
     def _wait(self) -> None:
+        """Wait for the oldest write and release its accounted snapshot bytes."""
         future, size = self._pending.popleft()
         try:
             future.result()
@@ -51,12 +55,16 @@ class AsyncWriter:
             self._error = self._error or error
         finally:
             self._pending_bytes -= size
-        # Other ranks must reach the pipeline's completion collective too.
+        # Distributed ranks report errors together in flush().
         if self._error is not None and not is_distributed():
             raise RuntimeError("Asynchronous offload failed") from self._error
 
     def _wait_for_capacity(self, size: int) -> None:
-        """Wait for room before allocating another module's snapshots."""
+        """Wait before copying a module if its snapshots would exceed the budget.
+
+        Finished tasks remain accounted for until awaited. An oversized module
+        can proceed after all earlier tasks have finished.
+        """
         while self._pending and self._pending_bytes + size > self._max_pending_bytes:
             self._wait()
 
@@ -68,11 +76,10 @@ class AsyncWriter:
     def offload(self, module: torch.nn.Module, settings: dict) -> None:
         """Offload direct parameters and buffers into ordinary CT caches.
 
-        CT handles CPU offloading synchronously, including shared-memory setup
-        across ranks. For disk, take synchronous CPU snapshots and queue only the
-        file writes. Cache installation and metadata exchange stay on this thread.
-
-        Flush or close before reading disk-backed caches.
+        CT handles non-disk offloads synchronously. For disk, the source rank
+        creates CPU snapshots and submits their writes; all ranks install CT
+        caches and exchange metadata on the calling thread. These caches can
+        point to files that are not written yet, so flush or close before reading.
         """
         destination = str(settings["offload_device"])
         if destination != "disk":
@@ -80,7 +87,8 @@ class AsyncWriter:
             return
         size = 0
         if self.is_source:
-            # Count each occurrence: even aliases get separate CPU snapshots.
+            # Check the budget before copying. Aliases count separately because
+            # each occurrence gets its own snapshot.
             size = sum(
                 tensor.numel() * tensor.element_size()
                 for mapping in (module._parameters, module._buffers)
@@ -105,14 +113,12 @@ class AsyncWriter:
                     continue
 
                 snapshot = self._snapshot(tensor)
-                # Register the final file location so DiskCache accepts the meta
-                # handle without writing data on this thread.
+                # Register the file location before installing the CT cache, so
+                # it accepts this meta handle without writing on the calling thread.
                 handle = send_tensors(tensor, device="meta")
                 path = Path(DiskCache._get_ct_file_path(directory, handle))
-                # Keep the snapshot until the worker writes it.
                 tensors_to_offload.append((path, {"weight": snapshot}))
 
-                # update cache info
                 DiskCache.index[handle] = {
                     "safetensors_file": str(path),
                     "weight_name": "weight",
@@ -120,7 +126,8 @@ class AsyncWriter:
                 }
                 mapping[name] = handle
 
-        # Start writing while the caller continues offloading the subgraph.
+        # Submit immediately; the executor runs this task when its worker is free.
+        # The future lets us enforce the byte budget and wait at pipeline boundaries.
         if tensors_to_offload:
             future = self._executor.submit(self._write_offloads, tensors_to_offload)
             self._pending.append((future, size))
@@ -133,11 +140,15 @@ class AsyncWriter:
     @staticmethod
     @torch.no_grad()
     def _write_offloads(tensors_to_offload) -> None:
+        """Write one module's CPU snapshots on the executor worker."""
         for path, tensors in tensors_to_offload:
             save_file(tensors, path, metadata={"format": "pt"})
 
     def flush(self) -> None:
-        """Finish queued writes before callbacks read offload caches."""
+        """Wait for writes before reading caches and report errors across ranks.
+
+        All distributed ranks must call this, even those without queued writes.
+        """
         while self._pending:
             self._wait()
         message = str(self._error) if self._error is not None else None
@@ -151,7 +162,7 @@ class AsyncWriter:
             ) from self._error
 
     def close(self) -> None:
-        """Finish file writes before any later pipeline reads."""
+        """Flush pending writes and shut down the worker."""
         if self.closed:
             return
         try:
@@ -161,6 +172,7 @@ class AsyncWriter:
             self.closed = True
 
     def abort(self) -> None:
+        """Close without replacing an existing pipeline exception."""
         try:
             self.close()
         except Exception:
@@ -173,8 +185,4 @@ class AsyncWriter:
         if exc_value is not None:
             self.abort()
         else:
-            try:
-                self.close()
-            except BaseException:
-                self.abort()
-                raise
+            self.close()

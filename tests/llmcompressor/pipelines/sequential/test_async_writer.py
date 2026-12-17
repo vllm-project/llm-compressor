@@ -147,6 +147,24 @@ def test_flush_makes_caches_readable_and_accepts_later_writes(tmp_path, monkeypa
         writer.abort()
 
 
+@pytest.mark.parametrize("pipeline_fails", [False, True])
+def test_context_closes_after_write_failure(tmp_path, monkeypatch, pipeline_fails):
+    def fail(*args):
+        raise OSError("injected write failure")
+
+    monkeypatch.setattr(AsyncWriter, "_write_offloads", staticmethod(fail))
+    writer = AsyncWriter()
+    message = "pipeline failure" if pipeline_fails else "Asynchronous offload failed"
+    with pytest.raises(RuntimeError, match=message) as error:
+        with writer:
+            _offload(torch.nn.Linear(4, 4), writer, tmp_path)
+            if pipeline_fails:
+                raise RuntimeError("pipeline failure")
+    assert writer.closed
+    if not pipeline_fails:
+        assert isinstance(error.value.__cause__, OSError)
+
+
 @pytest.mark.parametrize("destination", ["cpu", "disk"])
 def test_offloading_leaves_ordinary_mutable_ct_caches(tmp_path, destination):
     model = torch.nn.Linear(4, 4)
