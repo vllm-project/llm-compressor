@@ -64,13 +64,13 @@ def test_restructured_checkpoint_matches_calibrated_model(
             )
 
     submitted = []
-    write = AsyncWriter._write_atomically
+    write = AsyncWriter._write_offloads
 
-    def track_submit(path, tensors):
-        submitted.append(path)
-        return write(path, tensors)
+    def track_submit(tensors_to_offload):
+        submitted.extend(path for path, _ in tensors_to_offload)
+        return write(tensors_to_offload)
 
-    monkeypatch.setattr(AsyncWriter, "_write_atomically", staticmethod(track_submit))
+    monkeypatch.setattr(AsyncWriter, "_write_offloads", staticmethod(track_submit))
     output_dir = tmp_path / "checkpoint"
     run = Oneshot(
         model=model,

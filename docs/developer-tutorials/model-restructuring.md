@@ -89,7 +89,7 @@ weight values belong in source conversion.
 
 The following pseudocode uses synchronous `subgraph_offload_modules` and omits activation
 caching, error propagation, and recipe details, but preserves the lifecycle order.
-The sequential pipeline batches final offloads through its writer, flushes before
+The sequential pipeline submits final offloads through its writer, flushes before
 `calibration_end()`, and closes after offloading persistent modules.
 
 ```python

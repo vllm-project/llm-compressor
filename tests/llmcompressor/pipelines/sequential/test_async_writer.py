@@ -40,14 +40,14 @@ def _offload(model, writer, directory, destination="disk"):
 
 def test_writer_owns_stable_snapshots_until_serialization(tmp_path, monkeypatch):
     started, release = threading.Event(), threading.Event()
-    write = AsyncWriter._write_atomically
+    write = AsyncWriter._write_offloads
 
     def delayed_write(*args):
         started.set()
         assert release.wait(timeout=10)
         write(*args)
 
-    monkeypatch.setattr(AsyncWriter, "_write_atomically", staticmethod(delayed_write))
+    monkeypatch.setattr(AsyncWriter, "_write_offloads", staticmethod(delayed_write))
     model = torch.nn.Linear(4, 4)
     model.register_buffer("scratch", torch.arange(4.0), persistent=False)
     original = model.weight
@@ -76,16 +76,53 @@ def test_writer_owns_stable_snapshots_until_serialization(tmp_path, monkeypatch)
         writer.abort()
 
 
+def test_writing_starts_before_next_module_is_offloaded(tmp_path, monkeypatch):
+    started = threading.Event()
+    write = AsyncWriter._write_offloads
+    first, second = torch.nn.Linear(4, 4), torch.nn.Linear(4, 4)
+    expected = [module.weight.detach().clone() for module in (first, second)]
+    writer = AsyncWriter()
+    offload = writer.offload
+
+    def record_write(*args):
+        started.set()
+        write(*args)
+
+    def wait_before_second(module, settings):
+        if module is second:
+            assert started.wait(timeout=5)
+        offload(module, settings)
+
+    monkeypatch.setattr(AsyncWriter, "_write_offloads", staticmethod(record_write))
+    monkeypatch.setattr(writer, "offload", wait_before_second)
+    with writer:
+        subgraph_offload_modules(
+            {"first": first, "second": second},
+            {
+                "": {
+                    "onload_device": "cpu",
+                    "offload_device": "disk",
+                    "offload_dir": tmp_path,
+                }
+            },
+            writer,
+            async_offload=True,
+        )
+
+    for module, weight in zip((first, second), expected):
+        torch.testing.assert_close(module.weight, weight)
+
+
 def test_flush_makes_caches_readable_and_accepts_later_writes(tmp_path, monkeypatch):
     started, release = threading.Event(), threading.Event()
-    write = AsyncWriter._write_atomically
+    write = AsyncWriter._write_offloads
 
     def delayed_write(*args):
         started.set()
         assert release.wait(timeout=10)
         write(*args)
 
-    monkeypatch.setattr(AsyncWriter, "_write_atomically", staticmethod(delayed_write))
+    monkeypatch.setattr(AsyncWriter, "_write_offloads", staticmethod(delayed_write))
     first, second = torch.nn.Linear(4, 4), torch.nn.Linear(4, 4)
     expected_first = first.weight.detach().clone()
     expected_second = second.weight.detach().clone()
@@ -125,32 +162,106 @@ def test_offloading_leaves_ordinary_mutable_ct_caches(tmp_path, destination):
     torch.testing.assert_close(model.bias, torch.ones(4))
 
 
-def test_backpressure_precedes_next_subgraph_snapshot(tmp_path, monkeypatch):
+def test_backpressure_precedes_next_module_snapshot(tmp_path, monkeypatch):
     started, release = threading.Event(), threading.Event()
-    write = AsyncWriter._write_atomically
+    write = AsyncWriter._write_offloads
 
     def delayed(*args):
         started.set()
         assert release.wait(timeout=10)
         write(*args)
 
-    monkeypatch.setattr(AsyncWriter, "_write_atomically", staticmethod(delayed))
-    writer = AsyncWriter(max_queued_batches=1)
+    monkeypatch.setattr(AsyncWriter, "_write_offloads", staticmethod(delayed))
+    writer = AsyncWriter(max_pending_bytes=160)
     try:
-        for index in range(2):
-            _offload(torch.nn.Linear(4, 4), writer, tmp_path / str(index))
+        # Three 16-byte modules fit even while the first write is blocked.
+        for index in range(3):
+            _offload(torch.nn.Linear(2, 2, bias=False), writer, tmp_path / str(index))
         assert started.wait(timeout=5)
-        next_module = torch.nn.Linear(4, 4)
+        # A 128-byte module would exceed the 160-byte budget.
+        next_module = torch.nn.Linear(8, 4, bias=False)
+        next_weight = next_module.weight
+        snapshot_started = threading.Event()
+        snapshot = writer._snapshot
+
+        def record_snapshot(tensor):
+            if tensor is next_weight:
+                snapshot_started.set()
+            return snapshot(tensor)
+
+        monkeypatch.setattr(writer, "_snapshot", record_snapshot)
         with ThreadPoolExecutor(max_workers=1) as executor:
-            future = executor.submit(_offload, next_module, writer, tmp_path / "next")
             try:
+                # Modules without tensors do not need a slot in the write queue.
+                empty = executor.submit(
+                    _offload, torch.nn.Identity(), writer, tmp_path / "empty"
+                )
+                empty.result(timeout=5)
+                future = executor.submit(
+                    _offload, next_module, writer, tmp_path / "next"
+                )
                 with pytest.raises(TimeoutError):
                     future.result(timeout=0.1)
+                assert not snapshot_started.is_set()
                 assert not isinstance(next_module._parameters, (CPUCache, DiskCache))
             finally:
                 release.set()
             future.result(timeout=5)
+        assert snapshot_started.is_set()
         writer.close()
+    finally:
+        release.set()
+        writer.abort()
+
+
+def test_oversized_module_can_offload_on_its_own(tmp_path):
+    model = torch.nn.Linear(4, 4)
+    expected = model.weight.detach().clone()
+    with AsyncWriter(max_pending_bytes=1) as writer:
+        _offload(model, writer, tmp_path)
+    torch.testing.assert_close(model.weight, expected)
+
+
+@pytest.mark.parametrize("shared_kind", ["parameter", "buffer"])
+def test_shared_tensors_get_distinct_offload_files(tmp_path, monkeypatch, shared_kind):
+    started, release = threading.Event(), threading.Event()
+    write = AsyncWriter._write_offloads
+
+    def delayed_write(*args):
+        started.set()
+        assert release.wait(timeout=10)
+        write(*args)
+
+    monkeypatch.setattr(AsyncWriter, "_write_offloads", staticmethod(delayed_write))
+    first, second = torch.nn.Linear(4, 4, bias=False), torch.nn.Linear(4, 4, bias=False)
+    if shared_kind == "parameter":
+        second.weight = first.weight
+        storage, name = "_parameters", "weight"
+    else:
+        shared = torch.arange(4.0)
+        first.register_buffer("shared", shared)
+        second.register_buffer("shared", shared)
+        storage, name = "_buffers", "shared"
+    expected = getattr(first, name).detach().clone()
+    writer = AsyncWriter(max_pending_bytes=160)
+    try:
+        _offload(first, writer, tmp_path)
+        assert started.wait(timeout=5)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            try:
+                second_offload = executor.submit(_offload, second, writer, tmp_path)
+                second_offload.result(timeout=5)
+                first_handle = getattr(first, storage).offloaded_values[name]
+                second_handle = getattr(second, storage).offloaded_values[name]
+                first_path = Path(DiskCache.index[first_handle]["safetensors_file"])
+                second_path = Path(DiskCache.index[second_handle]["safetensors_file"])
+                assert first_path != second_path
+                assert not first_path.exists()
+            finally:
+                release.set()
+        writer.close()
+        torch.testing.assert_close(getattr(first, name), expected)
+        torch.testing.assert_close(getattr(second, name), expected)
     finally:
         release.set()
         writer.abort()
@@ -195,7 +306,7 @@ def test_distributed_ordinary_ct_caches(tmp_path, monkeypatch, destination, fail
         def fail(*args):
             raise OSError("injected worker failure")
 
-        monkeypatch.setattr(AsyncWriter, "_write_batch", staticmethod(fail))
+        monkeypatch.setattr(AsyncWriter, "_write_offloads", staticmethod(fail))
     writer = AsyncWriter()
     try:
         _offload(model, writer, directory / "offload", destination)

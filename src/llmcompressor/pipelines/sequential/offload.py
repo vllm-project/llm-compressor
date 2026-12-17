@@ -164,7 +164,6 @@ def _async_offload_modules(
     async_writer: AsyncWriter,
     default: dict | None,
 ) -> None:
-    with async_writer.batch():
-        for name, module in modules.items():
-            settings = _get_offload_kwargs(name, module, offload_kwargs, default)
-            async_writer.offload(module, settings)
+    for name, module in modules.items():
+        settings = _get_offload_kwargs(name, module, offload_kwargs, default)
+        async_writer.offload(module, settings)

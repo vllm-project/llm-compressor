@@ -5,13 +5,9 @@
 
 from __future__ import annotations
 
-import contextlib
-import os
-import tempfile
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Iterator
 
 import torch
 import torch.distributed as dist
@@ -23,50 +19,46 @@ from safetensors.torch import save_file
 
 
 class AsyncWriter:
-    """Own CPU snapshots and disk write batches for one sequential pipeline call.
+    """Own CPU snapshots and disk writes for one sequential pipeline call.
 
     D2H copies and CPU offloading finish on the calling thread. The worker writes
     immutable CPU snapshots to CT cache files. Closing the writer finishes the
     files before later callbacks or pipelines read the ordinary offload caches.
+
+    :param max_pending_bytes: Maximum snapshot bytes being written or queued.
+        A module larger than the limit is allowed when no writes are pending.
     """
 
-    def __init__(self, max_queued_batches: int = 1):
-        if max_queued_batches < 1:
-            raise ValueError("max_queued_batches must be at least 1")
+    def __init__(self, max_pending_bytes: int = 1024**3):
+        if max_pending_bytes < 1:
+            raise ValueError("max_pending_bytes must be at least 1")
         self.is_source = is_source_process()
 
         self._executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="llmc-writer"
         )
-        self._pending: deque[Future] = deque()
-        self._max_pending = max_queued_batches + 1
+        self._pending: deque[tuple[Future, int]] = deque()
+        self._pending_bytes = 0
+        self._max_pending_bytes = max_pending_bytes
         self._error: Exception | None = None
-        self._files: list[tuple[Path, dict[str, torch.Tensor]]] = []
         self.closed = False
 
-    def _wait(self, future: Future) -> None:
+    def _wait(self) -> None:
+        future, size = self._pending.popleft()
         try:
             future.result()
         except Exception as error:
             self._error = self._error or error
+        finally:
+            self._pending_bytes -= size
         # Other ranks must reach the pipeline's completion collective too.
         if self._error is not None and not is_distributed():
             raise RuntimeError("Asynchronous offload failed") from self._error
 
-    @contextlib.contextmanager
-    def batch(self) -> Iterator[None]:
-        """Bound pending batches before allocating their CPU snapshots."""
-        while len(self._pending) >= self._max_pending:
-            self._wait(self._pending.popleft())
-        self._files = []
-        try:
-            yield
-        finally:
-            if self._files:
-                self._pending.append(
-                    self._executor.submit(self._write_batch, self._files)
-                )
-            self._files = []
+    def _wait_for_capacity(self, size: int) -> None:
+        """Wait for room before allocating another module's snapshots."""
+        while self._pending and self._pending_bytes + size > self._max_pending_bytes:
+            self._wait()
 
     @staticmethod
     def _snapshot(tensor: torch.Tensor) -> torch.Tensor:
@@ -80,14 +72,26 @@ class AsyncWriter:
         across ranks. For disk, take synchronous CPU snapshots and queue only the
         file writes. Cache installation and metadata exchange stay on this thread.
 
-        Call inside ``batch()`` and close before reading disk-backed caches.
+        Flush or close before reading disk-backed caches.
         """
         destination = str(settings["offload_device"])
         if destination != "disk":
             offload_module(module, **settings)
             return
+        size = 0
+        if self.is_source:
+            # Count each occurrence: even aliases get separate CPU snapshots.
+            size = sum(
+                tensor.numel() * tensor.element_size()
+                for mapping in (module._parameters, module._buffers)
+                for tensor in mapping.values()
+                if tensor is not None
+            )
+            if size:
+                self._wait_for_capacity(size)
         directory = Path(settings["offload_dir"])
         directory.mkdir(parents=True, exist_ok=True)
+        tensors_to_offload = []
 
         for storage in ("_parameters", "_buffers"):
             mapping = getattr(module, storage)
@@ -105,9 +109,8 @@ class AsyncWriter:
                 # handle without writing data on this thread.
                 handle = send_tensors(tensor, device="meta")
                 path = Path(DiskCache._get_ct_file_path(directory, handle))
-                # add cpu tensor to writing queue, this starts writing after
-                # the batch context closes
-                self._files.append((path, {"weight": snapshot}))
+                # Keep the snapshot until the worker writes it.
+                tensors_to_offload.append((path, {"weight": snapshot}))
 
                 # update cache info
                 DiskCache.index[handle] = {
@@ -117,33 +120,26 @@ class AsyncWriter:
                 }
                 mapping[name] = handle
 
+        # Start writing while the caller continues offloading the subgraph.
+        if tensors_to_offload:
+            future = self._executor.submit(self._write_offloads, tensors_to_offload)
+            self._pending.append((future, size))
+            self._pending_bytes += size
+
         # Install normal DiskCache instances and exchange their metadata across
         # ranks. The worker writes the CPU snapshots to the registered files.
         offload_module(module, **settings)
 
     @staticmethod
     @torch.no_grad()
-    def _write_batch(files) -> None:
-        for path, tensors in files:
-            AsyncWriter._write_atomically(path, tensors)
-
-    @staticmethod
-    def _write_atomically(path: Path, tensors: dict[str, torch.Tensor]) -> None:
-        fd, temporary = tempfile.mkstemp(
-            dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
-        )
-        os.close(fd)
-        try:
-            save_file(tensors, temporary, metadata={"format": "pt"})
-            os.replace(temporary, path)
-        finally:
-            if os.path.exists(temporary):
-                os.remove(temporary)
+    def _write_offloads(tensors_to_offload) -> None:
+        for path, tensors in tensors_to_offload:
+            save_file(tensors, path, metadata={"format": "pt"})
 
     def flush(self) -> None:
         """Finish queued writes before callbacks read offload caches."""
         while self._pending:
-            self._wait(self._pending.popleft())
+            self._wait()
         message = str(self._error) if self._error is not None else None
         if is_distributed():
             errors = [None] * dist.get_world_size()
