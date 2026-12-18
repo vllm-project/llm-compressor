@@ -135,6 +135,7 @@ def quantize_weight_lut_b_delayed(
     percdamp: float | None = 0.01,
     *,
     column_order: torch.Tensor | None = None,
+    importance: torch.Tensor | None = None,
     scale_fit_iterations: int | None = None,
 ) -> tuple[float, dict[str, torch.Tensor], bool]:
     """Run GPTQ while fitting each LUT-B tile's qparams when first reached.
@@ -157,6 +158,9 @@ def quantize_weight_lut_b_delayed(
     :param percdamp: Fraction of the mean Hessian diagonal used for damping.
     :param column_order: Optional permutation from execution position to
         original column index.
+    :param importance: Optional per-input-column weights for codebook fitting.
+        These are in original weight-column order and are used for both center
+        fitting and scale selection.
     :return: Total GPTQ loss, a weight-only qparam dictionary, and whether
         Hessian factorization fell back to RTN.
     """
@@ -189,6 +193,18 @@ def quantize_weight_lut_b_delayed(
             f"hessian width {hessian.shape[0]} does not match weight width "
             f"{num_columns}"
         )
+
+    if importance is not None:
+        importance = torch.as_tensor(
+            importance, device=original_weight.device, dtype=torch.float32
+        )
+        if importance.ndim != 1 or importance.numel() != num_columns:
+            raise ValueError(
+                "importance must have one value per original input column; "
+                f"got shape {tuple(importance.shape)} for width {num_columns}"
+            )
+        if not torch.isfinite(importance).all() or torch.any(importance < 0):
+            raise ValueError("importance must contain finite non-negative values")
 
     device = original_weight.device
     if column_order is None:
@@ -237,7 +253,7 @@ def quantize_weight_lut_b_delayed(
     scale_shape_tail = () if scale_count == 1 else (scale_count,)
     quantized = torch.empty_like(weight)
     losses = torch.zeros(num_rows, dtype=GPTQ_PRECISION, device=device)
-    fitted_qparams: dict[int, torch.Tensor] = {}
+    fitted_qparams: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
     fitted_codebooks = torch.empty(
         num_row_tiles,
         num_columns // block_k,
@@ -290,9 +306,15 @@ def quantize_weight_lut_b_delayed(
                             )
                         tile_columns.append(tile_column)
                 current_tile = torch.stack(tile_columns, dim=1)
+                tile_importance = (
+                    importance[tile_index * block_k : (tile_index + 1) * block_k]
+                    if importance is not None
+                    else None
+                )
                 centers, encoded_scales = fit_lut_b_codebook(
                     current_tile,
                     quant_args,
+                    importance=tile_importance,
                     scale_fit_iterations=scale_fit_iterations,
                 )
                 centers = centers.to(torch.float32).reshape(
@@ -308,13 +330,18 @@ def quantize_weight_lut_b_delayed(
                 scale_factors = _lut_b_scale_factors(
                     scale_exponents, quant_args
                 ).reshape(num_row_tiles, block_n, block_k)
-                column_in_tile = original_column % block_k
-                scale_for_rows = scale_factors[row_to_tile, row_in_tile, column_in_tile]
-                fitted_qparams[tile_index] = (
-                    centers[row_to_tile] * scale_for_rows[:, None]
-                )
+                # Keep the unscaled centers and every subblock's scale. For
+                # multi-scale LUT-B, each column in a tile can have a
+                # different scale, so the effective centers must be selected
+                # again for each column below.
+                fitted_qparams[tile_index] = (centers, scale_factors)
 
-            column_centers = fitted_qparams[tile_index]
+            tile_centers, tile_scale_factors = fitted_qparams[tile_index]
+            column_in_tile = original_column % block_k
+            scale_for_rows = tile_scale_factors[
+                row_to_tile, row_in_tile, column_in_tile
+            ]
+            column_centers = tile_centers[row_to_tile] * scale_for_rows[:, None]
             value = weight_block[:, offset]
             nearest = (value.unsqueeze(1) - column_centers).abs().argmin(dim=1)
             quantized_column = column_centers.gather(1, nearest.unsqueeze(1)).squeeze(1)
@@ -356,6 +383,8 @@ class GPTQLutBDelayedModifier(GPTQLutBModifier):
     column-tile groups to differ from storage order. Set ``actorder: null`` to
     process columns in their original order. Distributed calibration is not yet
     supported because codebook and scale buffers need cross-rank initialization.
+    Set ``use_imatrix: true`` to weight the first-touch codebook and scale fit
+    by the Hessian diagonal, in addition to using it for GPTQ error propagation.
     """
 
     actorder: ActivationOrdering | None = ActivationOrdering.STATIC
@@ -414,6 +443,9 @@ class GPTQLutBDelayedModifier(GPTQLutBModifier):
             blocksize=self.block_size,
             percdamp=self.dampening_frac,
             column_order=column_order,
+            importance=(
+                torch.diagonal(hessian).clamp_min(0) if self.use_imatrix else None
+            ),
             scale_fit_iterations=self.scale_fit_iterations,
         )
         for name in ("weight_codebook", "weight_scale"):
