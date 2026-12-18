@@ -117,9 +117,9 @@ setup(
         ("numpy>=2.0.0" if BUILD_TYPE == "release" else "numpy>=2.0.0"),
         ("requests>=2.32.2" if BUILD_TYPE == "release" else "requests>=2.32.2"),
         ("tqdm>=4.66.3" if BUILD_TYPE == "release" else "tqdm>=4.66.3"),
-        ("torch>=2.10.0,<=2.14.1" if BUILD_TYPE == "release" else "torch>=2.10.0"),
+        ("torch>=2.12.0,<=2.15.0" if BUILD_TYPE == "release" else "torch>=2.12.0"),
         (
-            "transformers>=5.24.0,<=5.24.0"
+            "transformers>=5.24.0,<=5.27.1"
             if BUILD_TYPE == "release"
             else "transformers>=5.24.0"
         ),
@@ -133,9 +133,9 @@ setup(
         ),
         ("pillow>=12.0.0" if BUILD_TYPE == "release" else "pillow>=12.0.0"),
         (
-            "compressed-tensors==0.20.1"
+            "compressed-tensors==0.21.0"
             if BUILD_TYPE == "release"
-            else "compressed-tensors>=0.20.2a2"
+            else "compressed-tensors>=0.21.1a2"
         ),
     ],
     extras_require={

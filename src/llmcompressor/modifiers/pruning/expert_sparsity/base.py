@@ -28,13 +28,14 @@ from torch import distributed as dist
 from transformers import PreTrainedModel
 
 from llmcompressor.core import Event, State
-from llmcompressor.modeling.moe.helpers import MoEConfig
-from llmcompressor.modeling.moe.linear_experts import ExpertMLP
+from llmcompressor.modeling.restructures.moe.helpers import MoEConfig
+from llmcompressor.modeling.restructures.moe.linear_experts import ExpertMLP
 from llmcompressor.modifiers import Modifier
 from llmcompressor.modifiers.pruning.expert_sparsity.utils import (
     get_experts_router,
     prune_moe_layer,
 )
+from llmcompressor.utils.dev import get_main_device
 from llmcompressor.utils.helpers import (
     getattr_fallbacks,
     numeric_sorted_names,
@@ -235,7 +236,9 @@ class ExpertPruningModifierBase(Modifier):
             if experts is None or router is None:
                 continue
 
-            device = get_execution_device(experts)
+            device = torch.device(get_execution_device(experts))
+            if device.type == "meta":
+                device = get_main_device()
             self.init_moe_stats(moe_name, num_experts, hidden_dim, device)
             assert "count" in self._moe_stats[moe_name], "moe stats must use counts"
 

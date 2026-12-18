@@ -9,7 +9,10 @@ from torch.utils.data import DataLoader
 from transformers import MixtralConfig, MixtralForCausalLM, PreTrainedTokenizerFast
 
 from llmcompressor import oneshot
-from llmcompressor.modeling.moe.context import _expert_forward, _expert_forward_context
+from llmcompressor.modeling.restructures.moe.context import (
+    _expert_forward,
+    _expert_forward_context,
+)
 from llmcompressor.modifiers.gptq import GPTQModifier, helpers
 
 pytestmark = pytest.mark.skipif(
@@ -38,7 +41,7 @@ def test_scoped_gram_matches_independent_updates():
             x = (inp if mask is None else inp[mask]).t()
             x = math.sqrt(2) * x.float()
             expected[i] += x.matmul(x.t())
-            expected_counts[i] += 1
+            expected_counts[i] += x.shape[-1]
             assert torch.equal(
                 hessians[i].view(torch.uint8), expected[i].view(torch.uint8)
             )
@@ -49,6 +52,7 @@ def test_scoped_gram_matches_independent_updates():
             check(1, shared, hit=True)
             check(0, shared.clone())
             check(0, shared, mask=mask)
+            check(1, shared, mask=torch.zeros_like(mask))
             current = torch.accelerator.current_stream(shared.device)
             other = torch.Stream(device=shared.device)
             other.wait_stream(current)

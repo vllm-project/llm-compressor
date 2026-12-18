@@ -72,6 +72,14 @@ Some deepseek-like architectures use an `attn.indexer` and `attn.indexer.compres
   - Vision: `["re:.*visual.*", ".*vision_tower.*"]`
   - Audio: `"re:audio.*"` (matches `audio_tower.*` etc.)
 
+### Processor / tokenizer loading
+Always construct the processor (or tokenizer) under the same `load_context` as the model. Processors loaded under `load_context` have their `save_pretrained` wrapped so that the original tokenizer/processor files are preserved byte-for-byte on save, discarding in-memory modifications made during calibration:
+```python
+with load_context():
+    model = AutoModelForCausalLM.from_pretrained(MODEL_ID)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+```
+
 ## GPTQ
 
 GPTQModifier can be used in place of QuantizationModifier for better accuracy at the cost of longer calibration time. It works with any quantization scheme (NVFP4, FP8, etc.).

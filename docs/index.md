@@ -21,27 +21,19 @@ For more information, see [Why use LLM Compressor?](./steps/why-llmcompressor.md
 
 ## New in this release
 
-Review the [LLM Compressor v0.15.0 release notes](https://github.com/vllm-project/llm-compressor/releases/tag/0.15.0) for details about new features. New features to be aware of include:
+Review the [LLM Compressor release notes](https://github.com/vllm-project/llm-compressor/releases) for details about new features. Since the v0.15.0 release, new features to be aware of include:
 
-- **HIGGS mixed-precision quantization**: HIGGS collects layer-wise MSE sensitivity data and formulates an integer linear program to select an optimal mixed-precision configuration for a target average bitwidth. The resulting config can be passed to `oneshot` or `model_free_ptq`.
+- **Three new expert pruning algorithms**: HOPE is a second-order pruner that minimizes pairwise expert-interaction mass rather than first-order saliency, which matters most at 40-50% sparsity. AIMER is a calibration-free pruner that ranks experts from their weights alone and runs directly on the safetensors checkpoint. RAZOR scores experts by the damage their deletion would do to the layer's routed mixture output, accounting for the experts and router-promoted replacements that compensate. All three build on the new `ExpertPruningModifierBase` framework alongside REAP and MoNe.
 
-- **Block-wise QAD**: The new `QADModifier` runs quantization-aware distillation after a weight-quantization modifier in the same recipe. It caches calibration inputs and the unquantized subgraph output as the teacher, then trains the quantized weights through compressed-tensors fake quantization, without loading a separate teacher model.
+- **Token-masked calibration**: GPTQ's Hessian, REAP's saliency statistics, and MoNe's fusion statistics now all honor `use_loss_mask=True`, restricting calibration to selected tokens such as assistant responses instead of the full sequence. Shared helpers keep the masking behavior consistent across algorithms.
 
-- **Layerwise compression and sequential offloading**: The sequential pipeline can decompress and compress one layer at a time, avoiding upfront whole-model conversion for large checkpoints. Onload/offload is managed manually with optional CPU staging and pinned memory via `stage_weights_in_pinned_memory=True`.
+- **iMatrix as the default weight observer**: When a calibration dataset is available, the iMatrix observer is now selected by default, with centralized defaults tuned from ablations (norm 2.8, magnitude normalization, 200-point grid, and `maxshrink=0.95`). Block-wise QAD keeps the RTN observer because it must reobserve, and the observer Triton kernels now also run on Intel XPU and support the FP8 grid search on SM80.
 
-- **REAP reports and non-uniform pruning**: REAP now writes per-expert saliency reports, supports calibration-only report generation with `sparsity=0.0`, and accepts per-layer non-uniform expert sparsity. `n_routed_experts` is now recorded in config names.
+- **MTP quantization support**: Multi-token prediction layers can now be quantized and exported across more architectures, including Qwen3.5/Qwen3.8, Qwen4 MoE, and GLM-MoE-DSA, with the corresponding MTP weight remappings and examples.
 
-- **MoNe expert pruning**: MoNe collapses low-saliency experts into constant "novice" vectors instead of removing them, keeping the router at full width while reducing expert compute.
+- **Automatic sequential partitioning**: `sequential_targets_per_subgraph="auto"` groups consecutive sequential targets into subgraphs that fit in GPU memory, using per-modifier memory estimates for the Hessian, quantization scratch, and cached activations. It accounts for `gpu_memory_utilization`, offloaded calibration caches, DDP, and layerwise compression, and falls back to one target per subgraph when memory cannot be measured.
 
-- **Faster observers for MXFP4 formats**: The MSE and iMatrix observers gained exponential grid search and magnitude normalization for MXFP4 scales, and the iMatrix observer now shares the MSE Triton kernel, with roughly 1.2-3.4x end-to-end speedups on tested models.
-
-- **MFPTQ SpinQuant rotations**: `SpinQuantConverter` applies offline R1/R2 Hadamard rotations directly to safetensors before model-free quantization, and `model_free_ptq` now accepts converter chains.
-
-- **MXFP6 and MXFP4xFP8 support**: Added MXFP6A8/MXFP6A16 schemes and examples, plus an MXFP4xFP8 example and refreshed quantization documentation.
-
-- **Broader hardware and model support**: The fused GPTQ Triton kernel now runs on Intel XPU, MTP layers load through Transformers `MtpModel`, and new checkpoints and examples include Nemotron 3.5 Super VL FP8, Zyphra Zaya1, Muse Spark, and Qwen3.6 MXFP4xFP8.
-
-- **Docs and community**: Added the Open Research Hub for community experiment results and a full Simplified Chinese README translation.
+- **Experimental LUT-B quantization**: Lookup-table (codebook) quantization is now available under `llmcompressor.modifiers.experimental.lutb`. Codebook observers fit the lookup tables with dynamic programming for single-scale and coordinate descent for block32 scales, and both GPTQ and delayed GPTQ variants are supported. Delayed GPTQ postpones codebook fitting until after GPTQ shifts the weights, improving accuracy.
 
 ## Supported algorithms and techniques
 

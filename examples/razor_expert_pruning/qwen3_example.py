@@ -3,11 +3,13 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from llmcompressor import oneshot
 from llmcompressor.modifiers.pruning import RazorPruningModifier
+from llmcompressor.utils import load_context
 
 # Select model and load it.
 model_id = "Qwen/Qwen3-30B-A3B-Thinking-2507"
-model = AutoModelForCausalLM.from_pretrained(model_id)
-tokenizer = AutoTokenizer.from_pretrained(model_id)
+with load_context():
+    model = AutoModelForCausalLM.from_pretrained(model_id)
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
 
 # Prune the 25% least replaceable experts from every layer (128 -> 96
 # experts), scoring each expert by the damage its deletion would do to the

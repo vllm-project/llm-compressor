@@ -20,8 +20,8 @@ model_id = "meta-llama/Meta-Llama-3-8B-Instruct"
 init_dist()
 with load_context():
     model = AutoModelForCausalLM.from_pretrained(model_id, device_map="auto_offload")
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
 
-tokenizer = AutoTokenizer.from_pretrained(model_id)
 
 recipe = GPTQModifier(targets="Linear", scheme="W4A16", ignore=["lm_head"])
 

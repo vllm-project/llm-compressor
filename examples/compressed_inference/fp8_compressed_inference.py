@@ -1,5 +1,7 @@
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+from llmcompressor.utils import load_context
+
 """
 This example covers how to load a quantized model using AutoModelForCausalLM.
 
@@ -19,13 +21,13 @@ SAMPLE_INPUT = [
     "def fibonacci(n):",
 ]
 
-compressed_model = AutoModelForCausalLM.from_pretrained(
-    MODEL_STUB,
-    device_map="auto",
-)
-
-# tokenize the sample data
-tokenizer = AutoTokenizer.from_pretrained(MODEL_STUB)
+with load_context():
+    compressed_model = AutoModelForCausalLM.from_pretrained(
+        MODEL_STUB,
+        device_map="auto",
+    )
+    # tokenize the sample data
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_STUB)
 inputs = tokenizer(SAMPLE_INPUT, return_tensors="pt", padding=True).to(
     compressed_model.device
 )
