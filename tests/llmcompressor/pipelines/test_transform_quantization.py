@@ -155,12 +155,12 @@ def _run_pipeline(transform_name, quantizer_name):
     modifiers.append(_make_quantizer(quantizer_name))
     statistics = {}
 
-    def capture_gptq_hessians(modifier):
+    def capture_gptq_hessians(modifier, *args, **kwargs):
         for module, hessian in modifier._hessians.items():
             module_name = modifier._module_names[module]
             if module_name == _MODULE_NAME:
                 statistics["hessian"] = hessian.detach().cpu().clone()
-        return original_compress_modules(modifier)
+        return original_compress_modules(modifier, *args, **kwargs)
 
     def capture_quantizer_statistics(modifier, state, event, modules, **kwargs):
         for module in modules.values():
