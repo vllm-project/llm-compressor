@@ -134,6 +134,18 @@ def has_mtp_in_checkpoint(model: PreTrainedModel) -> bool:
     )
 
 
+def is_mtp_module_name(name: str) -> bool:
+    """Whether a module's qualified name is the attached MTP draft or inside it.
+
+    ``load_with_mtp_model`` registers the draft as ``model.mtp``, so every module
+    of the draft is named ``mtp`` or ``mtp.<...>``.
+
+    :param name: qualified module name, as yielded by ``named_modules``
+    :return: True if the module belongs to the MTP draft
+    """
+    return name == "mtp" or name.startswith("mtp.")
+
+
 def validate_mtp_copy_source(
     model: PreTrainedModel,
 ) -> tuple[dict[str, tuple[str, str | None]], list[str]] | None:
