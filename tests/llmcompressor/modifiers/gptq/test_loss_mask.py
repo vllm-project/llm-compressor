@@ -108,7 +108,10 @@ def test_calibrate_module_reads_mask_from_state():
 
     kept = torch.cat([b[m.bool()] for b, m in zip(batches, masks)])
     expected, _ = _accumulate(kept, module)
-    torch.testing.assert_close(modifier._hessians[module], expected)
+    # products are computed in fp32 and accumulated in fp64
+    torch.testing.assert_close(
+        modifier._hessians[module], expected, rtol=1e-5, atol=1e-5
+    )
     assert modifier._num_tokens[module] == 14
 
 
