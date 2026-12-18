@@ -240,6 +240,7 @@ def test_real_llama_sequential_pipeline(kind, scheme):
         }
     qad = QADModifier(num_epochs=1, lr=0.001)
     args = DatasetArguments(
+        layerwise_compression=False,
         sequential_targets=["LlamaDecoderLayer"],
         sequential_targets_per_subgraph=1,
     )
@@ -474,7 +475,9 @@ def test_oneshot_accepts_sequential_qad(pipeline, tmp_path):
     data = [{"input_ids": torch.randint(0, 64, (1, 8))} for _ in range(2)]
     with patch.object(oneshot_module, "pre_process"):
         entrypoint = Oneshot(
-            model=model, recipe=[_quantizer("rtn"), qad], pipeline=pipeline
+            model=model,
+            recipe=[_quantizer("rtn"), qad],
+            pipeline=pipeline,
         )
     with create_session(), _capture_logs() as logs:
         entrypoint.apply_recipe_modifiers(calibration_dataloader=data)
@@ -502,7 +505,7 @@ def test_oneshot_qad_with_and_without_error_propagation(propagate_error, tmp_pat
     assert not qad._hooks and not qad._input_caches and not qad._output_caches
 
 
-def test_quantized_weights_outside_targets_keep_quantizer_result(tmp_path):
+def test_quantized_weights_outside_targets_keep_quantizer_result(tmp_path, monkeypatch):
     model = _tiny_llama().to(get_main_device())
     model.config.save_pretrained(tmp_path)
     model.config.name_or_path = str(tmp_path)
@@ -511,15 +514,29 @@ def test_quantized_weights_outside_targets_keep_quantizer_result(tmp_path):
     data = [{"input_ids": torch.randint(0, 64, (1, 8))} for _ in range(2)]
     # Quantize the LM head too; it lies outside every sequential target.
     quantizer = QuantizationModifier(targets="Linear", scheme="NVFP4A16")
+    sequential = importlib.import_module("llmcompressor.pipelines.sequential.pipeline")
+    compress = sequential.compress_subgraph_modules
+    checked_head = []
+
+    def check_before_packing(modules):
+        if model.lm_head in modules.values():
+            torch.testing.assert_close(model.lm_head.weight, lm_head)
+            checked_head.append(model.lm_head)
+        compress(modules)
+
+    monkeypatch.setattr(sequential, "compress_subgraph_modules", check_before_packing)
     with patch.object(oneshot_module, "pre_process"):
         entrypoint = Oneshot(
-            model=model, recipe=[quantizer, qad], pipeline="sequential"
+            model=model,
+            recipe=[quantizer, qad],
+            pipeline="sequential",
+            layerwise_compression=True,
         )
     with create_session(), _capture_logs() as logs:
         entrypoint.apply_recipe_modifiers(calibration_dataloader=data)
     assert _logged_updates(logs) == {"model.layers.0": 1, "model.layers.1": 1}
     assert model.lm_head.quantization_scheme.weights is not None
-    torch.testing.assert_close(model.lm_head.weight, lm_head)
+    assert checked_head == [model.lm_head]
 
 
 @pytest.mark.parametrize(
@@ -535,6 +552,7 @@ def test_subgraph_targets_train_jointly(per_subgraph, expected):
     data = [{"input_ids": torch.randint(0, 64, (1, 8))} for _ in range(4)]
     qad = QADModifier(num_epochs=1, lr=0.001)
     args = DatasetArguments(
+        layerwise_compression=False,
         sequential_targets_per_subgraph=per_subgraph,
     )
     with create_session() as session:

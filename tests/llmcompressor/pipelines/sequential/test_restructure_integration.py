@@ -130,7 +130,10 @@ def _calibrate(model, handler, recipe, *, recompress=False):
     with create_session() as session:
         session.initialize(model=model, recipe=recipe, start=-1)
         sequential.SequentialPipeline()(
-            model, DataLoader(_samples(), batch_size=None), args, handler
+            model,
+            DataLoader(_samples(), batch_size=None),
+            args,
+            handler,
         )
         session.finalize()
     assert not handler.mapping
@@ -309,9 +312,8 @@ def _assert_models_equal(model, reference):
 
 
 @pytest.mark.parametrize("offload_device", ["cpu", "disk"])
-@pytest.mark.parametrize(
-    "modifier_cls,recompress", [(QuantizationModifier, True), (GPTQModifier, False)]
-)
+@pytest.mark.parametrize("modifier_cls", [QuantizationModifier, GPTQModifier])
+@pytest.mark.parametrize("recompress", [False, True])
 def test_all_restructures_with_real_sequential_prefetch(
     tmp_path, monkeypatch, offload_device, modifier_cls, recompress
 ):
@@ -446,6 +448,7 @@ def test_independent_reuses_handler_without_replaying_restructures(
         sequential_targets=[type(model.model.layers[0]).__name__],
         sequential_targets_per_subgraph=1,
         propagate_error=True,
+        layerwise_compression=False,
     )
     with create_session() as session:
         session.initialize(
@@ -465,14 +468,15 @@ def test_independent_reuses_handler_without_replaying_restructures(
 
 
 @pytest.mark.multi_gpu
+@pytest.mark.parametrize("recompress", [False, True])
 @requires_gpu(2)
 @torchrun(world_size=2, init_dist=True)
-def test_all_restructures_distributed(tmp_path):
+def test_all_restructures_distributed(tmp_path, recompress):
     try:
         model = _compressed_moe()
-        reference = _eager_reference(model, GPTQModifier)
+        reference = _eager_reference(model, GPTQModifier, recompress=recompress)
         handler = _prepare(model, "cpu", tmp_path, decompress=True)
-        _calibrate(model, handler, _recipe(GPTQModifier))
+        _calibrate(model, handler, _recipe(GPTQModifier), recompress=recompress)
         _assert_models_equal(model, reference)
         values = torch.cat(
             [tensor.flatten().float() for tensor in model.state_dict().values()]
