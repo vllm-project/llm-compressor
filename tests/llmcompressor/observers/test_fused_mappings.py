@@ -22,6 +22,7 @@ GDN_QKVZ = ("in_proj_qkv", "in_proj_z")
 GDN_BA = ("in_proj_b", "in_proj_a")
 OLMO_GDN = ("q_proj", "k_proj", "v_proj", "g_proj")
 BAILING_KDA = ("q_proj", "k_proj", "v_proj", "b_proj")
+QWEN4_PLE = ("key_proj", "value_proj")
 
 
 def test_fused_mappings_well_formed():
@@ -91,6 +92,10 @@ def test_fused_mappings_well_formed():
         ({"wkv", "wgate"}, [("wkv", "wgate")]),
         # deepseek sparse attention indexer
         ({"wq_b", "wk", "weights_proj"}, [("wk", "weights_proj")]),
+        # qwen4 / qwen4_exp per-layer embedding (ple)
+        ({"key_proj", "value_proj"}, [QWEN4_PLE]),
+        # plural key_projs (e.g. hy_v4_flash engram) is not matched
+        ({"key_projs", "value_proj"}, []),
     ],
 )
 def test_resolve_fused_names(present, expected):
@@ -186,6 +191,32 @@ def test_fuse_weight_observers_bailing_delta_attention():
         assert _fused_partners(layer) == expected, name
     for layer in (model.g_proj, model.o_proj, model.forget_gate.f_proj):
         assert not layer.weight_observer.fusion_handler.is_fused
+
+
+def test_fuse_weight_observers_qwen4_ple():
+    """vLLM packs Qwen4 / Qwen4Exp PLE key_proj and value_proj into kv_proj"""
+    model = _module_with("key_proj", "value_proj")
+
+    fuse_weight_observers(model)
+
+    assert _fused_partners(model.key_proj) == {model.value_proj}
+    assert _fused_partners(model.value_proj) == {model.key_proj}
+
+
+def test_fuse_weight_observers_qwen4_ple_partial_and_ignored():
+    """
+    Partially quantizing Qwen4 PLE key_proj/value_proj is rejected, while
+    leaving both unquantized (ignored) is allowed
+    """
+    partial = _module_with("key_proj")
+    partial.value_proj = Linear(32, 32)
+    with pytest.raises(AssertionError, match="no weight observer"):
+        fuse_weight_observers(partial)
+
+    ignored = Module()
+    ignored.key_proj = Linear(32, 32)
+    ignored.value_proj = Linear(32, 32)
+    fuse_weight_observers(ignored)
 
 
 def test_fuse_weight_observers_requires_same_quantization():
@@ -430,5 +461,80 @@ def test_bailing_moe_v3_oneshot_and_model_free_agree():
     assert module_groups == checkpoint_groups
     assert (
         frozenset(f"model.layers.0.self_attn.{name}.weight" for name in BAILING_KDA)
+        in checkpoint_groups
+    )
+
+
+@pytest.mark.parametrize(
+    "config_cls_name,model_cls_name",
+    [
+        ("Qwen4MoeTextConfig", "Qwen4MoeForCausalLM"),
+        ("Qwen4ExpTextConfig", "Qwen4ExpForCausalLM"),
+    ],
+)
+def test_qwen4_oneshot_and_model_free_agree(config_cls_name, model_cls_name):
+    """
+    The oneshot (module) and model_free_ptq (checkpoint) paths resolve the same
+    fused groups on Qwen4Moe and Qwen4Exp, including the PLE key_proj and
+    value_proj projections that vLLM packs into kv_proj
+    """
+    import transformers
+
+    config_cls = getattr(transformers, config_cls_name, None)
+    model_cls = getattr(transformers, model_cls_name, None)
+    if config_cls is None or model_cls is None:
+        pytest.skip(f"installed transformers has no {model_cls_name} model definition")
+
+    from llmcompressor.entrypoints.model_free.microscale import get_fused_names
+
+    config = config_cls(
+        vocab_size=128,
+        hidden_size=64,
+        moe_intermediate_size=32,
+        shared_expert_intermediate_size=32,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        linear_key_head_dim=16,
+        linear_value_head_dim=16,
+        linear_num_key_heads=2,
+        linear_num_value_heads=4,
+        num_experts=4,
+        num_experts_per_tok=2,
+        layer_types=["linear_attention", "full_attention"],
+        ple_layer_ids=[1],
+        ple_embed_dim=32,
+        ple_conv_kernel_size=4,
+        ngram_size=2,
+        heads_per_ngram=2,
+        ngram_vocab_size_base=64,
+        make_ngram_vocab_size_divisible_by=16,
+        hc_count=2,
+        hc_lowrank=16,
+        indexer_n_heads=2,
+        indexer_kv_heads=1,
+        indexer_head_dim=16,
+        indexer_budget=32,
+        indexer_compress_ratio=4,
+        eos_token_id=1,
+    )
+    with torch.device("meta"):
+        model = model_cls(config)
+
+    module_groups = {
+        frozenset(f"{name}.{layer_name}.weight" for layer_name in fused_layers)
+        for name, module in model.named_modules()
+        for fused_layers in get_fused_layers(module)
+    }
+
+    weight_names = [name for name, _ in model.named_parameters()]
+    checkpoint_groups = {
+        frozenset(group.values()) for group in get_fused_names(weight_names)
+    }
+
+    assert module_groups == checkpoint_groups
+    assert (
+        frozenset(f"model.layers.0.ple.{name}.weight" for name in QWEN4_PLE)
         in checkpoint_groups
     )

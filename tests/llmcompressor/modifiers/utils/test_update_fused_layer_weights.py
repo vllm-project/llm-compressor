@@ -120,6 +120,22 @@ class MockOlmoGatedDeltaNetModule(Module):
             initialize_module_for_quantization(proj, scheme)
 
 
+class MockQwen4PLEModule(Module):
+    """Mock Qwen4 / Qwen4Exp PLE layer with key_proj and value_proj."""
+
+    def __init__(self, scheme: QuantizationScheme):
+        super().__init__()
+        self.key_proj = Linear(64, 128, bias=False)
+        self.value_proj = Linear(64, 64, bias=False)
+
+        torch.manual_seed(13)
+        self.key_proj.weight.data = torch.randn(128, 64) * 1.0
+        self.value_proj.weight.data = torch.randn(64, 64) * 3.0
+
+        for proj in [self.key_proj, self.value_proj]:
+            initialize_module_for_quantization(proj, scheme)
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "module_class,layer_names",
@@ -129,6 +145,7 @@ class MockOlmoGatedDeltaNetModule(Module):
         (MockGatedDeltaNetModule, ["in_proj_qkv", "in_proj_z"]),
         (MockGatedDeltaNetModule, ["in_proj_b", "in_proj_a"]),
         (MockOlmoGatedDeltaNetModule, ["q_proj", "k_proj", "v_proj", "g_proj"]),
+        (MockQwen4PLEModule, ["key_proj", "value_proj"]),
     ],
 )
 def test_fused_observers_produce_identical_global_scale(module_class, layer_names):
@@ -184,6 +201,7 @@ def test_fused_observers_produce_identical_global_scale(module_class, layer_name
         (MockGatedDeltaNetModule, ["in_proj_qkv", "in_proj_z"]),
         (MockGatedDeltaNetModule, ["in_proj_b", "in_proj_a"]),
         (MockOlmoGatedDeltaNetModule, ["q_proj", "k_proj", "v_proj", "g_proj"]),
+        (MockQwen4PLEModule, ["key_proj", "value_proj"]),
     ],
 )
 def test_unfused_observers_produce_different_global_scale(module_class, layer_names):
