@@ -56,8 +56,8 @@ from tests.testing_utils import requires_gpu
 
 _PIPELINE = "llmcompressor.pipelines.sequential.pipeline"
 
-# memory estimates read the config metadata which `_trace_graph` attaches to traced
-# graphs; mirror it for graphs built directly by tests
+# memory estimates read `model.config`, which pre-trained models carry; mirror it
+# for plain test modules built directly by tests
 _DUMMY_CONFIG = SimpleNamespace(dtype=torch.float32, hidden_size=4)
 
 
@@ -76,9 +76,10 @@ class FourLayers(torch.nn.Module):
 
 
 def _traced(model: torch.nn.Module) -> torch.fx.GraphModule:
-    graph_module = torch.fx.symbolic_trace(model)
-    graph_module.config = _DUMMY_CONFIG
-    return graph_module
+    # memory estimates read `model.config`, which pre-trained models carry; mirror
+    # it for plain test modules
+    model.config = _DUMMY_CONFIG
+    return torch.fx.symbolic_trace(model)
 
 
 def _partition_by_memory(
@@ -95,14 +96,15 @@ def _partition_by_memory(
     monkeypatch.setattr(
         helpers,
         "_estimate_node_held_memory",
-        lambda graph, node, modifiers, num_tokens: node_memory.get(node.name, 0),
+        lambda model, node, modifiers, num_tokens: node_memory.get(node.name, 0),
     )
     monkeypatch.setattr(
         helpers,
         "_estimate_node_scratch_memory",
-        lambda graph, node, modifiers, num_tokens: 0,
+        lambda model, node, modifiers, num_tokens: 0,
     )
     partitions = _topological_partition(
+        model,
         graph_module,
         target_nodes,
         targets_per_subgraph="auto",
@@ -192,14 +194,15 @@ def test_partition_by_memory_never_splits_more_than_one_target_each(monkeypatch)
     monkeypatch.setattr(
         helpers,
         "_estimate_node_held_memory",
-        lambda graph, node, modifiers, num_tokens: node_memory.get(node.name, 0),
+        lambda model, node, modifiers, num_tokens: node_memory.get(node.name, 0),
     )
     monkeypatch.setattr(
         helpers,
         "_estimate_node_scratch_memory",
-        lambda graph, node, modifiers, num_tokens: 0,
+        lambda model, node, modifiers, num_tokens: 0,
     )
     partitions = _topological_partition(
+        model,
         graph_module,
         target_nodes,
         targets_per_subgraph="auto",
@@ -208,6 +211,7 @@ def test_partition_by_memory_never_splits_more_than_one_target_each(monkeypatch)
         modifiers=[],
     )
     single = _topological_partition(
+        model,
         graph_module,
         target_nodes,
         targets_per_subgraph=1,
@@ -230,6 +234,7 @@ def test_fixed_grouping_warns_when_estimated_to_oom():
     sink = logger.add(messages.append, level="WARNING", format="{message}")
     try:
         _topological_partition(
+            model,
             graph_module,
             target_nodes,
             targets_per_subgraph=4,
@@ -258,36 +263,60 @@ def test_estimate_node_held_memory_sums_modules_and_modifiers():
     graph_module = _traced(model)
     node = next(n for n in graph_module.graph.nodes if n.target == "layers.0")
 
-    held = _estimate_node_held_memory(
-        graph_module, node, [_KnownModifier()], num_tokens=7
-    )
+    held = _estimate_node_held_memory(model, node, [_KnownModifier()], num_tokens=7)
     # the module's weights, plus a byte per token held by the modifier
     assert held == module_size(model.layers[0]) + 7
 
     # nodes which call nothing hold nothing
     placeholder = next(n for n in graph_module.graph.nodes if n.op == "placeholder")
-    assert _estimate_node_held_memory(graph_module, placeholder, [], num_tokens=7) == 0
+    assert _estimate_node_held_memory(model, placeholder, [], num_tokens=7) == 0
 
 
-def test_estimate_node_held_memory_counts_get_attr_parameters():
-    class ModelWithParameters(torch.nn.Module):
-        """Reads a parameter directly in forward, producing a `get_attr` node"""
+def test_estimate_node_held_memory_counts_ancestor_module_parameters():
+    class ModelWithParentParameter(torch.nn.Module):
+        """Reads an ancestor module's parameter directly in forward"""
 
         def __init__(self):
             super().__init__()
-            self.layer = torch.nn.Linear(4, 4)
+            self.parent = torch.nn.Module()
+            self.parent.weight = torch.nn.Parameter(torch.ones(4))
+            self.parent.child = torch.nn.Linear(4, 4)
+
+        def forward(self, x):
+            return self.parent.child(x * self.parent.weight)
+
+    model = ModelWithParentParameter()
+    graph_module = _traced(model)
+    node = next(n for n in graph_module.graph.nodes if n.op == "get_attr")
+    assert node.target == "parent.weight"
+
+    # reading a parameter of an ancestor module onloads that whole module,
+    # descendants included, so its entire size counts against the partition
+    assert _estimate_node_held_memory(model, node, [], num_tokens=0) == (
+        module_size(model.parent)
+    )
+
+
+def test_estimate_node_held_memory_skips_root_parameters():
+    class ModelWithRootParameter(torch.nn.Module):
+        """Reads a root-level parameter directly in forward"""
+
+        def __init__(self):
+            super().__init__()
             self.scale = torch.nn.Parameter(torch.ones(4))
+            self.layer = torch.nn.Linear(4, 4)
 
         def forward(self, x):
             return self.layer(x * self.scale)
 
-    model = ModelWithParameters()
+    model = ModelWithRootParameter()
     graph_module = _traced(model)
     node = next(n for n in graph_module.graph.nodes if n.op == "get_attr")
+    assert node.target == "scale"
 
-    assert _estimate_node_held_memory(graph_module, node, [], num_tokens=0) == (
-        model.scale.numel() * model.scale.element_size()
-    )
+    # claiming the root would claim every module, so root-level parameters (whose
+    # `get_attr` targets carry no module path) are never attributed to a subgraph
+    assert _estimate_node_held_memory(model, node, [], num_tokens=0) == 0
 
 
 def test_estimate_node_scratch_memory_sums_activations_and_modifiers():
@@ -296,7 +325,7 @@ def test_estimate_node_scratch_memory_sums_activations_and_modifiers():
     node = next(n for n in graph_module.graph.nodes if n.target == "layers.0")
 
     scratch = _estimate_node_scratch_memory(
-        graph_module, node, [_KnownModifier()], num_tokens=7
+        model, node, [_KnownModifier()], num_tokens=7
     )
     # activations of a Linear(4, 4) for 7 tokens, plus modifier scratch
     expected = 7 * 4 * torch.float32.itemsize + 20
@@ -345,13 +374,13 @@ def test_estimate_residual_stream_memory():
 
     # the residual stream is one value per token per hidden unit
     config = SimpleNamespace(dtype=torch.float32, hidden_size=4, sub_configs={})
-    graph = SimpleNamespace(config=config)
-    assert _estimate_residual_stream_memory(graph, tokens) == 7 * 4 * itemsize
+    model = SimpleNamespace(config=config)
+    assert _estimate_residual_stream_memory(model, tokens) == 7 * 4 * itemsize
 
     # the widest hidden size across the config and its sub configs is used
     config.sub_configs = {"vision": vision}
     config.vision = vision
-    assert _estimate_residual_stream_memory(graph, tokens) == 7 * 8 * itemsize
+    assert _estimate_residual_stream_memory(model, tokens) == 7 * 8 * itemsize
 
 
 # --- token budgets ---
@@ -419,6 +448,7 @@ def test_get_token_budget_fits_memory_left_after_weights(monkeypatch):
     graph_module = _traced(model)
     target_nodes = find_target_nodes(graph_module, set(model.layers))
     partitions = _topological_partition(
+        model,
         graph_module,
         target_nodes,
         targets_per_subgraph=1,
@@ -430,17 +460,17 @@ def test_get_token_budget_fits_memory_left_after_weights(monkeypatch):
     # every partition holds 10 bytes per node plus a byte per token, and the
     # residual stream costs 2 bytes per token
     monkeypatch.setattr(
-        helpers, "_estimate_node_held_memory", lambda graph, node, m, t: 10 + t
+        helpers, "_estimate_node_held_memory", lambda model, node, m, t: 10 + t
     )
     monkeypatch.setattr(
-        helpers, "_estimate_node_scratch_memory", lambda graph, node, m, t: 0
+        helpers, "_estimate_node_scratch_memory", lambda model, node, m, t: 0
     )
     monkeypatch.setattr(
-        helpers, "_estimate_residual_stream_memory", lambda graph, t: 2 * t
+        helpers, "_estimate_residual_stream_memory", lambda model, t: 2 * t
     )
 
     def budget(max_memory: int) -> int:
-        return _get_token_budget(graph_module, partitions, [], max_memory)
+        return _get_token_budget(model, partitions, [], max_memory)
 
     # the largest partition holds three nodes: 30 bytes plus 3 bytes per token,
     # carried by a residual stream of 2 bytes per token
@@ -676,14 +706,14 @@ def test_oneshot_auto_matches_fixed_grouping(tmp_path, monkeypatch, recipe):
     monkeypatch.setattr(
         helpers,
         "_estimate_node_held_memory",
-        lambda graph, node, modifiers, num_tokens: int(
+        lambda model, node, modifiers, num_tokens: int(
             node.op == "call_module" and node.target.startswith("model.layers.")
         ),
     )
     monkeypatch.setattr(
-        helpers, "_estimate_node_scratch_memory", lambda graph, node, m, t: 0
+        helpers, "_estimate_node_scratch_memory", lambda model, node, m, t: 0
     )
-    monkeypatch.setattr(helpers, "_estimate_residual_stream_memory", lambda graph, t: 0)
+    monkeypatch.setattr(helpers, "_estimate_residual_stream_memory", lambda model, t: 0)
     monkeypatch.setattr(helpers, "_get_max_memory", lambda utilization: 2)
 
     auto_weights, auto_groups = _run_oneshot(tmp_path / "auto", recipe())

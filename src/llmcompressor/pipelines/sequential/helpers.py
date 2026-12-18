@@ -84,29 +84,29 @@ class Subgraph:
     ) -> dict[str, Module]:
         """
         Modules keyed by their qualified names, in graph order. Owned modules are
-        `call_module` targets plus modules recorded by the tracer as having run inside
-        a node (see `INVOKED_SUBMODULES_META_KEY`), optionally including their
+        `call_module` targets, modules recorded by the tracer as having run inside
+        a node (see `INVOKED_SUBMODULES_META_KEY`), and modules whose parameters a
+        node reads directly (see `_get_node_roots`), optionally including their
         descendants. Names which do not exist in `model` raise.
         """
         modules: dict[str, Module] = {}
         seen_modules: set[Module] = set()
 
-        targets = [root for node in self.graph.nodes for root in get_node_roots(node)]
-        for target in targets:
-            module = model.get_submodule(target)
-            named_modules = module.named_modules() if recurse else [("", module)]
+        for node in self.graph.nodes:
+            for target, module in _get_node_roots(model, node).items():
+                named_modules = module.named_modules() if recurse else [("", module)]
 
-            for relative_name, submodule in named_modules:
-                if submodule in seen_modules:
-                    continue
+                for relative_name, submodule in named_modules:
+                    if submodule in seen_modules:
+                        continue
 
-                qualified_name = target
-                if relative_name:
-                    qualified_name = (
-                        f"{target}.{relative_name}" if target else relative_name
-                    )
-                modules[qualified_name] = submodule
-                seen_modules.add(submodule)
+                    qualified_name = target
+                    if relative_name:
+                        qualified_name = (
+                            f"{target}.{relative_name}" if target else relative_name
+                        )
+                    modules[qualified_name] = submodule
+                    seen_modules.add(submodule)
 
         return modules
 
@@ -310,12 +310,6 @@ def _trace_graph(
         # shortcut: used by basic pipeline; bypass tracing logic
         graph = _create_whole_model_graph(model)
 
-        # copy metadata; plain modules carry no config or device, and the
-        # whole-model path runs no memory estimates which would read them
-        graph.config = getattr(model, "config", None)
-        graph.class_for_deserialization = model.__class__
-        graph.device = getattr(model, "device", None)
-        _attach_root_model(graph, model)
         # subgraph inputs are the dataloader batch keys, not the graph's placeholders
         graph.input_names = set(sample_input)
 
@@ -363,30 +357,7 @@ def _trace_graph(
                 ),
             )
 
-    # copy metadata
-    graph.config = model.config
-    graph.class_for_deserialization = model.__class__
-    graph.device = model.device
-    _attach_root_model(graph, model)
-
     return graph
-
-
-# TODO: avoid or make this cleaner
-def _attach_root_model(graph: GraphModule, model: Module) -> None:
-    """
-    Remember the model a graph was traced from. Wrap-hidden modules (see
-    `INVOKED_SUBMODULES_META_KEY`) and the root itself are never copied into the
-    GraphModule, so memory estimates resolve their names against the model instead
-    """
-    # bypass `nn.Module.__setattr__` so the model is not registered as a submodule
-    object.__setattr__(graph, "_root_model", model)
-
-
-def _get_traced_module(graph: GraphModule, module_name: str) -> Module:
-    """Resolve a module name against the traced model, falling back to the graph"""
-    model = graph.__dict__.get("_root_model", graph)
-    return model.get_submodule(module_name)
 
 
 def _partition_subgraphs(
@@ -432,6 +403,7 @@ def _partition_subgraphs(
         ]
     else:
         partitions = _topological_partition(
+            model,
             graph,
             target_nodes,
             targets_per_subgraph,
@@ -439,11 +411,11 @@ def _partition_subgraphs(
             max_memory,
             modifiers,
         )
-        subgraphs = _partition_graph(model, graph, partitions)
+        subgraphs = _partition_graph(model, partitions)
 
     # use memory estimates to select a token budget
     if token_budget == "auto":
-        token_budget = _get_token_budget(graph, partitions, modifiers, max_memory)
+        token_budget = _get_token_budget(model, partitions, modifiers, max_memory)
 
     return subgraphs, token_budget
 
@@ -499,35 +471,27 @@ def _get_max_memory(gpu_memory_utilization: float) -> int:
 
 
 def _estimate_node_held_memory(
-    graph: GraphModule, node: Node, modifiers: list["Modifier"], num_tokens: int
+    model: Module, node: Node, modifiers: list["Modifier"], num_tokens: int
 ) -> int:
     with disable_onloading():
         memory = 0
-        for module_name in get_node_roots(node):
-            module = _get_traced_module(graph, module_name)
+        for module_name, module in _get_node_roots(model, node).items():
             memory += module_size(module)
             for modifier in modifiers:
                 memory += modifier.estimate_sequential_memory(module, num_tokens)[0]
-
-        if node.op == "get_attr":
-            try:
-                memory += graph.get_parameter(node.target).nbytes
-            except AttributeError:
-                pass
 
         return memory
 
 
 def _estimate_node_scratch_memory(
-    graph: GraphModule, node: Node, modifiers: list["Modifier"], num_tokens: int
+    model: PreTrainedModel, node: Node, modifiers: list["Modifier"], num_tokens: int
 ) -> int:
     # fmt: off
-    config: PretrainedConfig = graph.config
+    config = model.config
 
     with disable_onloading():
         memory = 0
-        for module_name in get_node_roots(node):
-            module = _get_traced_module(graph, module_name)
+        for module_name, module in _get_node_roots(model, node).items():
             memory += _estimate_module_act_memory(module, num_tokens, config)  # noqa: E501
             for modifier in modifiers:
                 memory += modifier.estimate_sequential_memory(module, num_tokens)[1]
@@ -585,10 +549,10 @@ def _get_attention_config(config: PretrainedConfig) -> int:
     return num_heads, config._attn_implementation
 
 
-def _estimate_residual_stream_memory(graph: GraphModule, token_budget: int):
+def _estimate_residual_stream_memory(model: PreTrainedModel, token_budget: int):
     max_hidden_size = 0
-    dtype: torch.dtype = graph.config.dtype or torch.get_default_dtype()
-    configs: list[PreTrainedConfig] = [graph.config]
+    dtype: torch.dtype = model.config.dtype or torch.get_default_dtype()
+    configs: list[PreTrainedConfig] = [model.config]
 
     while configs:
         config = configs.pop()
@@ -607,7 +571,7 @@ def _estimate_residual_stream_memory(graph: GraphModule, token_budget: int):
 
 
 def _get_token_budget(
-    graph: Graph,
+    model: PreTrainedModel,
     partitions: list[list[Node]],
     modifiers: list["Modifier"],
     max_memory: int,
@@ -620,7 +584,7 @@ def _get_token_budget(
     # fmt: off
 
     def estimate_memory(token_budget: int) -> int:
-        residual_stream_memory = _estimate_residual_stream_memory(graph, token_budget)
+        residual_stream_memory = _estimate_residual_stream_memory(model, token_budget)
         partitions_memory = 0
 
         for partition in partitions:
@@ -628,8 +592,8 @@ def _get_token_budget(
             partition_scratch_memory = 0
 
             for node in partition:
-                node_held_memory = _estimate_node_held_memory(graph, node, modifiers, token_budget)  # noqa: E501
-                node_scratch_memory = _estimate_node_scratch_memory(graph, node, modifiers, token_budget)  # noqa: E501
+                node_held_memory = _estimate_node_held_memory(model, node, modifiers, token_budget)  # noqa: E501
+                node_scratch_memory = _estimate_node_scratch_memory(model, node, modifiers, token_budget)  # noqa: E501
 
                 partition_held_memory += node_held_memory
                 partition_scratch_memory = max(partition_scratch_memory, node_scratch_memory)  # noqa: E501
@@ -655,14 +619,31 @@ def _get_token_budget(
     return token_budget
 
 
-def get_node_roots(node: Node) -> list[str]:
-    """
-    :param node: node of a traced graph
-    :return: names of the module a node calls and of the modules recorded as run
-        inside it (see `INVOKED_SUBMODULES_META_KEY`), not including their descendants
-    """
-    roots = [node.target] if node.op == "call_module" else []
-    return roots + list(node.meta.get(INVOKED_SUBMODULES_META_KEY, ()))
+def _get_node_roots(model: torch.nn.Module, node: Node) -> dict[str, Module]:
+    """Return modules called or whose parameters are used by this node."""
+    # indirect calls
+    roots = {
+        name: model.get_submodule(name)
+        for name in node.meta.get(INVOKED_SUBMODULES_META_KEY, ())
+    }
+
+    # direct calls
+    if node.op == "call_module":
+        roots[node.target] = model.get_submodule(node.target)
+
+    # check if a node uses a parameter belonging to a traced (ancestor) module
+    elif node.op == "get_attr" and "." in node.target:
+        name, _, param = node.target.rpartition(".")
+        try:
+            module = model.get_submodule(name)
+            if isinstance(getattr(module, param, None), torch.Tensor):
+                roots[name] = module
+        except AttributeError:
+            return roots
+
+    # TODO: In the future, we can potentially fold all three of these cases into
+    # `INVOKED_SUBMODULES_META_KEY` only by modifying the `SequentialTracer``
+    return roots
 
 
 class SequentialTracer(HFTracer):
@@ -807,6 +788,7 @@ def find_target_nodes(graph: GraphModule, targets: set[Module]) -> set[Node]:
 
 
 def _topological_partition(
+    model: PreTrainedModel,
     graph: GraphModule,
     target_nodes: set[Node],
     targets_per_subgraph: int | Literal["auto"],
@@ -823,6 +805,8 @@ def _topological_partition(
     residual stream and that weight memory is additive, while activation memory
     is the `max` of the activation memory consumed by submodule calls.
 
+    :param model: model which owns `graph`, used to resolve the modules nodes
+        reference when estimating memory
     :param graph: graph being partitioned
     :param targets: target modules which will be assigned to disjoint partitions
     :param targets_per_subgraph: number of targets to include per subgraph, or "auto"
@@ -861,7 +845,7 @@ def _topological_partition(
     targets_seen = 0  # number of targets encountered so far
     partition_held_memory = 0  # weights, additive
     partition_scratch_memory = 0  # activations, maximal
-    residual_stream_memory = _estimate_residual_stream_memory(graph, token_budget)
+    residual_stream_memory = _estimate_residual_stream_memory(model, token_budget)
 
     # start with graph input nodes,
     # but delay the `get_attr` nodes as long as possible
@@ -874,8 +858,8 @@ def _topological_partition(
         node: Node = queue.popleft()
 
         is_target = node in target_nodes
-        node_held_memory = _estimate_node_held_memory(graph, node, modifiers, token_budget)  # noqa: E501
-        node_scratch_memory = _estimate_node_scratch_memory(graph, node, modifiers, token_budget)  # noqa: E501
+        node_held_memory = _estimate_node_held_memory(model, node, modifiers, token_budget)  # noqa: E501
+        node_scratch_memory = _estimate_node_scratch_memory(model, node, modifiers, token_budget)  # noqa: E501
 
         # put all nodes prior to first target into separate subgraph
         is_head = is_target and partition_index == 0 and len(partitions[0]) > 0
@@ -938,9 +922,7 @@ def _topological_partition(
     return partitions
 
 
-def _partition_graph(
-    model: Module, graph: GraphModule, partitions: list[list[Node]]
-) -> list[Subgraph]:
+def _partition_graph(model: Module, partitions: list[list[Node]]) -> list[Subgraph]:
     """
     Convert each partition into a Subgraph. Each Subgraph returns a dictionary mapping
     of output node names to their computed values. Note that the `consumed_names`

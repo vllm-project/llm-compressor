@@ -30,13 +30,13 @@ from llmcompressor.pipelines.sequential.helpers import (
 )
 from llmcompressor.utils.dev import skip_weights_download, skip_weights_initialize
 
-# memory estimates read the config metadata which `_trace_graph` attaches to traced
-# graphs; mirror it for graphs built directly by tests
+# memory estimates read `model.config`, which pre-trained models carry; mirror it
+# for plain test modules built directly by tests
 _DUMMY_CONFIG = SimpleNamespace(dtype=torch.float32, hidden_size=10)
 
 
-def _attach_config(graph_module):
-    graph_module.config = _DUMMY_CONFIG
+def _attach_config(model):
+    model.config = _DUMMY_CONFIG
 
 
 def run_subgraphs(model, subgraphs, inputs):
@@ -198,11 +198,12 @@ def _assert_get_attr_precedes_consumers(partitions):
 
 
 def _partition_without_memory(
-    graph_module, targets, targets_per_subgraph=1
+    model, graph_module, targets, targets_per_subgraph=1
 ) -> list[list[torch.fx.Node]]:
     """Partition with an unlimited memory budget, ignoring memory estimates"""
-    _attach_config(graph_module)
+    _attach_config(model)
     return _topological_partition(
+        model,
         graph_module,
         find_target_nodes(graph_module, targets),
         targets_per_subgraph,
@@ -218,7 +219,7 @@ def test_topological_partition_coverage():
 
     targets = _multiple_layer_targets(model)
     graph_module = torch.fx.symbolic_trace(model)
-    partitions = _partition_without_memory(graph_module, targets)
+    partitions = _partition_without_memory(model, graph_module, targets)
 
     _assert_partition_coverage(graph_module, partitions, targets)
     _assert_get_attr_precedes_consumers(partitions)
@@ -229,8 +230,8 @@ def test_partition_graph_forward_equivalence():
 
     targets = _multiple_layer_targets(model)
     graph_module = torch.fx.symbolic_trace(model)
-    partitions = _partition_without_memory(graph_module, targets)
-    subgraphs = _partition_graph(model, graph_module, partitions)
+    partitions = _partition_without_memory(model, graph_module, targets)
+    subgraphs = _partition_graph(model, partitions)
 
     sample_input = torch.randn(2, 10)
     expected = model(sample_input)
@@ -243,8 +244,8 @@ def test_partition_graph_branch_forward_equivalence():
 
     targets = {model.layer1, model.layer2, model.layer3}
     graph_module = torch.fx.symbolic_trace(model)
-    partitions = _partition_without_memory(graph_module, targets)
-    subgraphs = _partition_graph(model, graph_module, partitions)
+    partitions = _partition_without_memory(model, graph_module, targets)
+    subgraphs = _partition_graph(model, partitions)
 
     sample_input = torch.randn(2, 10)
     expected = model(sample_input)
@@ -258,8 +259,8 @@ def test_trace_consumed_names_last_use():
 
     targets = _multiple_layer_targets(model)
     graph_module = torch.fx.symbolic_trace(model)
-    partitions = _partition_without_memory(graph_module, targets)
-    subgraphs = _partition_graph(model, graph_module, partitions)
+    partitions = _partition_without_memory(model, graph_module, targets)
+    subgraphs = _partition_graph(model, partitions)
 
     all_input_names = set().union(*(subgraph.input_names for subgraph in subgraphs))
     for input_name in all_input_names:
@@ -282,8 +283,8 @@ def test_submodules_order_is_stable():
 
     targets = _multiple_layer_targets(model)
     graph_module = torch.fx.symbolic_trace(model)
-    partitions = _partition_without_memory(graph_module, targets)
-    subgraphs = _partition_graph(model, graph_module, partitions)
+    partitions = _partition_without_memory(model, graph_module, targets)
+    subgraphs = _partition_graph(model, partitions)
 
     for subgraph in subgraphs:
         first = subgraph.submodules(model)
@@ -309,7 +310,7 @@ def test_topological_partition_default():
     targets = _multiple_layer_targets(model)
     gm = torch.fx.symbolic_trace(model)
 
-    assert len(_partition_without_memory(gm, targets)) == 7
+    assert len(_partition_without_memory(model, gm, targets)) == 7
 
 
 def test_topological_partition_multiple_targets():
@@ -319,7 +320,7 @@ def test_topological_partition_multiple_targets():
     gm = torch.fx.symbolic_trace(model)
     targets = _multiple_layer_targets(model)
 
-    assert len(_partition_without_memory(gm, targets, 2)) == 4
+    assert len(_partition_without_memory(model, gm, targets, 2)) == 4
 
 
 class _ConstantMemoryModifier:
@@ -342,7 +343,7 @@ def test_topological_partition_memory_matches_targets_per_subgraph(
 
     targets = set(model.layers)
     graph_module = torch.fx.symbolic_trace(model)
-    _attach_config(graph_module)
+    _attach_config(model)
     assert len(graph_module.graph.find_nodes(op="get_attr")) > 0
     target_nodes = find_target_nodes(graph_module, targets)
 
@@ -350,13 +351,14 @@ def test_topological_partition_memory_matches_targets_per_subgraph(
     # targets partitions exactly like the integer setting
     target_cost = module_size(model.layers[0]) + 1
     assert _topological_partition(
+        model,
         graph_module,
         target_nodes,
         targets_per_subgraph="auto",
         token_budget=0,
         max_memory=targets_per_subgraph * target_cost,
         modifiers=[_ConstantMemoryModifier(held=1)],
-    ) == _partition_without_memory(graph_module, targets, targets_per_subgraph)
+    ) == _partition_without_memory(model, graph_module, targets, targets_per_subgraph)
 
 
 def test_topological_partition_memory_cuts_before_costly_non_targets():
@@ -364,13 +366,14 @@ def test_topological_partition_memory_cuts_before_costly_non_targets():
 
     targets = {model.layer1, model.layer2, model.layer3}
     graph_module = torch.fx.symbolic_trace(model)
-    _attach_config(graph_module)
+    _attach_config(model)
 
     # every module holds its size plus a constant, so the cut lands before the
     # wider `merge`, which then shares its partition with the next target
     layer = module_size(model.layer1) + 1
     merge = module_size(model.merge) + 1
     partitions = _topological_partition(
+        model,
         graph_module,
         find_target_nodes(graph_module, targets),
         targets_per_subgraph="auto",
@@ -384,7 +387,7 @@ def test_topological_partition_memory_cuts_before_costly_non_targets():
         ["merge", "layer3", "output"],
     ]
 
-    subgraphs = _partition_graph(model, graph_module, partitions)
+    subgraphs = _partition_graph(model, partitions)
     sample_input = torch.randn(2, 10)
     namespace = run_subgraphs(model, subgraphs, {"x": sample_input})
     assert torch.allclose(namespace["layer3"], model(sample_input))
@@ -406,7 +409,7 @@ def test_partition_subgraphs_auto_groups_whole_targets(monkeypatch):
     monkeypatch.setattr(
         helpers,
         "_estimate_node_held_memory",
-        lambda graph, node, modifiers, num_tokens: int(node in target_nodes),
+        lambda model, node, modifiers, num_tokens: int(node in target_nodes),
     )
     monkeypatch.setattr(helpers, "_get_max_memory", lambda utilization: 7)
 
@@ -739,9 +742,6 @@ def test_whole_model_target_is_one_untraced_subgraph(targets_per_subgraph):
     model = torch.nn.Sequential(
         torch.nn.Linear(4, 4), torch.nn.ReLU(), torch.nn.Linear(4, 2)
     )
-    # metadata which `_trace_graph` copies from pre-trained models
-    model.config = _DUMMY_CONFIG
-    model.device = torch.device("cpu")
     sample_input = {"input": torch.ones(1, 4)}
 
     subgraphs, _ = trace_subgraphs(

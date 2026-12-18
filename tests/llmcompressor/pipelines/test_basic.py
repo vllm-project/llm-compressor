@@ -5,7 +5,12 @@ import torch
 from compressed_tensors.offload import set_onload_device
 from compressed_tensors.quantization import QuantizationArgs, QuantizationScheme
 from torch.utils.data import DataLoader
-from transformers import LlamaConfig, LlamaForCausalLM
+from transformers import (
+    LlamaConfig,
+    LlamaForCausalLM,
+    PretrainedConfig,
+    PreTrainedModel,
+)
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import LifecycleCallbacks, create_session
@@ -17,9 +22,9 @@ from llmcompressor.utils.dev import get_main_device
 from llmcompressor.utils.helpers import DisableQuantization, calibration_forward_context
 
 
-class BranchedModel(torch.nn.Module):
+class BranchedModel(PreTrainedModel):
     def __init__(self):
-        super().__init__()
+        super().__init__(PretrainedConfig())
         self.linear = torch.nn.Linear(2, 2, bias=False)
         torch.nn.init.eye_(self.linear.weight)
 

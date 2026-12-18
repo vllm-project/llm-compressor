@@ -64,7 +64,7 @@ def _partition_into_subgraphs(model):
     # nodes are [placeholder x, call_module lin1, call_module lin2, output]
     nodes = list(graph_module.graph.nodes)
     partitions = [[nodes[0], nodes[1]], [nodes[2], nodes[3]]]
-    return graph_module, _partition_graph(model, graph_module, partitions)
+    return graph_module, _partition_graph(model, partitions)
 
 
 def _run_subgraphs(model, subgraphs, inputs):
@@ -109,26 +109,24 @@ def test_ancestors_and_root_are_not_injected():
     assert owned_by_first == {model.lin1}
 
 
-def test_ancestor_with_parameters_is_not_injected():
-    # a parent that carries its own parameter but is an ancestor of an owned child must
-    # NOT be appended (appending it would recurse into and re-own the child). This is
-    # why ancestor exclusion is used instead of a "has no parameters" proxy
+def test_ancestor_with_parameters_is_injected():
+    # checks the behavior where ancestors containing executed parameters are assigned
+    # to a subgraph for onloading. This ensures well-bounded onloading during execution.
+    # for cases where a module needs to be owned but is not executed, see "extra"
+    # as well as `test_outsider_module_is_owned_by_first_subgraph`
     model = _RootWithParentParam()
     graph_module = torch.fx.symbolic_trace(model)
     nodes = list(graph_module.graph.nodes)
-    # [placeholder, get_attr parent.weight, mul, call_module parent.child, output]
-    child_index = next(i for i, node in enumerate(nodes) if node.op == "call_module")
-    partitions = [nodes[: child_index + 1], nodes[child_index + 1 :]]
-    subgraphs = _partition_graph(model, graph_module, partitions)
+    # [placeholder x, get_attr parent.weight, mul, call_module parent.child, output]
+    assert len(nodes) == 5
+    partitions = [nodes[:2], nodes[2:]]
+    subgraphs = _partition_graph(model, partitions)
 
-    owned = set().union(
-        *(subgraph.submodule_dict(model).values() for subgraph in subgraphs)
-    )
+    first_modules = subgraphs[0].submodule_dict(model, recurse=False).keys()
+    second_modules = subgraphs[1].submodule_dict(model, recurse=False).keys()
 
-    assert model.parent not in owned  # ancestor with a parameter -> excluded
-    assert model not in owned  # root -> excluded
-    assert model.parent.child in owned  # owned target
-    assert model.extra in owned  # genuinely unowned leaf -> appended
+    assert first_modules == {"parent", "extra"}
+    assert second_modules == {"parent.child"}
 
 
 def test_outsider_module_is_owned_by_first_subgraph():

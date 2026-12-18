@@ -1,7 +1,7 @@
 from dataclasses import replace
 
-import torch
 from torch.utils.data.dataloader import DataLoader
+from transformers import PreTrainedModel
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.modeling.restructures import RestructureHandler
@@ -15,7 +15,7 @@ __all__ = ["BasicPipeline", "run_calibration"]
 class BasicPipeline(CalibrationPipeline):
     @staticmethod
     def __call__(
-        model: torch.nn.Module,
+        model: PreTrainedModel,
         dataloader: DataLoader,
         dataset_args: DatasetArguments | None,
         restructure_handler: RestructureHandler,
@@ -42,7 +42,7 @@ class BasicPipeline(CalibrationPipeline):
 
 
 def run_calibration(
-    model: torch.nn.Module,
+    model: PreTrainedModel,
     dataloader: DataLoader,
     restructure_handler: RestructureHandler,
 ):
