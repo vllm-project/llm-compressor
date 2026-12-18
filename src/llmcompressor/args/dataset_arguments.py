@@ -336,7 +336,8 @@ class DatasetArguments(CustomDatasetArguments):
             "help": "Whether to use the 'loss_mask' field from the batch during "
             "calibration. When True, only tokens where loss_mask=1 contribute "
             "to the AWQ optimization objective, to the GPTQ Hessian, and to "
-            "the REAP expert saliency and MoNe fusion statistics."
+            "the REAP expert saliency, RAZOR deletion-damage, and MoNe fusion "
+            "statistics."
         },
     )
     dataloader_num_workers: int = field(
