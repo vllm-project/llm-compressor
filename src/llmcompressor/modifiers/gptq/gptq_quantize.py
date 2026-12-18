@@ -40,6 +40,7 @@ def quantize_weight(
     quant_args: QuantizationArgs,
     blocksize: int = 128,
     percdamp: float = 0.01,
+    w4afp8_cutlass: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """
     Quantize a batch of weights according to the GPTQ algorithm.
@@ -52,6 +53,7 @@ def quantize_weight(
     :param quant_args: quantization arguments used to find quantization parameters
     :param blocksize: chunk size of quantization updates
     :param percdamp: dampening factor on hessian diagonal
+    :param w4afp8_cutlass: use dense TP=1 CUTLASS reconstruction for W4AFP8
     :return: quantized weights, per-batch losses, and RTN fallback flags
     """
     if weights.ndim != 3 or hessians.ndim != 3:
@@ -94,6 +96,24 @@ def quantize_weight(
         if actorder == ActivationOrdering.WEIGHT:
             g_idx = torch.gather(g_idx.unsqueeze(0).expand(batch_size, -1), 1, perm)
 
+    if w4afp8_cutlass:
+        if (
+            blocksize != 128
+            or num_columns % blocksize
+            or actorder is not None
+            or strategy != QuantizationStrategy.GROUP
+            or quant_args.group_size != blocksize
+            or quant_args.num_bits != 4
+            or quant_args.type != "int"
+            or not quant_args.symmetric
+            or global_scale is not None
+        ):
+            raise ValueError("Expected aligned symmetric INT4 groups of 128")
+        # Match the stored BF16 scales, including when the observer used FP32.
+        scale = scale.bfloat16().float()
+        channel = (scale.amax(dim=-1) / 448).clamp_min(1 / (448 * 512))
+        codes = torch.arange(-8, 8, device=device, dtype=torch.float32)
+
     losses = torch.zeros(batch_size, num_rows, device=device)
     used_rtn_fallback = torch.zeros(batch_size, dtype=torch.bool, device=device)
     Hinv = factorize_hessian(W, H, percdamp, used_rtn_fallback)
@@ -107,19 +127,31 @@ def quantize_weight(
         losses1 = torch.zeros_like(W1)
         Hinv1 = Hinv[:, i1:i2, i1:i2]
 
-        gptq_block_update(
-            W1,
-            Hinv1,
-            Q1,
-            Err1,
-            losses1,
-            scale=scale,
-            zero_point=zero_point,
-            global_scale=global_scale,
-            g_idx=g_idx,
-            quant_args=quant_args,
-            i1=i1,
-        )
+        if w4afp8_cutlass:
+            _cutlass_block_update(
+                W1,
+                Hinv1,
+                Q1,
+                Err1,
+                losses1,
+                scale[:, :, i1 // blocksize],
+                channel,
+                codes,
+            )
+        else:
+            gptq_block_update(
+                W1,
+                Hinv1,
+                Q1,
+                Err1,
+                losses1,
+                scale=scale,
+                zero_point=zero_point,
+                global_scale=global_scale,
+                g_idx=g_idx,
+                quant_args=quant_args,
+                i1=i1,
+            )
 
         # propagate block error
         W[:, :, i1:i2] = Q1
@@ -136,6 +168,42 @@ def quantize_weight(
         W = torch.gather(W, -1, invperm.unsqueeze(-2).expand(-1, num_rows, -1))
 
     return W.to(final_dtype), losses.sum(dim=1), used_rtn_fallback
+
+
+def _cutlass_block_update(
+    W1: torch.Tensor,
+    Hinv1: torch.Tensor,
+    Q1: torch.Tensor,
+    Err1: torch.Tensor,
+    losses1: torch.Tensor,
+    scale: torch.Tensor,
+    channel: torch.Tensor,
+    codes: torch.Tensor,
+) -> None:
+    """One aligned group per block. Model weight decoding, not activation rounding.
+
+    See QDA section 5.1 (arXiv:2611.23388) and vLLM's convert_bf16_scales_to_fp8.
+    The loader normalizes across the entire local row before dividing by eight.
+    CUTLASS rounds the product again. Build only 16 levels per row for this block.
+    """
+
+    def fp8(x: torch.Tensor) -> torch.Tensor:
+        return x.to(torch.float8_e4m3fn).float()
+
+    factor = fp8(fp8(scale / channel) / 8)
+    levels = fp8(factor.unsqueeze(-1) * codes) * (8 * channel.unsqueeze(-1))
+    for i in range(W1.shape[-1]):
+        w = W1[:, :, i]
+        index = (levels - w.unsqueeze(-1)).abs().argmin(dim=-1, keepdim=True)
+        decoded = levels.gather(-1, index).squeeze(-1)
+        # Export re-quantizes with the original scale. Store a carrier for the
+        # selected code, but propagate the error of the deployed reconstruction.
+        code = (index.squeeze(-1) - 8).to(scale.dtype)
+        Q1[:, :, i] = torch.where(factor == 0, 0.0, code) * scale
+        error = (w - decoded) / Hinv1[:, i, i, None]
+        Err1[:, :, i] = error
+        losses1[:, :, i] = error.square()
+        W1[:, :, i:] -= error.unsqueeze(-1) * Hinv1[:, i, i:].unsqueeze(1)
 
 
 @ImplBackend.entrypoint("gptq_block_update")
