@@ -441,6 +441,9 @@ class GPTQModifier(Modifier, QuantizationMixin):
                 )
                 self._num_compressed_modules += len(batch)
 
+                # Drop the old buffers before prepare_batch allocates new ones.
+                del weights, hessians, quantized
+
     def _reduce_hessian_to_target_rank(self, module_list, module_to_rank):
         rank = dist.get_rank()
         pending_comms = []
