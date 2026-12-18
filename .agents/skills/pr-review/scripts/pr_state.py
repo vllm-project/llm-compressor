@@ -3,11 +3,13 @@
 
 usage: pr_state.py <owner/repo> <number> <reviewer> [--force]
 
-Prints one JSON object: number, head_sha, open, draft, bot_author, attested,
+Prints one JSON object: number, head_sha, open, draft, bot_author,
 reviewed_at_head, eligible, and reason (why it is not eligible, or null).
 --force is for a PR a person asked to have reviewed: it lifts only the
-"already reviewed the current head" block. Closed, draft and a missing human
-review attestation still stop it.
+"already reviewed the current head" block. Closed and draft still stop it.
+The human review attestation ("I have reviewed this PR") no longer gates
+review; it is enforced at merge time by the human-review-attestation
+workflow.
 Exits non-zero when GitHub cannot be read: callers treat an unreadable state
 as "do not review", never as a pass.
 """
@@ -19,57 +21,10 @@ import sys
 
 from github_api import get, paginate
 
-# Must stay identical to the ATTESTATION constant of
-# .github/workflows/human-review-attestation.yaml, which enforces the agentic
-# contributions policy in CONTRIBUTING.md. Matched case-insensitively, as a
-# substring, in comments and review bodies from the pull request's author.
-ATTESTATION = "I have reviewed this PR"
-
-
-def _says_attestation(body: str | None) -> bool:
-    return ATTESTATION.lower() in (body or "").lower()
-
-
-def attested(
-    pr: dict,
-    issue_comments: list[dict],
-    reviews: list[dict],
-    review_comments: list[dict],
-) -> bool:
-    """True when the PR's author has posted the human review attestation.
-
-    Mirrors the human-review-attestation workflow: a conversation comment, a
-    review body that is not dismissed, or an inline review comment, each from
-    the author. The pull request description deliberately does not count --
-    it is usually written when the PR is opened, often by an agent, while the
-    attestation is meant to be a deliberate action by the human author.
-    """
-    author = (pr.get("user") or {}).get("login")
-    if not author:
-        return False
-
-    def by_author(item: dict) -> bool:
-        return ((item.get("user") or {}).get("login")) == author
-
-    return (
-        any(by_author(c) and _says_attestation(c.get("body")) for c in issue_comments)
-        or any(
-            by_author(r)
-            and r.get("state") != "DISMISSED"
-            and _says_attestation(r.get("body"))
-            for r in reviews
-        )
-        or any(
-            by_author(c) and _says_attestation(c.get("body")) for c in review_comments
-        )
-    )
-
 
 def assess(
     pr: dict,
     reviews: list[dict],
-    issue_comments: list[dict],
-    review_comments: list[dict],
     reviewer: str,
     force: bool = False,
 ) -> dict:
@@ -81,10 +36,10 @@ def assess(
         "head_sha": head_sha,
         "open": pr.get("state") == "open",
         "draft": bool(pr.get("draft")),
-        # A PR opened by a bot can never be attested: the attestation must come
-        # from the author and is a human-only action.
+        # A bot opening a PR violates the agentic contributions policy (agents
+        # must open drafts; only a human marks one ready). The draft gate
+        # catches draft PRs; this catches bot PRs opened (or marked) ready.
         "bot_author": (pr.get("user") or {}).get("type") == "Bot",
-        "attested": attested(pr, issue_comments, reviews, review_comments),
         "reviewed_at_head": any(
             (r.get("user") or {}).get("login") == reviewer
             and r.get("state") != "PENDING"
@@ -99,9 +54,7 @@ def assess(
         # ready for review, so a draft has not been released for review yet.
         reason = "draft"
     elif state["bot_author"]:
-        reason = "opened by a bot account, so it cannot carry a human attestation"
-    elif not state["attested"]:
-        reason = f'the author has not commented "{ATTESTATION}"'
+        reason = "opened by a bot account"
     elif state["reviewed_at_head"] and not force:
         reason = f"{reviewer} already reviewed the current head"
     else:
@@ -124,13 +77,8 @@ def main() -> None:
         raise SystemExit(f"pr_state: {number!r} is not a pull request number")
     pr = get(f"/repos/{repo}/pulls/{number}")
     reviews = paginate(f"/repos/{repo}/pulls/{number}/reviews")
-    issue_comments = paginate(f"/repos/{repo}/issues/{number}/comments")
-    review_comments = paginate(f"/repos/{repo}/pulls/{number}/comments")
     sys.stdout.write(
-        json.dumps(
-            assess(pr, reviews, issue_comments, review_comments, reviewer, force)
-        )
-        + "\n"
+        json.dumps(assess(pr, reviews, reviewer, force)) + "\n"
     )
 
 
