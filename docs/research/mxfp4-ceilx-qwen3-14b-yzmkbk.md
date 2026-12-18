@@ -67,8 +67,10 @@ ceil_x observer instead computes `ceil(log2(absmax / c))` with a fixed divisor
 `c = 7.25`: it keeps the finer exponent until the scaled block maximum passes
 7.25, so 1-2 outliers per 32-value block may still be truncated, while the
 remaining values quantize with a halved step size. The divisor is fixed rather
-than configurable because it is specific to the E2M1 element format; `7.25`
-was picked from an offline sweep over `[6.0, 12.0]`.
+than configurable because it is specific to the E2M1 element format. `7.25` is the
+boundary derived for Universal Optimal Scaling (UOS) in
+[MXAttention](https://arxiv.org/abs/2607.24377); an offline sweep over
+`[6.0, 12.0]` confirmed it for these weights.
 
 ### bfloat16 arithmetic at the exponent boundary matters
 
