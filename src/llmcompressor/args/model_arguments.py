@@ -71,10 +71,35 @@ class ModelArguments:
         default=True,
         metadata={"help": "Whether to compress models during save"},
     )
+    streaming_save: bool = field(
+        default=False,
+        metadata={
+            "help": (
+                "Write compressed sequential subgraphs directly to model checkpoint "
+                "shards during offload. Sequential checkpoint writes require "
+                "output_dir, save_compressed=True, and layerwise_compression=True. "
+                "Streaming consumes the final model's tensor storage; reload the "
+                "checkpoint to reuse the model. "
+                "Data-free execution uses the normal save path."
+            )
+        },
+    )
     model_revision: str = field(
         default="main",
         metadata={
             "help": "The specific model version to use "
             "(can be a branch name, tag name or commit id)"
+        },
+    )
+    # HfArgumentParser treats a str | int field as int and rejects "subgraph".
+    # Programmatic oneshot calls can also supply an integer byte count.
+    max_shard_size: str = field(
+        default="subgraph",
+        metadata={
+            "help": (
+                "For streaming saves, write one shard per subgraph by default. "
+                "Set a size in bytes or use a string such as '20GB' to group "
+                "tensors into size-limited shards."
+            )
         },
     )

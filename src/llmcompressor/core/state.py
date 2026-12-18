@@ -100,6 +100,7 @@ class State:
         propagate_error=False); the calibration pipelines are run with this same
         copy, while the arguments passed by the user are left untouched
     :type dataset_args: Optional[DatasetArguments]
+    :param streaming_checkpoint_index: Path to an unpublished streaming index.
     """
 
     model: Any = None
@@ -114,6 +115,7 @@ class State:
     current_batch_idx: int = -1
     sequential_activations: Any = None
     dataset_args: "DatasetArguments | None" = None
+    streaming_checkpoint_index: str | None = None
 
     @property
     def compression_ready(self) -> bool:

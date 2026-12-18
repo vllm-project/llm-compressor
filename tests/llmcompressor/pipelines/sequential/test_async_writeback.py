@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import json
 from importlib import import_module
 
 import pytest
@@ -15,6 +16,7 @@ from transformers import (
     Qwen3MoeConfig,
 )
 
+from llmcompressor.core import active_session
 from llmcompressor.entrypoints.oneshot import Oneshot
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.quantization import QuantizationModifier
@@ -25,12 +27,16 @@ from llmcompressor.pipelines.sequential.async_writer import (
 
 @pytest.mark.parametrize("config_cls", [LlamaConfig, Gemma2Config, Qwen3MoeConfig])
 @pytest.mark.parametrize("disk_offload", [False, True])
+@pytest.mark.parametrize("streaming_save", [False, True])
 def test_restructured_checkpoint_matches_calibrated_model(
     tmp_path,
     monkeypatch,
     config_cls,
     disk_offload,
+    streaming_save,
     async_writers,
+    streamed_tensors,
+    save_after_apply,
 ):
     """Async writes retain calibrated experts, restored norms, and all saved keys."""
     torch.manual_seed(42)
@@ -91,26 +97,43 @@ def test_restructured_checkpoint_matches_calibrated_model(
         ),
         pipeline="sequential",
         layerwise_compression=True,
+        streaming_save=streaming_save,
         output_dir=str(output_dir),
     )
     data = DataLoader([{"input_ids": torch.tensor([[1, 2, 3, 4]])}], batch_size=None)
-    run.apply_recipe_modifiers(data)
-    assert len(async_writers) == 1
-    assert async_writers[0].closed
-    expected = {
-        name: tensor.detach().cpu().clone()
-        for name, tensor in model.state_dict().items()
-    }
-    # Disk caches have moved to retained source holders before the pipeline
-    # checks for them. Ordinary disk offload must still submit async writes.
-    assert bool(submitted) is disk_offload
-    model.save_pretrained(output_dir)
+    try:
+        run.apply_recipe_modifiers(data)
+        assert len(async_writers) == 1
+        assert async_writers[0].streaming_save is streaming_save
+        assert async_writers[0].closed
+        expected = (
+            streamed_tensors
+            if streaming_save
+            else {
+                name: tensor.detach().cpu().clone()
+                for name, tensor in model.state_dict().items()
+            }
+        )
+        if streaming_save:
+            assert all(tensor.is_meta for tensor in model.state_dict().values())
+        # Disk caches have moved to retained source holders before the pipeline
+        # checks for them. Ordinary disk offload must still submit async writes.
+        if not streaming_save:
+            assert bool(submitted) is disk_offload
+        save_after_apply(run)
 
-    saved = {}
-    for shard in output_dir.glob("*.safetensors"):
-        saved.update(load_file(shard))
-    torch.testing.assert_close(saved, expected, rtol=0, atol=0)
-    assert (output_dir / "config.json").is_file()
+        index_path = output_dir / "model.safetensors.index.json"
+        if streaming_save:
+            index = json.loads(index_path.read_text())
+            assert set(index["weight_map"]) == set(expected)
+        saved = {}
+        for shard in output_dir.glob("*.safetensors"):
+            saved.update(load_file(shard))
+        torch.testing.assert_close(saved, expected, rtol=0, atol=0)
+        assert (output_dir / "config.json").is_file()
+    finally:
+        if checkpoint := active_session().state.streaming_checkpoint_index:
+            AsyncWriter.discard_index(checkpoint)
 
 
 @pytest.mark.parametrize("fail_save", [False, True])
@@ -157,6 +180,7 @@ def test_regular_offload_finishes_before_saving(
         writer = async_writers[0]
         observed.append(writer)
         assert writer.closed
+        assert not writer.streaming_save
         if fail_save:
             raise RuntimeError("injected save failure")
 
