@@ -142,8 +142,10 @@ The table preserves the PR's reported `+delta` values i.e. increase in PPL above
 
 In MXFP4, each block of 32 values is stored relative to a shared power-of-two exponent.
 `mxfp4_ceil_x` sets the shared exponent of every block to `ceil(log2(absmax / 7.25))`,
-where `absmax` is the largest absolute value in the block. The divisor `7.25` is fixed:
-it was tuned offline for E2M1 values and is not a configurable option. This exponent
+where `absmax` is the largest absolute value in the block. The divisor `7.25` is fixed
+and is not a configurable option: it is the boundary derived for Universal Optimal
+Scaling (UOS) in the [MXAttention paper](https://arxiv.org/abs/2607.24377), and an
+offline sweep over `[6.0, 12.0]` confirmed it for MXFP4 weights. This exponent
 keeps a finer quantization step for most values in a block while clipping a few large
 outliers. The observer runs no grid search and takes no configuration options, so it
 needs a single pass over the weights.

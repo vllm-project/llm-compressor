@@ -9,6 +9,10 @@ but achieves the best truncation-vs-resolution trade-off, sacrificing
 1-2 outlier values per 32-value block to truncation while halving the
 quantization step size for the remaining values.
 
+The scaling rule is Universal Optimal Scaling (UOS), introduced in
+`MXAttention <https://arxiv.org/abs/2607.24377>`_, which derives the
+boundary ``Qmax = 7.25``.
+
 The observer produces ``min_vals`` / ``max_vals`` that, when fed into
 ``calculate_qparams`` for a FLOAT type with GROUP strategy (the MXFP4
 scheme), yield the ceil_x shared exponent. The trick: set
@@ -59,10 +63,11 @@ _MXFP4_SCALE_BITS = 8  # E8M0 shared exponent
 _MXFP4_SCALE_EMAX = 2 ** (_MXFP4_SCALE_BITS - 1) - 1  # = 127
 _EPS = 9.6e-7
 
-# Fixed ceil_x divisor. c=7.25 is empirically optimal for MXFP4 weight
-# quantization; the supported range [6.0, 12.0] was explored offline. The
-# divisor is intentionally not a user-facing option: it is specific to the
-# E2M1 element format and easy to misconfigure.
+# Fixed ceil_x divisor. c=7.25 is the scaling boundary derived for Universal
+# Optimal Scaling (UOS) in arXiv:2607.24377 (MXAttention); an offline sweep
+# over [6.0, 12.0] confirmed it for MXFP4 weights. The divisor is
+# intentionally not a user-facing option: it is specific to the E2M1 element
+# format and easy to misconfigure.
 _MXFP4_CEIL_X_VALUE = 7.25
 
 
