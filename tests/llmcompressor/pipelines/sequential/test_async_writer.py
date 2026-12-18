@@ -38,6 +38,12 @@ def _offload(model, writer, directory, destination="disk"):
     )
 
 
+@pytest.fixture
+def cpu_torchrun(monkeypatch):
+    """Run the Gloo test on CPU even when CUDA is visible in CI."""
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+
+
 def test_writer_owns_stable_snapshots_until_serialization(tmp_path, monkeypatch):
     started, release = threading.Event(), threading.Event()
     write = AsyncWriter._write_offloads
@@ -200,14 +206,14 @@ def test_backpressure_precedes_next_module_snapshot(tmp_path, monkeypatch):
         next_module = torch.nn.Linear(8, 4, bias=False)
         next_weight = next_module.weight
         snapshot_started = threading.Event()
-        snapshot = writer._snapshot
+        snapshot = writer._holding_for_offload
 
         def record_snapshot(tensor):
             if tensor is next_weight:
                 snapshot_started.set()
             return snapshot(tensor)
 
-        monkeypatch.setattr(writer, "_snapshot", record_snapshot)
+        monkeypatch.setattr(writer, "_holding_for_offload", record_snapshot)
         with ThreadPoolExecutor(max_workers=1) as executor:
             try:
                 # Modules without tensors do not need a slot in the write queue.
@@ -347,7 +353,7 @@ def test_distributed_ordinary_ct_caches(tmp_path, monkeypatch, destination, fail
 
 
 @torchrun(world_size=2)
-def test_distributed_sequential_save_uses_ct_main(tmp_path):
+def test_distributed_sequential_save_uses_ct_main(tmp_path, cpu_torchrun):
     if not dist.is_initialized():
         dist.init_process_group(backend="gloo")
     paths = [str(tmp_path) if dist.get_rank() == 0 else None]
@@ -382,7 +388,10 @@ def test_distributed_sequential_save_uses_ct_main(tmp_path):
     run.apply_recipe_modifiers(
         DataLoader([{"input_ids": torch.tensor([[1, 2, 3, 4]])}], batch_size=None)
     )
-    expected = {name: tensor.clone() for name, tensor in model.state_dict().items()}
+    expected = {
+        name: tensor.detach().cpu().clone()
+        for name, tensor in model.state_dict().items()
+    }
     model.save_pretrained(directory / "checkpoint")
     saved = {}
     for shard in (directory / "checkpoint").glob("*.safetensors"):

@@ -98,7 +98,8 @@ def test_restructured_checkpoint_matches_calibrated_model(
     assert len(async_writers) == 1
     assert async_writers[0].closed
     expected = {
-        name: tensor.detach().clone() for name, tensor in model.state_dict().items()
+        name: tensor.detach().cpu().clone()
+        for name, tensor in model.state_dict().items()
     }
     # Disk caches have moved to retained source holders before the pipeline
     # checks for them. Ordinary disk offload must still submit async writes.

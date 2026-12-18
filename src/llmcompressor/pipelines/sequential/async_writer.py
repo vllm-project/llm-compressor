@@ -69,7 +69,7 @@ class AsyncWriter:
             self._wait()
 
     @staticmethod
-    def _snapshot(tensor: torch.Tensor) -> torch.Tensor:
+    def _holding_for_offload(tensor: torch.Tensor) -> torch.Tensor:
         """Finish D2H before returning an independent snapshot for the worker."""
         return tensor.detach().to(device="cpu", copy=True).contiguous()
 
@@ -112,7 +112,7 @@ class AsyncWriter:
                     mapping[name] = send_tensors(tensor, device="meta")
                     continue
 
-                snapshot = self._snapshot(tensor)
+                snapshot = self._holding_for_offload(tensor)
                 # Register the file location before installing the CT cache, so
                 # it accepts this meta handle without writing on the calling thread.
                 handle = send_tensors(tensor, device="meta")
