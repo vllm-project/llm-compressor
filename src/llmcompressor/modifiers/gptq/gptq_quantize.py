@@ -198,8 +198,8 @@ def _cutlass_block_update(
         decoded = levels.gather(-1, index).squeeze(-1)
         # Export re-quantizes with the original scale. Store a carrier for the
         # selected code, but propagate the error of the deployed reconstruction.
-        code = index.squeeze(-1) - 8
-        Q1[:, :, i] = torch.where(factor == 0, 0, code) * scale
+        code = (index.squeeze(-1) - 8).to(scale.dtype)
+        Q1[:, :, i] = torch.where(factor == 0, 0.0, code) * scale
         error = (w - decoded) / Hinv1[:, i, i, None]
         Err1[:, :, i] = error
         losses1[:, :, i] = error.square()

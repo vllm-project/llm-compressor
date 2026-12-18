@@ -59,6 +59,30 @@ _GPTQ_Q_PARAMS = [
 ]
 
 
+def _supports_w4afp8_cutlass(scheme: QuantizationScheme) -> bool:
+    """Check the resolved format independently of recipe syntax and observers."""
+    weights = scheme.weights
+    inputs = scheme.input_activations
+    return (
+        weights is not None
+        and weights.type == "int"
+        and weights.num_bits == 4
+        and weights.symmetric
+        and not weights.dynamic
+        and weights.strategy == QuantizationStrategy.GROUP
+        and weights.group_size == 128
+        and weights.scale_dtype in (None, torch.bfloat16)
+        and weights.actorder is None
+        and inputs is not None
+        and inputs.type == "float"
+        and inputs.num_bits == 8
+        and inputs.symmetric
+        and inputs.dynamic is True
+        and inputs.strategy == QuantizationStrategy.TOKEN
+        and scheme.output_activations is None
+    )
+
+
 class GPTQModifier(Modifier, QuantizationMixin):
     """
     Implements the GPTQ algorithm from https://arxiv.org/abs/2210.17323. This modifier
@@ -103,7 +127,7 @@ class GPTQModifier(Modifier, QuantizationMixin):
 
     :param w4afp8_cutlass: Target dense vLLM Hopper W4AFP8 CUTLASS at TP=1.
         Use eager GPTQ with FP8-rounded reconstruction for selection and feedback.
-        Requires BF16 weights, the W4AFP8 preset, block_size=128 and actorder=None.
+        Requires BF16 weights, a W4AFP8 scheme, block_size=128 and actorder=None.
     :param block_size: Used to determine number of columns to compress in one pass
     :param dampening_frac: Amount of dampening to apply to H, as a fraction of the
         diagonal norm
@@ -228,15 +252,17 @@ class GPTQModifier(Modifier, QuantizationMixin):
                 scheme.weights.actorder = resolve_actorder(scheme.weights)
 
         if self.w4afp8_cutlass and (
-            self.scheme != "W4AFP8"
-            or self.block_size != 128
-            or any(
-                s.weights.actorder is not None for s in config.config_groups.values()
+            self.block_size != 128
+            or not config.config_groups
+            or not all(
+                _supports_w4afp8_cutlass(group)
+                for group in config.config_groups.values()
             )
         ):
             raise ValueError(
-                "w4afp8_cutlass requires scheme='W4AFP8', block_size=128 "
-                "and actorder=None"
+                "w4afp8_cutlass requires W4AFP8 in every group (symmetric INT4 "
+                "weights in groups of 128 and dynamic per-token FP8 inputs), "
+                "block_size=128 and actorder=None"
             )
         return config
 

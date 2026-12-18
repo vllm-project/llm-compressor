@@ -1,5 +1,6 @@
 import pytest
 import torch
+from compressed_tensors.quantization import preset_name_to_scheme
 
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.gptq.gptq_quantize import quantize_weight
@@ -17,6 +18,39 @@ def test_cutlass_rejects_incompatible_recipes(scheme, order, block):
     with pytest.raises(ValueError, match="w4afp8_cutlass"):
         GPTQModifier(
             scheme=scheme, actorder=order, block_size=block, w4afp8_cutlass=True
+        ).resolve_quantization_config()
+
+
+@pytest.mark.parametrize("use_groups", [False, True])
+def test_cutlass_accepts_equivalent_recipes(use_groups):
+    if use_groups:
+        recipe = {
+            "config_groups": {"proj": preset_name_to_scheme("W4AFP8", ["Linear"])}
+        }
+    else:
+        recipe = {"scheme": {"W4AFP8": ["Linear"]}}
+    modifier = GPTQModifier(**recipe, actorder=None, w4afp8_cutlass=True)
+    config = modifier.resolve_quantization_config(has_calibration_data=True)
+    assert len(config.config_groups) == 1
+
+
+@pytest.mark.parametrize("invalid", ["no_weights", "no_input", "int8", "static_fp8"])
+def test_cutlass_validates_every_group(invalid):
+    other = preset_name_to_scheme("W4AFP8", ["up_proj"])
+    if invalid == "no_weights":
+        other.weights = None
+    elif invalid == "no_input":
+        other.input_activations = None
+    elif invalid == "int8":
+        other.input_activations.type = "int"
+    else:
+        other.input_activations = preset_name_to_scheme(
+            "FP8", ["Linear"]
+        ).input_activations
+    groups = {"gate": preset_name_to_scheme("W4AFP8", ["gate_proj"]), "up": other}
+    with pytest.raises(ValueError, match="w4afp8_cutlass"):
+        GPTQModifier(
+            config_groups=groups, actorder=None, w4afp8_cutlass=True
         ).resolve_quantization_config()
 
 
@@ -76,3 +110,10 @@ def test_cutlass_selection_and_feedback():
     weights[:, 0, 128] = 0.4
     result, _ = solve(w4afp8_cutlass=True)
     assert result[0, 0, 128] == 1
+
+    # A tiny positive scale can round to a zero factor. Keep a zero carrier
+    # instead of the first tied code (-8) when all 16 levels collapse.
+    scales[0, 0, 0] = 2**-24
+    result, _ = solve(w4afp8_cutlass=True)
+    assert result.dtype == weights.dtype
+    assert result[0, 0, 0] == 0
