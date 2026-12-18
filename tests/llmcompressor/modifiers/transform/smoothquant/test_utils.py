@@ -16,6 +16,7 @@ from llmcompressor.modifiers.transform.smoothquant.utils import (
     DEFAULT_SMOOTHQUANT_MAPPINGS,
     MAPPINGS_REGISTRY,
     PHI3_VISION_SMOOTHQUANT_MAPPINGS,
+    QWEN_MOE_SMOOTHQUANT_MAPPINGS,
     get_layer_mappings_from_architecture,
     handle_mapping_resolution_errors,
 )
@@ -82,6 +83,9 @@ def test_new_architecture_mappings_resolve(architecture, expected_mappings):
         ("DeepseekV3ForCausalLM", DEEPSEEK_V2_SMOOTHQUANT_MAPPINGS),
         ("Glm4MoeLiteForCausalLM", DEEPSEEK_V2_SMOOTHQUANT_MAPPINGS),
         ("Phi3ForCausalLM", PHI3_VISION_SMOOTHQUANT_MAPPINGS),
+        ("Glm4MoeForCausalLM", QWEN_MOE_SMOOTHQUANT_MAPPINGS),
+        ("Llama4ForCausalLM", QWEN_MOE_SMOOTHQUANT_MAPPINGS),
+        ("Llama4ForConditionalGeneration", QWEN_MOE_SMOOTHQUANT_MAPPINGS),
     ],
 )
 def test_specialized_architecture_overrides_default(architecture, expected_mappings):
@@ -107,16 +111,14 @@ def test_build_qwen3_5_moe_smoothquant_mappings_uses_text_config_layer_types():
 
     mappings = build_qwen3_5_moe_smoothquant_mappings(model)
 
+    # the router and routed experts read post_attention_layernorm too, so only
+    # the attention input is smoothed, as for the other MoE models
+    assert len(mappings) == 1
     assert mappings[0].smooth_layers == "re:.*layers\\.(1|3)\\.input_layernorm$"
     assert mappings[0].balance_layers == [
         "re:.*self_attn\\.q_proj$",
         "re:.*self_attn\\.k_proj$",
         "re:.*self_attn\\.v_proj$",
-    ]
-    assert mappings[1].smooth_layers == "re:.*post_attention_layernorm$"
-    assert mappings[1].balance_layers == [
-        "re:.*mlp\\.shared_expert\\.gate_proj$",
-        "re:.*mlp\\.shared_expert\\.up_proj$",
     ]
 
 
@@ -178,20 +180,9 @@ def test_get_layer_mappings_from_model_uses_dynamic_registry():
             "Qwen3_5ForConditionalGeneration",
             ["re:.*mlp\\.gate_proj$", "re:.*mlp\\.up_proj$"],
         ),
-        (
-            "Qwen3_5MoeForCausalLM",
-            [
-                "re:.*mlp\\.shared_expert\\.gate_proj$",
-                "re:.*mlp\\.shared_expert\\.up_proj$",
-            ],
-        ),
-        (
-            "Qwen3_5MoeForConditionalGeneration",
-            [
-                "re:.*mlp\\.shared_expert\\.gate_proj$",
-                "re:.*mlp\\.shared_expert\\.up_proj$",
-            ],
-        ),
+        # MoE variants do not smooth post_attention_layernorm
+        ("Qwen3_5MoeForCausalLM", None),
+        ("Qwen3_5MoeForConditionalGeneration", None),
     ],
 )
 def test_qwen3_5_architectures_use_dynamic_registry(
@@ -206,7 +197,10 @@ def test_qwen3_5_architectures_use_dynamic_registry(
 
     assert architecture in SMOOTHQUANT_DYNAMIC_MAPPING_REGISTRY
     assert mappings[0].smooth_layers == "re:.*layers\\.(1)\\.input_layernorm$"
-    assert mappings[1].balance_layers == expected_balance_layers
+    if expected_balance_layers is None:
+        assert len(mappings) == 1
+    else:
+        assert mappings[1].balance_layers == expected_balance_layers
 
 
 @pytest.mark.unit
