@@ -215,3 +215,37 @@ contract automatically.
   reported through the log.
 
 Save the resulting model through the normal compressed checkpoint path.
+
+## Full-model distillation on a fixed GPTQ grid
+
+Use [fixed_grid.py](fixed_grid.py) to refine a local, already packed Qwen3
+student against its original BF16 teacher. This standalone example minimizes
+the mean full-vocabulary KL from teacher to student over next-token positions.
+It keeps scales, biases, norms and all other non-packed tensors frozen.
+
+Start with a student exported from the same teacher and tokenizer. Use one
+symmetric, static, weight-only GPTQ scheme, either INT4 with groups of 128
+or per-channel INT8. The example expects a single `model.safetensors` in
+compressed-tensors `pack-quantized` format with an unquantized LM head.
+Sharded checkpoints, explicit group indices and asymmetric grids are unsupported.
+
+Run from the repository root with one training example per line in a UTF-8 file.
+Choose a new output directory.
+
+```bash
+python examples/qad/fixed_grid.py \
+    --teacher ./qwen3-bf16 --student ./qwen3-gptq \
+    --text ./train.txt --output ./qwen3-distilled --device cuda
+```
+
+Each line is truncated to 256 tokens. Lines with fewer than two tokens are
+skipped. Each remaining line gives one AdamW step. The forward pass uses
+weights rounded to the original grid. A straight-through estimator sends
+gradients to FP32 shadow weights. Export repacks the resulting integer codes
+and preserves the other checkpoint tensors. Reload the output using the same
+compressed-tensors loader as the input.
+
+Allow memory for both models, activations, FP32 shadow weights, gradients and
+optimizer state on one device. For a small offline CPU check with random
+two-layer Qwen3 models, run
+`python -m pytest -q tests/examples/test_fixed_grid_qad.py`.
