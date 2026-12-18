@@ -44,6 +44,7 @@ recipe = QuantizationModifier(
     weight_observer="imatrix_mse",
 )
 
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4"
 oneshot(
     model=model,
     tokenizer=processor.tokenizer,
@@ -55,10 +56,9 @@ oneshot(
     batch_size=16,
     shuffle_calibration_samples=False,
     layerwise_decompression=True,
+    output_dir=SAVE_DIR,
 )
 
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4"
-model.save_pretrained(SAVE_DIR)
 processor.save_pretrained(SAVE_DIR)
 
 dist.destroy_process_group()

@@ -1,6 +1,6 @@
 import copy
 import gc
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from weakref import ref
 
 import pytest
@@ -84,6 +84,7 @@ def test_lazy_linearization_option(tmp_path, targets, lazy_linearization, pipeli
         recipe=[] if pipeline == "datafree" else [_NoOpModifier()],
         pipeline=pipeline,
         sequential_targets=targets,
+        output_dir=str(tmp_path / "checkpoint"),
         **(
             {"lazy_linearization": lazy_linearization}
             if lazy_linearization is not None
@@ -242,12 +243,13 @@ def test_plain_tensor_attributes_remain_real_through_tracing(tmp_path):
 
     oneshot(
         model=model,
-        processor=object(),
+        processor=Mock(),
         recipe=[_NoOpModifier()],
         pipeline="sequential",
         sequential_targets=["LlamaDecoderLayer"],
         dataset=DataLoader([inputs], batch_size=None),
         use_eager_attention=True,
+        output_dir=str(tmp_path / "oneshot"),
     )
 
     assert projection.offset is offset
@@ -277,13 +279,14 @@ def test_pipeline_preserves_root_registered_state(tmp_path, pipeline):
 
     oneshot(
         model=model,
-        processor=object(),
+        processor=Mock(),
         recipe=[_NoOpModifier()],
         pipeline=pipeline,
         sequential_targets=["LlamaDecoderLayer"],
         dataset=None
         if pipeline == "datafree"
         else DataLoader([inputs], batch_size=None),
+        output_dir=str(tmp_path / "oneshot"),
     )
 
     assert all(not tensor.is_meta for tensor in model.state_dict().values())

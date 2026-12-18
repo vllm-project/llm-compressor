@@ -25,7 +25,7 @@ KV_CACHE_SCHEME = QuantizationArgs(
 )
 
 
-def _calibrate_kv_cache(sequential_targets: str) -> torch.nn.Module:
+def _calibrate_kv_cache(sequential_targets: str, output_dir) -> torch.nn.Module:
     model = AutoModelForCausalLM.from_pretrained(MODEL_ID)
     oneshot(
         model=model,
@@ -35,6 +35,7 @@ def _calibrate_kv_cache(sequential_targets: str) -> torch.nn.Module:
         shuffle_calibration_samples=False,
         recipe=QuantizationModifier(kv_cache_scheme=KV_CACHE_SCHEME),
         sequential_targets=sequential_targets,
+        output_dir=str(output_dir),
     )
     return model
 
@@ -46,16 +47,18 @@ def _kv_scales(model: torch.nn.Module) -> tuple[torch.Tensor, torch.Tensor]:
     return k_scales, v_scales
 
 
-def test_kv_cache_scales_with_linear_sequential_targets():
+def test_kv_cache_scales_with_linear_sequential_targets(tmp_path):
     # with decoder layer targets, attention is called by a subgraph
-    ref_k_scales, ref_v_scales = _kv_scales(_calibrate_kv_cache("LlamaDecoderLayer"))
+    ref_k_scales, ref_v_scales = _kv_scales(
+        _calibrate_kv_cache("LlamaDecoderLayer", tmp_path / "decoder")
+    )
     assert torch.isfinite(ref_k_scales).all() and (ref_k_scales > 0).all()
     assert torch.isfinite(ref_v_scales).all() and (ref_v_scales > 0).all()
 
     # with linear targets, attention is traced through. Weights are not quantized,
     # so both runs observe the same activations and must produce the same scales, up
     # to numerical differences between attention implementations
-    k_scales, v_scales = _kv_scales(_calibrate_kv_cache("Linear"))
+    k_scales, v_scales = _kv_scales(_calibrate_kv_cache("Linear", tmp_path / "linear"))
     assert torch.allclose(k_scales, ref_k_scales, rtol=1e-4, atol=0)
     assert torch.allclose(v_scales, ref_v_scales, rtol=1e-4, atol=0)
 
@@ -65,7 +68,7 @@ def test_kv_cache_scales_with_linear_sequential_targets():
     ["LlamaDecoderLayer", "Linear"],
 )
 def test_end_calibration_has_no_remaining_attention_modules(
-    sequential_targets, monkeypatch
+    sequential_targets, monkeypatch, tmp_path
 ):
     # record modules passed to `on_sequential_epoch_end` by `end_calibration`
     remaining = []
@@ -88,7 +91,7 @@ def test_end_calibration_has_no_remaining_attention_modules(
     log_output = io.StringIO()
     handler_id = logger.add(log_output, level="WARNING")
     try:
-        _calibrate_kv_cache(sequential_targets)
+        _calibrate_kv_cache(sequential_targets, tmp_path / "checkpoint")
     finally:
         logger.remove(handler_id)
 

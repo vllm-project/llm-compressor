@@ -1,4 +1,5 @@
 import copy
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -249,7 +250,7 @@ def test_oneshot_recalibrates_packed_inputs_with_decompression_enabled(
         {"input_ids": torch.tensor([[1, 2, 3, 4]])},
         {"input_ids": torch.tensor([[5, 6, 7, 8]])},
     ]
-    for candidate in (reference, model):
+    for index, candidate in enumerate((reference, model)):
         recipe = modifier_class(
             config_groups={
                 "new": QuantizationScheme(
@@ -262,7 +263,7 @@ def test_oneshot_recalibrates_packed_inputs_with_decompression_enabled(
         )
         oneshot(
             model=candidate,
-            processor=object(),
+            processor=Mock(),
             recipe=recipe,
             dataset=None
             if pipeline == "datafree"
@@ -271,6 +272,7 @@ def test_oneshot_recalibrates_packed_inputs_with_decompression_enabled(
             sequential_targets=["LlamaDecoderLayer"],
             layerwise_decompression=True,
             layerwise_compression=True,
+            output_dir=str(tmp_path / f"oneshot-{index}"),
         )
         assert all(not tensor.is_meta for tensor in candidate.state_dict().values())
     torch.testing.assert_close(
@@ -298,9 +300,10 @@ def test_decompression_flag_does_not_skip_model_validation(
     with pytest.raises(ValueError, match="different format"):
         oneshot(
             model=model,
-            processor=object(),
+            processor=Mock(),
             recipe=[],
             layerwise_decompression=layerwise_decompression,
+            output_dir=str(tmp_path / "oneshot"),
         )
 
 

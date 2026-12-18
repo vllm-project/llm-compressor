@@ -37,9 +37,19 @@ def _read_log(log_dir):
 def test_log_dir_only_contains_its_own_run(make_model, tmp_path):
     first_dir, second_dir = tmp_path / "first", tmp_path / "second"
 
-    oneshot(model=make_model(), recipe=[], log_dir=str(first_dir))
+    oneshot(
+        model=make_model(),
+        recipe=[],
+        log_dir=str(first_dir),
+        output_dir=str(tmp_path / "oneshot-1"),
+    )
     logger.warning("logged between runs")
-    oneshot(model=make_model(), recipe=[], log_dir=str(second_dir))
+    oneshot(
+        model=make_model(),
+        recipe=[],
+        log_dir=str(second_dir),
+        output_dir=str(tmp_path / "oneshot-2"),
+    )
     logger.warning("logged after runs")
 
     first_log, second_log = _read_log(first_dir), _read_log(second_dir)
@@ -53,7 +63,7 @@ def test_log_file_env_handler_is_removed(make_model, tmp_path, monkeypatch):
     log_file = tmp_path / "oneshot.log"
     monkeypatch.setenv("LLM_COMPRESSOR_LOG_FILE", str(log_file))
 
-    oneshot(model=make_model(), recipe=[])
+    oneshot(model=make_model(), recipe=[], output_dir=str(tmp_path / "oneshot"))
     logger.warning("logged after run")
 
     assert log_file.exists()
@@ -65,7 +75,12 @@ def test_log_dir_handler_is_removed_when_init_fails(tmp_path):
     log_dir = tmp_path / "logs"
 
     with pytest.raises(Exception):
-        oneshot(model=str(tmp_path / "missing_model"), recipe=[], log_dir=str(log_dir))
+        oneshot(
+            model=str(tmp_path / "missing_model"),
+            recipe=[],
+            log_dir=str(log_dir),
+            output_dir=str(tmp_path / "oneshot"),
+        )
     logger.warning("logged after failed run")
 
     assert "logged after failed run" not in _read_log(log_dir)
@@ -83,7 +98,12 @@ def test_log_dir_handler_already_removed(make_model, tmp_path, monkeypatch):
 
     monkeypatch.setattr(Oneshot, "__call__", call_after_removing_handlers)
 
-    oneshot(model=make_model(), recipe=[], log_dir=str(tmp_path / "logs"))
+    oneshot(
+        model=make_model(),
+        recipe=[],
+        log_dir=str(tmp_path / "logs"),
+        output_dir=str(tmp_path / "oneshot"),
+    )
 
 
 @pytest.mark.unit
@@ -100,7 +120,12 @@ def test_log_dir_handler_is_removed_when_call_fails(make_model, tmp_path, monkey
     log_dir = tmp_path / "logs"
 
     with pytest.raises(RuntimeError, match="calibration failed"):
-        oneshot(model=make_model(), recipe=[], log_dir=str(log_dir))
+        oneshot(
+            model=make_model(),
+            recipe=[],
+            log_dir=str(log_dir),
+            output_dir=str(tmp_path / "oneshot"),
+        )
     logger.warning("logged after failed run")
 
     assert "logged after failed run" not in _read_log(log_dir)

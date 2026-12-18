@@ -101,12 +101,15 @@ quant_stage:
                 symmetric: true
 """
 
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-FP8-KV"
 oneshot(
     model=model,
     dataset=ds,
     recipe=recipe,
     max_seq_length=MAX_SEQUENCE_LENGTH,
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 ```
 
@@ -120,13 +123,7 @@ output = model.generate(input_ids, max_new_tokens=100)
 print(tokenizer.decode(output[0]))
 ```
 
-Save the quantized model:
-
-```python
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-FP8-KV"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)
-```
+The model and tokenizer are saved to `SAVE_DIR` by `oneshot`.
 
 For running the model in vLLM, make sure to specify the `kv_cache_dtype="fp8"` argument to enable quantization of the kv cache, and thus usage of your calibrated scales.
 

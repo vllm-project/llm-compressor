@@ -41,6 +41,7 @@ recipe = [
     ),
 ]
 
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4-REAP-25"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -51,8 +52,6 @@ oneshot(
     batch_size=1,
     shuffle_calibration_samples=True,
     propagate_error=False,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
-
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4-REAP-25"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

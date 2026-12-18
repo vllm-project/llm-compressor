@@ -28,13 +28,13 @@ def test_oneshot_allows_unquantized_smoke_model(tmp_path):
 
 @pytest.mark.smoke
 @pytest.mark.integration
-def test_oneshot_warns_pre_quantized_smoke_model():
+def test_oneshot_warns_pre_quantized_smoke_model(tmp_path):
     logs = []
     handler_id = logger.add(logs.append, format="{message}", level="WARNING")
 
     # TODO: inspect bad interaction between ct decompress and `skip_weights_download`
     # for now, actually load the model weights in this test
-    oneshot(model=CT_MODEL, recipe=[])
+    oneshot(model=CT_MODEL, recipe=[], output_dir=str(tmp_path / "oneshot"))
 
     assert any("already quantized" in log for log in logs)
     logger.remove(handler_id)
@@ -43,10 +43,10 @@ def test_oneshot_warns_pre_quantized_smoke_model():
 @pytest.mark.skip("Skip downloading large modelopt model")
 @pytest.mark.smoke
 @pytest.mark.integration
-def test_oneshot_rejects_pre_quantized_smoke_model():
+def test_oneshot_rejects_pre_quantized_smoke_model(tmp_path):
     with pytest.raises(ValueError, match="already quantized"):
         with skip_weights_download():
-            oneshot(model=NON_CT_MODEL, recipe=[])
+            oneshot(model=NON_CT_MODEL, recipe=[], output_dir=str(tmp_path / "oneshot"))
 
 
 @pytest.mark.smoke
@@ -71,6 +71,7 @@ def test_oneshot_stacks(tmp_path, first_layerwise, second_layerwise, save_compre
                 scheme="FP8_DYNAMIC",
             ),
             layerwise_compression=first_layerwise,
+            output_dir=str(tmp_path / "oneshot-1"),
         )
         model.save_pretrained(outdir1)
 
@@ -84,6 +85,8 @@ def test_oneshot_stacks(tmp_path, first_layerwise, second_layerwise, save_compre
                 scheme="W8A8",
             ),
             layerwise_compression=second_layerwise,
+            save_compressed=False,
+            output_dir=str(tmp_path / "oneshot-2"),
         )
         unpacked_mlp = (
             None
@@ -177,6 +180,11 @@ def test_oneshot_loads_custom_code_model_with_trust_remote_code(tmp_path):
     )
     config_path.write_text(json.dumps(config_dict))
 
-    model = oneshot(model=str(tmp_path), recipe=[], trust_remote_code_model=True)
+    model = oneshot(
+        model=str(tmp_path),
+        recipe=[],
+        trust_remote_code_model=True,
+        output_dir=str(tmp_path / "oneshot"),
+    )
 
     assert type(model).__name__ == "MyCustomForCausalLM"

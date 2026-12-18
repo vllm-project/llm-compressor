@@ -33,7 +33,7 @@ from tests.testing_utils import requires_gpu, torchrun
 @pytest.mark.multi_gpu
 @requires_gpu(2)
 @torchrun(world_size=2, init_dist=True)
-def test_mtp_two_rank_quantization():
+def test_mtp_two_rank_quantization(tmp_path):
     models = (
         InklingForCausalLM,
         Glm4MoeForCausalLM,
@@ -65,7 +65,7 @@ def test_mtp_two_rank_quantization():
         recipe = QuantizationModifier(
             scheme="FP8_DYNAMIC", ignore=["lm_head", r"re:.*\.eh_proj$"]
         )
-        oneshot(model=model, recipe=recipe)
+        oneshot(model=model, recipe=recipe, output_dir=str(tmp_path / "oneshot"))
         # Save the packed checkpoint, then compare decoded weights across ranks.
         model.save_pretrained(root / "output", max_shard_size="100KB")
         dist.barrier()

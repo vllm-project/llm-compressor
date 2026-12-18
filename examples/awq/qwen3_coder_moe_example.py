@@ -69,6 +69,8 @@ if __name__ == "__main__":
         max_seq_length=MAX_SEQUENCE_LENGTH,
         num_calibration_samples=NUM_CALIBRATION_SAMPLES,
         log_dir=None,
+        processor=tokenizer,
+        output_dir=SAVE_DIR,
     )
 
     # Confirm generations of the quantized model look sane.
@@ -80,7 +82,3 @@ if __name__ == "__main__":
     output = model.generate(input_ids, max_new_tokens=150)
     print(tokenizer.decode(output[0]))
     print("==========================================\n\n")
-
-    # Save model to disk
-    model.save_pretrained(SAVE_DIR)
-    tokenizer.save_pretrained(SAVE_DIR)

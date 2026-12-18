@@ -47,6 +47,9 @@ recipe = QuantizationModifier(
 )
 
 # Apply algorithms.
+# The base generation config needs fixing for newer transformers versions.
+model.generation_config.top_p = None
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-NVFP4-FP8"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -55,13 +58,8 @@ oneshot(
     recipe=recipe,
     num_calibration_samples=512,
     shuffle_calibration_samples=False,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
-
-# Save to disk compressed.
-# Note: base checkpoint generation_config needs fixing for newer transformers versions
-model.generation_config.top_p = None
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-NVFP4-FP8"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)
 
 torch.distributed.destroy_process_group()

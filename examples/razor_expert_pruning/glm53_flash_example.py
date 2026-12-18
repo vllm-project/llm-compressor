@@ -55,8 +55,8 @@ oneshot(
     # (hook-free) propagation pass over the calibration data would recompute
     # identical outputs; skip it
     propagate_error=False,
+    output_dir="GLM-5.3-Flash-RAZOR-report",
 )
 
-# The model is not saved: it was left untouched by the report-only recipe, and
-# the report is all that glm53_flash_prune_from_report.py needs to prune the
-# original checkpoint.
+# The report is all that glm53_flash_prune_from_report.py needs to prune the
+# original checkpoint. The unchanged model is also saved to output_dir.

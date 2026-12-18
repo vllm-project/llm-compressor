@@ -42,6 +42,7 @@ recipe = AutoRoundModifier(
 
 
 # Apply algorithms.
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W4A16-G128-AutoRound"
 oneshot(
     model=model,
     dataset=ds,
@@ -49,10 +50,8 @@ oneshot(
     max_seq_length=MAX_SEQUENCE_LENGTH,
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
     shuffle_calibration_samples=False,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 
-# Save to disk compressed.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W4A16-G128-AutoRound"
 print(f"save to {SAVE_DIR}")
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

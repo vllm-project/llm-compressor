@@ -22,6 +22,7 @@ recipe = GPTQModifier(
     ignore=["lm_head", "re:.*.block_sparse_moe.router.layer"],
 )
 
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-FP8"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -30,6 +31,8 @@ oneshot(
     max_seq_length=2048,
     num_calibration_samples=512,
     save_compressed=True,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 
 # Confirm generations of the quantized model look sane.
@@ -40,8 +43,3 @@ sample = {key: value.to(model.device) for key, value in sample.items()}
 output = model.generate(**sample, max_new_tokens=100)
 print(tokenizer.decode(output[0]))
 print("==========================================")
-
-# Save to disk in compressed-tensors format.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-FP8"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

@@ -38,6 +38,7 @@ recipe = GPTQLutBDelayedModifier(
     ),
     first_touch_stats_path=os.environ.get("LUTB_FIRST_TOUCH_STATS"),
 )
+save_dir = os.environ.get("SAVE_DIR", "Qwen3.8-27B-LUTB-Attn-MLP-GPTQ-Delayed")
 oneshot(
     model=model,
     processor=processor,
@@ -46,8 +47,5 @@ oneshot(
     recipe=recipe,
     max_seq_length=4096,
     num_calibration_samples=512,
+    output_dir=save_dir,
 )
-
-save_dir = os.environ.get("SAVE_DIR", "Qwen3.8-27B-LUTB-Attn-MLP-GPTQ-Delayed")
-model.save_pretrained(save_dir, save_compressed=True)
-processor.save_pretrained(save_dir)

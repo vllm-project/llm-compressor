@@ -120,7 +120,7 @@ def test_mtp_quantizes_with_backbone_using_upstream_model(tmp_path):
         "llmcompressor.transformers.compression.mtp._mtp_weights",
         side_effect=AssertionError("load must not rescan checkpoint metadata"),
     ):
-        oneshot(model=model, recipe=recipe)
+        oneshot(model=model, recipe=recipe, output_dir=str(tmp_path / "oneshot"))
     destination = tmp_path / "destination"
     model.save_pretrained(destination)
 
@@ -162,6 +162,7 @@ def test_mtp_participates_in_initial_offload_and_sharded_save(tmp_path):
         recipe=QuantizationModifier(
             scheme="FP8_DYNAMIC", ignore=["lm_head", r"re:.*\.eh_proj$"]
         ),
+        output_dir=str(tmp_path / "oneshot"),
     )
     for directory in ("first", "second"):
         destination = tmp_path / directory
@@ -220,7 +221,7 @@ def test_mtp_source_quantization_fails_during_loading(
 def test_untargeted_mtp_copied_from_checkpoint(tmp_path):
     model = _source_model(tmp_path)
     recipe = QuantizationModifier(scheme="FP8_DYNAMIC", ignore=["lm_head"])
-    oneshot(model=model, recipe=recipe)
+    oneshot(model=model, recipe=recipe, output_dir=str(tmp_path / "oneshot"))
     destination = tmp_path / "destination"
     logs = []
     handler_id = logger.add(logs.append, format="{message}", level="WARNING")
@@ -248,7 +249,11 @@ def test_mtp_copy_uses_backbone_hub_revision(tmp_path, entrypoint):
     model = _source_model(tmp_path)
     source = tmp_path / "source" / "model.safetensors"
     destination = tmp_path / "destination"
-    oneshot(model=model, recipe=QuantizationModifier(scheme="FP8_DYNAMIC"))
+    oneshot(
+        model=model,
+        recipe=QuantizationModifier(scheme="FP8_DYNAMIC"),
+        output_dir=str(tmp_path / "oneshot"),
+    )
     if entrypoint == "helper":
         model.save_pretrained(destination)
     model.name_or_path = "example/model"
@@ -285,7 +290,11 @@ def test_mtp_copy_uses_backbone_hub_revision(tmp_path, entrypoint):
 
 def test_unquantized_mtp_copy_from_quantized_backbone_config(tmp_path):
     model = _source_model(tmp_path)
-    oneshot(model=model, recipe=QuantizationModifier(scheme="FP8_DYNAMIC"))
+    oneshot(
+        model=model,
+        recipe=QuantizationModifier(scheme="FP8_DYNAMIC"),
+        output_dir=str(tmp_path / "oneshot"),
+    )
     model.config.quantization_config = {"quant_method": "fp8"}
     destination = tmp_path / "destination"
     model.save_pretrained(destination)
@@ -302,7 +311,11 @@ def test_source_quantized_mtp_copy_requires_conversion(
 ):
     model = _source_model(tmp_path)
     if entrypoint == "save":
-        oneshot(model=model, recipe=QuantizationModifier(scheme="FP8_DYNAMIC"))
+        oneshot(
+            model=model,
+            recipe=QuantizationModifier(scheme="FP8_DYNAMIC"),
+            output_dir=str(tmp_path / "oneshot"),
+        )
     source = tmp_path / "source" / "model.safetensors"
     weights = load_file(source)
     name = "model.mtp.layers.0.transformer_block.mlp.up_proj.weight"
@@ -378,7 +391,7 @@ def test_named_mtp_quantization_saves_checkpoint_weights(
         if target_backbone:
             targets.append(backbone_target)
         recipe = QuantizationModifier(scheme="FP8_DYNAMIC", targets=targets)
-    oneshot(model=model, recipe=recipe)
+    oneshot(model=model, recipe=recipe, output_dir=str(tmp_path / "oneshot"))
 
     def to_checkpoint_name(name: str) -> str:
         # These are the checkpoint names written by the source fixtures above.
@@ -469,7 +482,7 @@ def test_named_mtp_quantization_saves_checkpoint_weights(
 def test_dense_save_uses_normal_model_serialization(tmp_path):
     model = _source_model(tmp_path, load_mtp=True).to(torch.bfloat16)
     recipe = QuantizationModifier(scheme="FP8_DYNAMIC", ignore=["lm_head"])
-    oneshot(model=model, recipe=recipe)
+    oneshot(model=model, recipe=recipe, output_dir=str(tmp_path / "oneshot"))
     model.mtp.to(torch.bfloat16)
     model.mtp.layers[0].register_buffer(
         "e_score_correction_bias", torch.ones(2, dtype=torch.float32)
@@ -492,7 +505,11 @@ def test_dense_save_uses_normal_model_serialization(tmp_path):
 
 def test_config_hint_without_mtp_weights_does_not_copy(tmp_path):
     model = _source_model(tmp_path, with_mtp=False)
-    oneshot(model=model, recipe=QuantizationModifier(scheme="FP8_DYNAMIC"))
+    oneshot(
+        model=model,
+        recipe=QuantizationModifier(scheme="FP8_DYNAMIC"),
+        output_dir=str(tmp_path / "oneshot"),
+    )
     destination = tmp_path / "destination"
     logs = []
     handler_id = logger.add(logs.append, format="{message}", level="WARNING")
@@ -539,7 +556,11 @@ def test_unsupported_mtp_copies_through_sharded_save(tmp_path, mocker, missing):
     with load_context(InklingForCausalLM):
         model = InklingForCausalLM.from_pretrained(model.name_or_path)
     assert not hasattr(model, "mtp")
-    oneshot(model=model, recipe=QuantizationModifier(scheme="FP8_DYNAMIC"))
+    oneshot(
+        model=model,
+        recipe=QuantizationModifier(scheme="FP8_DYNAMIC"),
+        output_dir=str(tmp_path / "oneshot"),
+    )
     destination = tmp_path / "destination"
     logs = []
     handler_id = logger.add(logs.append, format="{message}", level="WARNING")
@@ -594,7 +615,7 @@ def test_calibrated_mtp_target_is_not_silently_skipped(tmp_path):
     model = _source_model(tmp_path, load_mtp=True)
     recipe = QuantizationModifier(scheme={"NVFP4": [r"re:^mtp\.layers\."]})
     with pytest.raises(ValueError, match="data-free schemes only"):
-        oneshot(model=model, recipe=recipe)
+        oneshot(model=model, recipe=recipe, output_dir=str(tmp_path / "oneshot"))
 
 
 def test_unloaded_mtp_warns_for_default_linear_targets(tmp_path):
@@ -692,6 +713,7 @@ def test_mtp_disk_offload_matches_cpu_save(tmp_path, load_mtp):
             recipe=QuantizationModifier(
                 scheme="FP8_DYNAMIC", ignore=["lm_head", r"re:.*\.eh_proj$"]
             ),
+            output_dir=str(tmp_path / "oneshot"),
         )
         destination = tmp_path / device_map
         model.save_pretrained(destination, max_shard_size="1MB")
@@ -900,7 +922,7 @@ def test_trailing_mtp_layer_uses_upstream_weight_mapping(
     assert hasattr(model, "mtp") == (target_mtp and supported)
 
     recipe = QuantizationModifier(scheme="FP8_DYNAMIC", ignore=["lm_head"])
-    oneshot(model=model, recipe=recipe)
+    oneshot(model=model, recipe=recipe, output_dir=str(tmp_path / "oneshot"))
 
     destination = tmp_path / "destination"
     model.save_pretrained(destination, max_shard_size="100KB")

@@ -1,6 +1,6 @@
 # oneshot
 
-`oneshot` is the primary entrypoint for post-training quantization (PTQ) when your algorithm or scheme requires calibration data. It loads a model through Hugging Face `transformers`, applies recipe-defined modifiers (such as GPTQ, AWQ, SmoothQuant, REAP, or QuantizationModifier), and optionally saves the compressed result.
+`oneshot` is the primary entrypoint for post-training quantization (PTQ) when your algorithm or scheme requires calibration data. It loads a model through Hugging Face `transformers`, applies recipe-defined modifiers (such as GPTQ, AWQ, SmoothQuant, REAP, or QuantizationModifier), and saves the result to the required `output_dir`.
 
 ## When to Use
 
@@ -45,7 +45,7 @@ The `oneshot` entrypoint runs three phases:
     - Finalizes modifiers, applying any post-calibration transformations
 
 3. **Postprocessing**
-    - Saves the compressed model, tokenizer/processor, recipe, and config to `output_dir` (if specified)
+    - Saves the compressed model, tokenizer/processor, recipe, and config to `output_dir`
     - Weights are saved in a compressed SafeTensors format via `compressed-tensors`
 
 ## Arguments
@@ -113,8 +113,9 @@ shows how to migrate from `preprocessing_func`.
 
 | Argument | Type | Default | Description |
 |----------|------|---------|-------------|
-| `output_dir` | `str \| None` | `None` | Directory to save the compressed model. Nothing is saved if `None` |
+| `output_dir` | `str` | Required | Directory to save the compressed model |
 | `log_dir` | `str \| None` | `None` | Directory to write timestamped log files. Nothing is logged to file if `None` |
+| `save_pretrained_kwargs` | `dict \| None` | `None` | Additional options for saving the model |
 
 ## Calibration Pipelines
 
@@ -224,6 +225,7 @@ oneshot(
     num_calibration_samples=512,
     max_seq_length=2048,
     moe_calibrate_all_experts=False,
+    output_dir="reap-compressed-model",
 )
 ```
 
@@ -234,7 +236,7 @@ model-specific ignore patterns and combined FP8/NVFP4 recipes.
 ## Saving
 
 With `layerwise_compression=True` (the default), quantized weights are packed during
-calibration, including when `output_dir` is omitted. The first forward on the
+calibration. The first forward on the
 returned model automatically decompresses its weights. Saving it compressed
 afterward repacks those weights as needed.
 
@@ -243,18 +245,12 @@ Use `save_compressed=False` to export dense weights. Also set
 unpacking them for the dense export. With layerwise compression disabled, compressed
 saves pack the weights at save time.
 
-The recommended way to save is via the `output_dir` argument, which automatically saves the model weights in compressed SafeTensors format along with the tokenizer/processor, recipe, and config:
+The required `output_dir` argument saves the model weights in compressed SafeTensors format along with the tokenizer/processor, recipe, and config:
 
 ```python
 oneshot(..., output_dir="./my-compressed-model")
 ```
 
-Alternatively, you can save manually after the call:
-
-```python
-model = oneshot(model=model, recipe=recipe)
-model.save_pretrained("./my-compressed-model", save_compressed=True)
-tokenizer.save_pretrained("./my-compressed-model")
-```
+`oneshot` returns a usable model.
 
 For more details on save options, see [Saving a Compressed Model](../saving_a_model.md).

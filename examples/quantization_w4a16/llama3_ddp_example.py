@@ -31,6 +31,11 @@ start_time = time.time()
 
 
 # Apply algorithms.
+SAVE_DIR = (
+    model_id.rstrip("/").split("/")[-1]
+    + "-W4A16-G128-DDP"
+    + str(torch.distributed.get_world_size())
+)
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -38,6 +43,8 @@ oneshot(
     recipe=recipe,
     max_seq_length=2048,
     num_calibration_samples=512,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 
 elapsed_time = time.time() - start_time
@@ -58,13 +65,5 @@ print(tokenizer.decode(output[0]))
 print("==========================================\n\n")
 
 print("Saving...")
-# Save to disk compressed.
-SAVE_DIR = (
-    model_id.rstrip("/").split("/")[-1]
-    + "-W4A16-G128-DDP"
-    + str(torch.distributed.get_world_size())
-)
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)
 
 torch.distributed.destroy_process_group()

@@ -77,19 +77,16 @@ recipe = QuantizationModifier(
 # only one MLP is loaded into GPU memory at a time.
 # `patch_llama4_image_outputs` works around a transformers>=5.24.0 bug where the
 # Llama4 multimodal forward crashes reading a missing `image_outputs` attribute.
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-NVFP4"
 with patch_llama4_image_outputs():
     oneshot(
         model=model,
+        processor=processor,
         dataset=ds,
         recipe=recipe,
         max_seq_length=MAX_SEQUENCE_LENGTH,
         num_calibration_samples=NUM_CALIBRATION_SAMPLES,
         sequential_targets=["Llama4TextMLP"],
         data_collator=data_collator,
+        output_dir=SAVE_DIR,
     )
-
-
-# Save to disk compressed.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-NVFP4"
-model.save_pretrained(SAVE_DIR)
-processor.save_pretrained(SAVE_DIR)

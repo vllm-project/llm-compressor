@@ -64,19 +64,18 @@ recipe = GPTQModifier(
 Note: We also tried `ignore=["re:.*lm_head",  "re:.*multi_modal_projector.*"]`. However, this quantized model did not produce meaningful output for prompts with images. Therefore, we only quantize the LLM part.
 ## Step 6: Oneshot and save
 ```python
+SAVE_DIR = "OpenGVLab/InternVL3-8B-hf-FP8-GPTQ"
 oneshot(
     model=model,
-    tokenizer=model_id,
+    processor=processor,
     dataset=ds,
     recipe=recipe,
     max_seq_length=MAX_SEQUENCE_LENGTH,
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
-    data_collator=data_collator
+    data_collator=data_collator,
+    output_dir=SAVE_DIR,
 )
 
-SAVE_DIR = "OpenGVLab/InternVL3-8B-hf-FP8-GPTQ"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-processor.save_pretrained(SAVE_DIR)
 ```
 ## Step 7: Evaluate
 With the model created, we can now load and run in vLLM.

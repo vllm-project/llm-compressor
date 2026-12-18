@@ -31,9 +31,12 @@ recipe = QuantizationModifier(
     ],
 )
 
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-FP8"
 oneshot(
     model=model,
     recipe=recipe,
+    processor=processor,
+    output_dir=SAVE_DIR,
 )
 
 print("\n\n")
@@ -45,7 +48,3 @@ input_ids = processor.tokenizer(prompt, return_tensors="pt").input_ids.to(model.
 output = model.generate(input_ids, max_new_tokens=100)
 print(processor.tokenizer.decode(output[0]))
 print("==========================================\n\n")
-
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-FP8"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-processor.save_pretrained(SAVE_DIR)

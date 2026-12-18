@@ -38,6 +38,7 @@ recipe = GPTQModifier(targets="Linear", scheme="W4A16", ignore=ignore)
 # balancing memory usage against calibration runtime.
 # Value = num_experts // 4 + buffer  (384 // 4 + 10 = 106 for GLM-5.2).
 num_experts = getattr(model.config, "n_routed_experts", 384)
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W4A16-G128"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -47,9 +48,7 @@ oneshot(
     max_seq_length=2048,
     num_calibration_samples=512,
     sequential_targets=["GlmMoeDsaAttention", "ExpertMLP"],
-    sequential_targets_per_subgraph=(num_experts // 4 + 10),
+    sequential_targets_per_subgraph=(num_experts // 4 + 10,),
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
-
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W4A16-G128"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

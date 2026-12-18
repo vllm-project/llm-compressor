@@ -160,6 +160,7 @@ class Oneshot:
     def __init__(
         self,
         log_dir: str | None = None,
+        save_pretrained_kwargs: dict | None = None,
         **kwargs,
     ):
         """
@@ -178,6 +179,7 @@ class Oneshot:
         :param output_dir: Path to save the output model after carrying out oneshot
         :param log_dir: Path to save logs during oneshot run.
             Nothing is logged to file if None.
+        :param save_pretrained_kwargs: Options for ordinary model saving.
         """
         # File log handler added for this run, removed when the run ends
         self._log_handler_id = None
@@ -224,11 +226,13 @@ class Oneshot:
 
         self.use_eager_attention = kwargs.pop("use_eager_attention", False)
         model_args, dataset_args, recipe_args, output_dir = parse_args(**kwargs)
-
+        if output_dir is None or output_dir == "":
+            raise ValueError("oneshot requires a nonempty output_dir")
         self.model_args = model_args
         self.dataset_args = dataset_args
         self.recipe_args = recipe_args
         self.output_dir = output_dir
+        self.save_pretrained_kwargs = save_pretrained_kwargs
 
         # initialize the model and processor
         pre_process(model_args, dataset_args, output_dir)
@@ -263,6 +267,7 @@ class Oneshot:
             model_args=self.model_args,
             recipe_args=self.recipe_args,
             output_dir=self.output_dir,
+            save_pretrained_kwargs=self.save_pretrained_kwargs,
         )
         self._remove_log_handler()
 
@@ -504,6 +509,7 @@ def oneshot(
     # Miscellaneous arguments
     output_dir: str | None = None,
     log_dir: str | None = None,
+    save_pretrained_kwargs: dict | None = None,
     **kwargs,
 ) -> PreTrainedModel:
     """
@@ -610,9 +616,11 @@ def oneshot(
         Default is False.
     # Miscellaneous arguments
     :param output_dir: Path to save the output model after calibration.
-        Nothing is saved if None.
+        Required for all runs.
     :param log_dir: Path to save logs during oneshot run.
         Nothing is logged to file if None.
+    :param save_pretrained_kwargs: Additional options for the model's
+        `save_pretrained` call.
     :return: The calibrated PreTrainedModel
     """
 
