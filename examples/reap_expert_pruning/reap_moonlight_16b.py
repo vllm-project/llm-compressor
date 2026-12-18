@@ -4,13 +4,15 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from llmcompressor import oneshot
 from llmcompressor.modifiers.pruning import REAPPruningModifier
+from llmcompressor.utils import load_context
 
 # Select model and load it.
 # Note: for the Moonlight model, you may need to install the
 # `tiktoken` package for the tokenizer.
 model_id = "moonshotai/Moonlight-16B-A3B-Instruct"
-model = AutoModelForCausalLM.from_pretrained(model_id)
-tokenizer = AutoTokenizer.from_pretrained(model_id)
+with load_context():
+    model = AutoModelForCausalLM.from_pretrained(model_id)
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
 
 # Prune 25% of the experts in each MoE layer, based on saliency.
 # You can adjust this value to prune more or less aggressively.

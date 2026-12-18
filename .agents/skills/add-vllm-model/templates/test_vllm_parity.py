@@ -19,9 +19,12 @@ from transformers import AutoTokenizer
 from transformers.cache_utils import DynamicCache
 
 from llmcompressor.modeling.<arch> import <Arch>Config, <Arch>ForCausalLM
-from llmcompressor.modeling.moe.context import moe_calibration_context
-from llmcompressor.modeling.moe.helpers import FusedExpertsProtocol
-from llmcompressor.modeling.moe.linearize import get_linearized_moes, repack_moe
+from llmcompressor.modeling.restructures.moe.context import moe_calibration_context
+from llmcompressor.modeling.restructures.moe.helpers import FusedExpertsProtocol
+from llmcompressor.modeling.restructures.moe.linearize import (
+    get_linearized_moes,
+    repack_moe,
+)
 from llmcompressor.pipelines.sequential.helpers import trace_subgraphs
 from llmcompressor.utils import load_context
 from llmcompressor.utils.pytorch.module import get_no_split_params

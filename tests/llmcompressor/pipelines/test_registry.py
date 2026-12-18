@@ -47,8 +47,14 @@ from llmcompressor.pipelines import (
         ),
         ([QuIPModifier()], DataFreePipeline),
         ([SpinQuantModifier()], DataFreePipeline),
-        ([QuIPModifier(), QuantizationModifier(scheme="FP8")], SequentialPipeline),
-        ([QuIPModifier(), QuantizationModifier(scheme="W4A16")], DataFreePipeline),
+        ([QuIPModifier(), QuantizationModifier(scheme="FP8")], IndependentPipeline),
+        ([QuIPModifier(), QuantizationModifier(scheme="W4A16")], IndependentPipeline),
+        ([QuIPModifier(), GPTQModifier(scheme="W4A16")], IndependentPipeline),
+        (
+            [SpinQuantModifier(), QuantizationModifier(scheme="FP8")],
+            IndependentPipeline,
+        ),
+        ([SpinQuantModifier(), GPTQModifier(scheme="W4A16")], IndependentPipeline),
         ([AutoRoundModifier()], SequentialPipeline),
     ],
 )
@@ -57,11 +63,20 @@ def test_infer_pipeline(modifiers, exp_pipeline):
     assert isinstance(pipeline, exp_pipeline)
 
 
+@pytest.mark.parametrize("user", [None, "sequential", "basic", "independent"])
+def test_empty_recipe_uses_datafree_even_with_pipeline_override(user):
+    assert isinstance(
+        CalibrationPipeline.from_modifiers([], user=user), DataFreePipeline
+    )
+
+
 @pytest.mark.parametrize(
     "modifiers",
     [
         [AWQModifier(), GPTQModifier(scheme="W4A16")],
         [SmoothQuantModifier(), GPTQModifier(scheme="W4A16")],
+        [QuIPModifier(), GPTQModifier(scheme="W4A16")],
+        [SpinQuantModifier(), GPTQModifier(scheme="W4A16")],
     ],
 )
 def test_deferred_transform_quantization_defaults_to_independent_but_allows_override(

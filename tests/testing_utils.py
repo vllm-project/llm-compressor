@@ -6,12 +6,13 @@ from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 from subprocess import PIPE, STDOUT, run
-from typing import Any, Callable, Dict, List, Literal, Optional, Union
+from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Set, Union
 
 import pandas as pd
 import pytest
 import torch
 import yaml
+from compressed_tensors.utils.match import match_name
 from datasets import Dataset
 from loguru import logger
 from pydantic import BaseModel, Field, model_validator
@@ -384,6 +385,37 @@ def get_accelerator_type() -> str:
     return torch.accelerator.current_accelerator().type
 
 
+def match_target_names(
+    targets: Union[str, List[str]], module_names: Iterable[str]
+) -> Set[str]:
+    """
+    Return the module names from ``module_names`` matched by a quantization
+    target list.
+
+    Each target is resolved with compressed-tensors' ``match_name``: targets
+    prefixed with ``re:`` match by regex (``re.match``, so the pattern only
+    has to match a prefix of the name), while any other target must match a
+    name exactly. Useful for asserting which modules a saved
+    ``quantization_config`` group describes, independently of how the target
+    list itself is written. Unlike ``match_targets``, this works purely on
+    names, so it can resolve against names parsed from a saved checkpoint
+    rather than a live model.
+
+    :param targets: target string or list of target strings, potentially
+        containing ``re:`` prefixes
+    :param module_names: module names to resolve the targets against
+    :return: set of module names matched by any target
+    """
+    if isinstance(targets, str):
+        targets = [targets]
+
+    return {
+        name
+        for name in module_names
+        if any(match_name(name, target) for target in targets)
+    }
+
+
 def requires_gpu_mem(required_amount: Union[int, float]) -> pytest.MarkDecorator:
     """
     Pytest decorator to skip based on total available GPU memory (across all GPUs). This
@@ -548,7 +580,11 @@ def torchrun(world_size: int = 1, init_dist: bool = False):
                     raise RuntimeError(
                         f"Module {func.__module__} has no __file__ attribute"
                     )
-                func_name = func.__name__
+                # Preserve parameter IDs so each launch runs one test case and
+                # initializes its process group only once.
+                test_id = os.environ.get(
+                    "PYTEST_CURRENT_TEST", f"{file_path}::{func.__name__}"
+                ).rsplit(" (", 1)[0]
 
                 cmd = [
                     sys.executable,
@@ -564,7 +600,7 @@ def torchrun(world_size: int = 1, init_dist: bool = False):
                     "torchrun",
                     "-m",
                     "pytest",
-                    f"{file_path}::{func_name}",
+                    test_id,
                     "-sx",
                 ]
 

@@ -20,6 +20,7 @@ EXPERT = "model.layers.1.mlp.experts"
 V4_ATTN = "layers.3.attn"
 GDN = "model.language_model.layers.5.linear_attn"
 EXAONE_MLP = "transformer.h.6.mlp"
+BAILING_ATTN = "model.layers.7.attention"
 
 # fused groups of a checkpoint mixing the layer types that vLLM packs differently
 FUSED_GROUPS = [
@@ -44,6 +45,8 @@ FUSED_GROUPS = [
     [f"{V4_ATTN}.compressor.wkv", f"{V4_ATTN}.compressor.wgate"],
     # exaone 3 and 3.5 mlp
     [f"{EXAONE_MLP}.c_fc_0", f"{EXAONE_MLP}.c_fc_1"],
+    # bailing moe v3 delta attention
+    [f"{BAILING_ATTN}.{n}" for n in ("q_proj", "k_proj", "v_proj", "b_proj")],
 ]
 UNFUSED = [
     f"{KDA_ATTN}.f_b_proj",
@@ -54,6 +57,9 @@ UNFUSED = [
     f"{V4_ATTN}.wo_b",
     f"{GDN}.out_proj",
     f"{EXAONE_MLP}.c_proj",
+    f"{BAILING_ATTN}.f_proj",
+    f"{BAILING_ATTN}.g_proj",
+    f"{BAILING_ATTN}.o_proj",
 ]
 MODULE_NAMES = [name for group in FUSED_GROUPS for name in group] + UNFUSED
 
@@ -124,6 +130,11 @@ def test_model_free_ptq_shares_global_scale(tmp_path):
     for shard, tensors in shards.items():
         save_file(tensors, src / shard)
     weight_map = {name: shard for shard, ts in shards.items() for name in ts}
+    # Bailing MoE V3 f_proj shares q_proj's shard, as in Ling-3.0-flash
+    bailing_shards = {
+        weight_map[f"{BAILING_ATTN}.{n}.weight"] for n in ("q_proj", "f_proj")
+    }
+    assert len(bailing_shards) == 1
     with open(src / "model.safetensors.index.json", "w") as file:
         json.dump({"metadata": {}, "weight_map": weight_map}, file)
     with open(src / "config.json", "w") as file:

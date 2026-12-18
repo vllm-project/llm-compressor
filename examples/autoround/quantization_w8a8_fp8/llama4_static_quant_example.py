@@ -10,7 +10,7 @@ from llmcompressor.utils import load_context
 model_id = "meta-llama/Llama-4-Scout-17B-16E-Instruct"
 with load_context(Llama4ForConditionalGeneration):
     model = Llama4ForConditionalGeneration.from_pretrained(model_id)
-processor = AutoProcessor.from_pretrained(model_id)
+    processor = AutoProcessor.from_pretrained(model_id)
 
 # Select calibration dataset.
 NUM_CALIBRATION_SAMPLES = 128
