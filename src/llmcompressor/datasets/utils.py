@@ -8,15 +8,19 @@ one-shot calibration workflows.
 """
 
 import math
-from collections.abc import Iterator, Sized
+from collections.abc import Iterable, Iterator, Mapping, Sequence, Sized
 from typing import Any, Callable
 
 import torch
 from compressed_tensors.distributed import is_distributed
+from compressed_tensors.modeling import attention as ct_attention
 from datasets import Dataset
 from loguru import logger
 from torch import distributed as dist
 from torch.utils.data import DataLoader, RandomSampler, Sampler
+from transformers.data import (
+    DataCollatorWithFlattening as HFDataCollatorWithFlattening,
+)
 from transformers.data import DataCollatorWithPadding, default_data_collator
 
 from llmcompressor.args import DatasetArguments
@@ -171,7 +175,7 @@ def format_calibration_data(
         kwargs["persistent_workers"] = True
     return DataLoader(
         tokenized_dataset,
-        batch_size=args.batch_size,
+        batch_size=1 if args.batch_size == "auto" else args.batch_size,
         sampler=_make_sampler(args, tokenized_dataset),
         collate_fn=_make_collate_fn(args, processor),
         pin_memory=pin_memory,
@@ -181,11 +185,17 @@ def format_calibration_data(
 
 
 def _make_collate_fn(args: DatasetArguments, processor: Processor) -> Callable:
+    if isinstance(args.data_collator, HFDataCollatorWithFlattening) and not isinstance(
+        args.data_collator, DataCollatorWithFlattening
+    ):
+        raise ValueError(
+            'Use data_collator="flatten" for calibration with packed samples'
+        )
     if isinstance(args.data_collator, Callable):
         return args.data_collator
 
     if args.data_collator == "truncation":
-        if args.batch_size > BS_WARNING_THRESHOLD:
+        if args.batch_size != "auto" and args.batch_size > BS_WARNING_THRESHOLD:
             logger.warning(
                 f"Calibrating with batch sizes greater than {BS_WARNING_THRESHOLD} and "
                 "`data_collator='truncation'` can lead to significant portions of the "
@@ -197,7 +207,7 @@ def _make_collate_fn(args: DatasetArguments, processor: Processor) -> Callable:
         return DataCollatorWithTruncation(args.max_seq_length)
 
     elif args.data_collator == "padding":
-        if args.batch_size > BS_WARNING_THRESHOLD:
+        if args.batch_size != "auto" and args.batch_size > BS_WARNING_THRESHOLD:
             logger.warning(
                 f"Calibrating with batch sizes greater than {BS_WARNING_THRESHOLD} and "
                 "`data_collator='padding'` can lead to excess token used for padding, "
@@ -218,6 +228,9 @@ def _make_collate_fn(args: DatasetArguments, processor: Processor) -> Callable:
             )
 
         return DataCollatorWithPadding(tokenizer)
+
+    elif args.data_collator == "flatten":
+        return DataCollatorWithFlattening(args.max_seq_length)
 
     else:
         raise ValueError(f"Unknown data collator {args.data_collator}")
@@ -257,7 +270,7 @@ def _get_partition_start_end(
 def _make_sampler(args: DatasetArguments, dataset: Dataset) -> Sampler:
     num_samples = args.num_calibration_samples
     shuffle = args.shuffle_calibration_samples
-    batch_size = args.batch_size
+    batch_size = 1 if args.batch_size == "auto" else args.batch_size
 
     # detect whether we're in a distributed setting
     # but all ranks have the same dataset.
@@ -280,7 +293,12 @@ def _make_sampler(args: DatasetArguments, dataset: Dataset) -> Sampler:
         num_samples = len(dataset)
 
     if shuffle:
-        if batch_size > 1:
+        # packing neither pads nor truncates, so the order of samples costs nothing
+        if (
+            batch_size > 1
+            and args.data_collator != "flatten"
+            and not isinstance(args.data_collator, DataCollatorWithFlattening)
+        ):
             logger.warning(
                 "Shuffling the dataset can lead to unoptimal batching for sequence "
                 "lengths non-uniform sizes. When collating with truncation, this will "
@@ -320,6 +338,161 @@ class DataCollatorWithTruncation:
                 feature[key] = feature[key][:min_len]
 
         return default_data_collator(features, return_tensors)
+
+
+class DataCollatorWithFlattening(HFDataCollatorWithFlattening):
+    """Pack unpadded text for calibration using Transformers' sequence boundaries.
+
+    :param max_seq_length: optional per-sample token limit
+    """
+
+    def __init__(self, max_seq_length: int | None = None):
+        super().__init__()
+        self.max_seq_length = max_seq_length
+
+    def __call__(self, features, return_tensors=None):
+        if return_tensors is None:
+            return_tensors = self.return_tensors
+        if return_tensors != "pt":
+            raise ValueError("Calibration requires PyTorch tensors")
+        samples = []
+        loss_masks = []
+        keep_loss_mask = any("loss_mask" in sample for sample in features)
+        for sample in features:
+            unsupported = sample.keys() - {
+                "input_ids",
+                "labels",
+                "attention_mask",
+                "loss_mask",
+            }
+            if unsupported:
+                raise ValueError(
+                    f"Unsupported features for text packing: {sorted(unsupported)}"
+                )
+            ids = torch.as_tensor(sample["input_ids"])
+            if ids.ndim != 1 or not ids.numel():
+                raise ValueError(
+                    "Packing requires a nonempty, flat sequence of input_ids"
+                )
+            if "attention_mask" in sample:
+                mask = torch.as_tensor(sample["attention_mask"])
+                if mask.shape != ids.shape or not torch.all(mask == 1):
+                    raise ValueError("Packing requires an all-ones attention_mask")
+            samples.append({"input_ids": ids[: self.max_seq_length].tolist()})
+            if keep_loss_mask:
+                loss_mask = torch.as_tensor(sample["loss_mask"])
+                if loss_mask.shape != ids.shape:
+                    raise ValueError("loss_mask must match input_ids")
+                loss_masks.append(loss_mask[: self.max_seq_length])
+
+        batch = super().__call__(samples, return_tensors=return_tensors)
+        del batch["labels"]
+        if keep_loss_mask:
+            batch["loss_mask"] = torch.cat(loss_masks).unsqueeze(0)
+        return batch
+
+
+# model types which build their attention masks from `position_ids`, so that packed
+# samples don't attend to each other. Each was checked by comparing two samples run
+# separately with the same samples packed into one row, with sdpa and eager attention
+# where the model supports them.
+# Others, such as Falcon, Bloom, MPT and OPT (masks without `position_ids`) or
+# Qwen3-Next (linear attention), mix the samples of a row
+PACKING_MODEL_TYPES = frozenset(
+    {
+        "apertus",
+        "cohere",
+        "cohere2",
+        "ernie4_5",
+        "exaone4",
+        "gemma",
+        "gemma2",
+        "gemma3_text",
+        "glm",
+        "glm4",
+        "gpt2",
+        "gpt_neox",
+        "gptj",
+        "granite",
+        "granitemoe",
+        "hunyuan_v1_dense",
+        "llama",
+        "mistral",
+        "mixtral",
+        "olmo2",
+        "olmoe",
+        "phi",
+        "phi3",
+        "phimoe",
+        "qwen2",
+        "qwen2_moe",
+        "qwen3",
+        "qwen3_moe",
+        "seed_oss",
+        "smollm3",
+        "stablelm",
+        "starcoder2",
+    }
+)
+
+
+def check_flattening_support(model: torch.nn.Module) -> None:
+    """
+    Check that calibrating `model` on batches packed by `DataCollatorWithFlattening`
+    gives the same result as calibrating on each sample, which holds for the model
+    types in `PACKING_MODEL_TYPES`. Eager and sdpa attention are exact but build a
+    seq_len x seq_len mask for each packed row, so a warning suggests flex or flash
+    attention
+
+    :param model: model being calibrated
+    :raises ValueError: if packing is not known to keep samples apart in this model
+    """
+    config = getattr(model, "config", None)
+    text_config = (
+        config.get_text_config() if hasattr(config, "get_text_config") else config
+    )
+    model_type = getattr(text_config, "model_type", None)
+    if model_type not in PACKING_MODEL_TYPES:
+        raise ValueError(
+            'data_collator="flatten" packs samples into one row, which only keeps '
+            "samples apart in models which build their attention masks from "
+            f"`position_ids`. Model type {model_type!r} is not known to, so its "
+            "samples could attend to, or carry state into, each other. Use the "
+            "truncation or padding data collator instead"
+        )
+
+    implementation = get_attention_implementation(model)
+    if not supports_packed_attention(implementation):
+        logger.warning(
+            f'data_collator="flatten" with {implementation} attention builds the '
+            "full attention mask of every packed row, which needs memory quadratic in "
+            "its length. Loading the model with attn_implementation='flex_attention' "
+            "or 'flash_attention_2' avoids it"
+        )
+
+
+def get_attention_implementation(model: torch.nn.Module) -> str:
+    """
+    :param model: model being calibrated
+    :return: the attention implementation the model runs, looking through the hooked
+        implementation compressed-tensors installs for attention and KV cache
+        quantization
+    """
+    implementation = (
+        getattr(getattr(model, "config", None), "_attn_implementation", None) or "eager"
+    )
+    if implementation == getattr(ct_attention, "HOOKED_ATTENTION_NAME", None):
+        implementation = ct_attention.QuantizedAttentionImpl._original_impl
+    return implementation
+
+
+def supports_packed_attention(implementation: str) -> bool:
+    """
+    :param implementation: attention implementation, see `get_attention_implementation`
+    :return: whether it attends within packed samples without building the full
+        attention mask of the row (flex or flash attention, including hub kernels)
+    """
+    return "flash" in implementation or "flex" in implementation
 
 
 class LengthAwareSampler(Sampler[int]):
@@ -400,6 +573,202 @@ class LengthAwareSampler(Sampler[int]):
 
     def __len__(self) -> int:
         return self._num_samples
+
+
+class TokenBudgetBatchSampler(Sampler[list[int]]):
+    """
+    Group samples into batches of at most `max_tokens` tokens, where a batch counts as
+    its number of samples times its longest sample (its padded size, which also bounds
+    a truncated batch).
+
+    The samples are those drawn once from `sampler`, so that the same subset of the
+    dataset is calibrated on as with batch size 1. They are grouped by descending
+    length so that samples of similar length share a batch. A sample only joins a
+    batch if it is at least `1 - max_length_spread` times as long as the batch's
+    longest sample, which bounds the tokens that padding adds or truncation removes. A
+    sample longer than `max_tokens` is given a batch of its own.
+
+    With `packed=True`, for collators which concatenate a batch's samples into one
+    row (see `DataCollatorWithFlattening`), a batch counts as the sum of its samples'
+    lengths. Nothing is padded or truncated, so samples keep the sampler's order and
+    fill each batch in turn.
+
+    Batches are then ordered by their earliest sample in the sampler's order, and the
+    samples of a batch keep that order, so that statistics which depend on the order
+    of samples (such as moving averages) don't see them sorted by length.
+
+    :param sampler: sampler, or sequence of dataset indices, which selects and orders
+        the calibration samples
+    :param lengths: length of each sampled sample, by dataset index
+    :param max_tokens: maximum number of tokens per batch, counting padding
+    :param max_length_spread: largest fraction by which a sample may be shorter than
+        the longest sample of its batch. Not used when `packed`
+    :param packed: whether batches are packed into one row rather than padded or
+        truncated
+    """
+
+    def __init__(
+        self,
+        sampler: Iterable[int],
+        lengths: Sequence[int] | Mapping[int, int],
+        max_tokens: int,
+        max_length_spread: float = 0.1,
+        packed: bool = False,
+    ):
+        if max_tokens < 1:
+            raise ValueError(f"max_tokens must be positive, got {max_tokens}")
+
+        sampled = list(sampler)
+        position = {index: order for order, index in enumerate(sampled)}
+
+        if packed:
+            indices = sampled
+        else:
+            # sorting is stable, so samples of equal length keep the sampler's order
+            indices = sorted(sampled, key=lambda index: lengths[index], reverse=True)
+
+        self.batches: list[list[int]] = []
+        batch: list[int] = []
+        longest, total = 0, 0
+        for index in indices:
+            length = lengths[index]
+            if packed:
+                is_full = total + length > max_tokens
+            else:
+                is_full = (len(batch) + 1) * longest > max_tokens or (
+                    length < (1 - max_length_spread) * longest
+                )
+            if batch and is_full:
+                self.batches.append(batch)
+                batch, total = [], 0
+
+            if not batch:
+                longest = length
+            batch.append(index)
+            total += length
+
+        if batch:
+            self.batches.append(batch)
+
+        for batch in self.batches:
+            batch.sort(key=position.__getitem__)
+        self.batches.sort(key=lambda batch: position[batch[0]])
+
+    def __iter__(self) -> Iterator[list[int]]:
+        return iter(self.batches)
+
+    def __len__(self) -> int:
+        return len(self.batches)
+
+
+def batch_by_tokens(dataloader: DataLoader, max_tokens: int) -> DataLoader:
+    """
+    Rebuild a calibration dataloader so that its batches hold up to `max_tokens`
+    tokens each, using `TokenBudgetBatchSampler`. The dataset, collate function and
+    loading options are kept, so batches have the same keys as before
+
+    :param dataloader: calibration dataloader with batch size 1
+    :param max_tokens: maximum number of tokens per batch, counting padding
+    :return: the rebuilt dataloader, or `dataloader` itself if it is not a
+        `DataLoader` or the lengths of its samples cannot be read
+    """
+    indices = _draw_sample_indices(dataloader)
+    lengths = _get_sample_lengths(dataloader, indices) if indices else None
+    if not lengths:
+        logger.warning(
+            'batch_size="auto" needs a DataLoader over a map-style dataset whose '
+            "samples have `input_ids`. Calibrating with batch_size=1"
+        )
+        return dataloader
+
+    packed = isinstance(dataloader.collate_fn, DataCollatorWithFlattening)
+    batch_sampler = TokenBudgetBatchSampler(indices, lengths, max_tokens, packed=packed)
+    batch_sizes = [len(batch) for batch in batch_sampler.batches]
+    logger.info(
+        f'batch_size="auto": {sum(batch_sizes)} samples in {len(batch_sizes)} '
+        f"batch(es) of {min(batch_sizes)} to {max(batch_sizes)} samples"
+    )
+
+    kwargs: dict[str, Any] = {}
+    if dataloader.num_workers > 0:
+        kwargs["persistent_workers"] = dataloader.persistent_workers
+        kwargs["prefetch_factor"] = dataloader.prefetch_factor
+    return DataLoader(
+        dataloader.dataset,
+        batch_sampler=batch_sampler,
+        collate_fn=dataloader.collate_fn,
+        pin_memory=dataloader.pin_memory,
+        num_workers=dataloader.num_workers,
+        timeout=dataloader.timeout,
+        worker_init_fn=dataloader.worker_init_fn,
+        multiprocessing_context=dataloader.multiprocessing_context,
+        generator=dataloader.generator,
+        **kwargs,
+    )
+
+
+def _draw_sample_indices(dataloader: Any) -> list[int] | None:
+    """
+    Draw the dataset indices which a batch size 1 dataloader would calibrate on,
+    without advancing the global random state or the dataloader's own generators,
+    which calibration continues to draw from
+
+    :param dataloader: calibration dataloader
+    :return: dataset indices in the sampler's order, or None if `dataloader` is not
+        a `DataLoader` over a map-style dataset
+    """
+    if not isinstance(dataloader, DataLoader) or not isinstance(
+        dataloader.dataset, Sized
+    ):
+        return None
+
+    sampler = dataloader.sampler
+    candidates = (dataloader.generator, getattr(sampler, "generator", None))
+    generators = {id(g): g for g in candidates if isinstance(g, torch.Generator)}
+    states = {key: generator.get_state() for key, generator in generators.items()}
+    try:
+        with torch.random.fork_rng(devices=[]):
+            return list(sampler)
+    finally:
+        for key, generator in generators.items():
+            generator.set_state(states[key])
+
+
+def _get_sample_lengths(
+    dataloader: DataLoader, indices: list[int]
+) -> dict[int, int] | None:
+    """
+    Read the number of tokens of the sampled samples, after the truncation which the
+    dataloader's collate function applies
+
+    :param dataloader: calibration dataloader over a map-style dataset
+    :param indices: dataset indices of the sampled samples
+    :return: length of each sampled sample by dataset index, or None if they cannot
+        be read
+    """
+    dataset = dataloader.dataset
+    try:
+        if isinstance(dataset, Dataset) and "input_ids" in dataset.column_names:
+            unique = sorted(set(indices))
+            column = dataset.select(unique)["input_ids"]
+            samples = zip(unique, column)
+        else:
+            samples = ((index, dataset[index]["input_ids"]) for index in indices)
+        lengths = {}
+        for index, ids in samples:
+            if not len(ids) or torch.as_tensor(ids[0]).ndim != 0:
+                return None
+            lengths[index] = len(ids)
+    except (KeyError, TypeError, IndexError, ValueError):
+        return None
+
+    collate_fn = dataloader.collate_fn
+    max_seq_length = getattr(collate_fn, "max_seq_length", None)
+    truncating = (DataCollatorWithTruncation, DataCollatorWithFlattening)
+    if isinstance(collate_fn, truncating) and max_seq_length:
+        lengths = {index: min(n, max_seq_length) for index, n in lengths.items()}
+
+    return lengths
 
 
 def get_rank_partition(split: str, num_samples: int) -> str:

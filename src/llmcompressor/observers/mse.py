@@ -96,8 +96,13 @@ class MemorylessMSEObserver(Observer):
 class MovingAverageMSEObserver(Observer):
     """
     Search candidate quantization ranges using powered QDQ error and smooth the
-    selected ranges over calls with a moving average.
+    selected ranges with a moving average.
+
+    Activations update the moving average once per calibration sample when sample
+    boundaries are available.
     """
+
+    _update_per_sample = True
 
     _act_sync_dict = {
         "min_vals": dist.ReduceOp.AVG,
