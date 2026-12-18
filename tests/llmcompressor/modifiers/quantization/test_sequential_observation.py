@@ -125,6 +125,45 @@ def test_sequential_activation_qparams_only_updated_once_per_module():
         assert sync_mock2.call_count == 1
 
 
+def test_sequential_epoch_end_skips_modules_targeted_by_other_modifiers():
+    """When multiple quantization modifiers share a sequential pipeline,
+    on_sequential_epoch_end must only process the modules this modifier
+    targets, not every quantized module present in the subgraph."""
+    model = nn.Sequential(nn.Linear(10, 10), nn.Linear(10, 10), nn.Linear(10, 10))
+    args = QuantizationArgs(num_bits=8, type="int", symmetric=True, strategy="tensor")
+    for layer in model:
+        # simulate a second modifier (e.g. GPTQ) having quantized every layer
+        initialize_module_for_quantization(
+            layer, QuantizationScheme(targets=[], weights=args)
+        )
+        initialize_observer(layer, "weight")
+    # this modifier is only responsible for the first layer
+    modifier = QuantizationModifier(targets=["0"], scheme="FP8")
+    state = State(model=model)
+    modifier.on_initialize(state)
+    modifier.on_calibration_start(state, None)
+
+    assert modifier._targeted_modules == {model[0]}
+
+    with patch.object(
+        model[0].weight_observer,
+        "update_statistics_from_observed",
+        wraps=model[0].weight_observer.update_statistics_from_observed,
+    ) as mock0, patch.object(
+        model[1].weight_observer,
+        "update_statistics_from_observed",
+        wraps=model[1].weight_observer.update_statistics_from_observed,
+    ) as mock1:
+        # the subgraph contains all quantized modules
+        modifier.on_sequential_epoch_end(
+            state,
+            Event(type_=EventType.SEQUENTIAL_EPOCH_END),
+            modules=dict(model.named_modules()),
+        )
+        mock0.assert_called_once()  # targeted module is processed
+        mock1.assert_not_called()  # other modifier's module is untouched
+
+
 def test_nested_parent_modules_produce_valid_global_scale():
     """When SEQUENTIAL_EPOCH_END receives parent modules (as the pipeline does),
     child Linear layers must get finite, positive global_scale values —
