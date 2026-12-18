@@ -431,6 +431,8 @@ class GPTQModifier(Modifier, QuantizationMixin):
                         self._rtn_fallback_module_names.append(names[index])
 
                 ctx_stack.close()
+                # Release the input stacks before casting the quantized weights.
+                del weights, hessians
                 update_batch_qparams(
                     batch,
                     quantized,
@@ -439,10 +441,8 @@ class GPTQModifier(Modifier, QuantizationMixin):
                     global_scales,
                     quant_args,
                 )
+                del quantized
                 self._num_compressed_modules += len(batch)
-
-                # Drop the old buffers before prepare_batch allocates new ones.
-                del weights, hessians, quantized
 
     def _reduce_hessian_to_target_rank(self, module_list, module_to_rank):
         rank = dist.get_rank()

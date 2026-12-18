@@ -124,14 +124,13 @@ def quantize_weight(
         # propagate block error
         W[:, :, i1:i2] = Q1
         losses += torch.sum(losses1, 2) / 2
+        del W1, Q1, losses1, Hinv1
 
-        w_err = torch.bmm(Err1, Hinv[:, i1:i2, i2:])
-        W[:, :, i2:] -= w_err
+        W[:, :, i2:] -= torch.bmm(Err1, Hinv[:, i1:i2, i2:])
+        del Err1
 
     if perm is not None:
         # restore original permutation
-        # Release block-local tensors before allocating the restored output.
-        del W1, Q1, Err1, losses1, Hinv1, w_err
         invperm = torch.argsort(perm, dim=-1)
         W = torch.gather(W, -1, invperm.unsqueeze(-2).expand(-1, num_rows, -1))
 
