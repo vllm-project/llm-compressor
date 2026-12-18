@@ -85,6 +85,8 @@ def build_hybrid_attention_mappings(model: Module) -> list[AWQMapping] | None:
 
     full_re = "|".join(str(i) for i in full_indices)
     linear_re = "|".join(str(i) for i in linear_indices)
+    # Exclude MTP layers (e.g. mtp.layers.0.*) which are not run during calibration
+    not_mtp = r"^(?!.*\bmtp\.)"
 
     linear_proj_names = _detect_linear_attn_projections(model)
     is_moe = is_moe_model(model)
@@ -94,11 +96,11 @@ def build_hybrid_attention_mappings(model: Module) -> list[AWQMapping] | None:
     # Full attention layers: input_layernorm -> q/k/v_proj
     mappings.append(
         AWQMapping(
-            f"re:.*layers\\.({full_re})\\.input_layernorm$",
+            f"re:{not_mtp}.*layers\\.({full_re})\\.input_layernorm$",
             [
-                "re:.*self_attn.q_proj$",
-                "re:.*self_attn.k_proj$",
-                "re:.*self_attn.v_proj$",
+                f"re:{not_mtp}.*layers\\.({full_re})\\.self_attn\\.q_proj$",
+                f"re:{not_mtp}.*layers\\.({full_re})\\.self_attn\\.k_proj$",
+                f"re:{not_mtp}.*layers\\.({full_re})\\.self_attn\\.v_proj$",
             ],
         )
     )
@@ -107,8 +109,11 @@ def build_hybrid_attention_mappings(model: Module) -> list[AWQMapping] | None:
     if linear_proj_names:
         mappings.append(
             AWQMapping(
-                f"re:.*layers\\.({linear_re})\\.input_layernorm$",
-                [f"re:.*linear_attn.{p}$" for p in linear_proj_names],
+                f"re:{not_mtp}.*layers\\.({linear_re})\\.input_layernorm$",
+                [
+                    f"re:{not_mtp}.*layers\\.({linear_re})\\.linear_attn\\.{p}$"
+                    for p in linear_proj_names
+                ],
             )
         )
 
@@ -116,26 +121,28 @@ def build_hybrid_attention_mappings(model: Module) -> list[AWQMapping] | None:
     if is_moe:
         mappings.append(
             AWQMapping(
-                "re:.*post_attention_layernorm$",
+                f"re:{not_mtp}.*post_attention_layernorm$",
                 [
                     # TODO: should add "re:.*mlp.gate.weight$" but is a Parameter
-                    "re:.*mlp.experts.*.gate_proj$",
-                    "re:.*mlp.experts.*.up_proj$",
-                    "re:.*mlp.shared_expert_gate$",
-                    "re:.*mlp.shared_expert.gate_proj$",
-                    "re:.*mlp.shared_expert.up_proj$",
+                    f"re:{not_mtp}.*mlp.experts.*.gate_proj$",
+                    f"re:{not_mtp}.*mlp.experts.*.up_proj$",
+                    f"re:{not_mtp}.*mlp.shared_expert_gate$",
+                    f"re:{not_mtp}.*mlp.shared_expert.gate_proj$",
+                    f"re:{not_mtp}.*mlp.shared_expert.up_proj$",
                 ],
             )
         )
     else:
         mappings.append(
             AWQMapping(
-                "re:.*post_attention_layernorm$",
-                ["re:.*gate_proj$", "re:.*up_proj$"],
+                f"re:{not_mtp}.*post_attention_layernorm$",
+                [f"re:{not_mtp}.*gate_proj$", f"re:{not_mtp}.*up_proj$"],
             )
         )
 
-    mappings.append(AWQMapping("re:.*up_proj$", ["re:.*down_proj$"]))
+    mappings.append(
+        AWQMapping(f"re:{not_mtp}.*up_proj$", [f"re:{not_mtp}.*down_proj$"])
+    )
 
     logger.info(
         f"Built dynamic hybrid attention AWQ mappings: "
