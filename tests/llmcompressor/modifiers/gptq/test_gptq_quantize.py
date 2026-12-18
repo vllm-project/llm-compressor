@@ -1,3 +1,5 @@
+from weakref import WeakSet
+
 import pytest
 import torch
 from compressed_tensors.quantization import (
@@ -7,11 +9,12 @@ from compressed_tensors.quantization import (
     fake_quantize,
 )
 
-from llmcompressor.modifiers.gptq import GPTQModifier
+from llmcompressor.modifiers.gptq import GPTQModifier, base
 from llmcompressor.modifiers.gptq.gptq_quantize import quantize_weight
 from llmcompressor.modifiers.gptq.helpers import (
     MIN_BATCHED_CHOLESKY_SIZE,
     make_empty_hessian,
+    prepare_batch,
 )
 from llmcompressor.modifiers.quantization.calibration import (
     initialize_observer,
@@ -643,7 +646,7 @@ def test_quantize_weight_batch_singular_hessian_uses_rtn(device):
 
 
 @torch.no_grad()
-def test_compress_module_list_batches_same_shape(tmp_path):
+def test_compress_module_list_batches_same_shape(monkeypatch):
     """compress_module_list groups same-shape modules into one batched solve
     and leaves odd ones on the single-matrix path."""
     quant_args = QuantizationArgs(
@@ -691,6 +694,17 @@ def test_compress_module_list_batches_same_shape(tmp_path):
         for i, m in enumerate(modules_b)
     }
     modifier._num_tokens = {m: torch.tensor(1.0) for m in modules_b}
+
+    # Without actorder, quantize_weight returns the stacked weights in place.
+    previous_buffers = WeakSet()
+
+    def check_prepare_batch(*args, **kwargs):
+        assert not previous_buffers, "Previous GPTQ batch is still alive"
+        tensors = prepare_batch(*args, **kwargs)
+        previous_buffers.update(tensors[:2])  # weights and Hessians
+        return tensors
+
+    monkeypatch.setattr(base, "prepare_batch", check_prepare_batch)
     modifier.batched_quantization = 3
     modifier.compress_modules()
     assert modifier._num_compressed_modules == 4
