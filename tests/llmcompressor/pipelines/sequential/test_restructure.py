@@ -156,8 +156,6 @@ def test_validate_subgraphs_keeps_lazy_moe_tree_together(
         hidden = graph.call_module(target, args=args)
     graph.output(hidden)
     traced = torch.fx.GraphModule(model, graph)
-    # mirror the metadata `_trace_graph` attaches to traced graphs
-    traced.config = model.config
     subgraphs, _ = _partition_subgraphs(
         model,
         traced,
