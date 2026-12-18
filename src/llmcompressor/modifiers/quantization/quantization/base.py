@@ -18,7 +18,12 @@ from llmcompressor.utils.dist import broadcast_qparams_and_cleanup
 
 __all__ = ["QuantizationModifier"]
 
-_WEIGHT_Q_PARAMS = ["weight_scale", "weight_zero_point", "weight_global_scale"]
+_WEIGHT_Q_PARAMS = [
+    "weight_scale",
+    "weight_zero_point",
+    "weight_global_scale",
+    "weight_codebook",
+]
 
 
 class QuantizationModifier(Modifier, QuantizationMixin):
