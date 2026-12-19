@@ -10,9 +10,11 @@ They manage tensor residency; individual restructures manage model conversions.
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack
 from typing import TYPE_CHECKING
 
 import torch
+from compressed_tensors.distributed import is_distributed
 from compressed_tensors.offload import (
     disable_offloading,
     get_cache_init_kwargs,
@@ -20,6 +22,7 @@ from compressed_tensors.offload import (
 )
 from compressed_tensors.offload.cache import OffloadCache
 from compressed_tensors.offload.cache.disk_utils import disk_load_context
+from compressed_tensors.offload.cache.dist_batch import batch_offload_sync
 from compressed_tensors.offload.module import (
     remove_module_offload,
     stage_module_offload,
@@ -149,7 +152,8 @@ def subgraph_offload_modules(
     """Offload exactly the supplied modules using saved or inherited settings.
 
     Modules without settings for themselves or an ancestor retain the device-based
-    fallback, overridden by ``default`` when provided.
+    fallback, overridden by ``default`` when provided. Distributed ranks must
+    offload CPU/disk tensors together, using the same fully qualified names.
     """
 
     def get_offload_kwargs(name: str, module: Module) -> dict:
@@ -164,5 +168,21 @@ def subgraph_offload_modules(
             module_kwargs.update(default)
         return module_kwargs
 
-    for name, module in modules.items():
-        offload_module(module, **get_offload_kwargs(name, module))
+    # Only CPU and disk caches exchange metadata. Start lazily so an empty
+    # subgraph or accelerator-only dispatch does not add collectives.
+    distributed = is_distributed()
+    with ExitStack() as stack:
+        batch = None
+        for name, module in modules.items():
+            kwargs = get_offload_kwargs(name, module)
+            if distributed and batch is None:
+                device = kwargs["offload_device"]
+                if (device == "disk" or torch.device(device).type == "cpu") and any(
+                    t is not None
+                    for state in (module._parameters, module._buffers)
+                    for t in state.values()
+                ):
+                    batch = stack.enter_context(batch_offload_sync())
+            if batch is not None:
+                batch.module_name = name
+            offload_module(module, **kwargs)
