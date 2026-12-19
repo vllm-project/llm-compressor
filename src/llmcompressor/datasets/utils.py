@@ -254,6 +254,27 @@ def _get_partition_start_end(
     return start, end
 
 
+def _get_balanced_partition(
+    dataset: Dataset, num_samples: int, index: int, num_partitions: int
+) -> list[int]:
+    """
+    Partition the first `num_samples` samples so that each partition receives a
+    similar number of tokens. Samples are sorted by length and dealt round-robin,
+    so ranks, which synchronize after every sequential subgraph, do not wait on
+    a rank which received the longest samples.
+    """
+    if "input_ids" in dataset.column_names:
+        feature_name = "input_ids"
+    elif "decoder_input_ids" in dataset.column_names:
+        feature_name = "decoder_input_ids"
+    else:
+        return list(range(index, num_samples, num_partitions))
+
+    lengths = [len(ids) for ids in dataset[:num_samples][feature_name]]
+    order = torch.argsort(torch.tensor(lengths), descending=True, stable=True)
+    return sorted(order[index::num_partitions].tolist())
+
+
 def _make_sampler(args: DatasetArguments, dataset: Dataset) -> Sampler:
     num_samples = args.num_calibration_samples
     shuffle = args.shuffle_calibration_samples
@@ -266,11 +287,13 @@ def _make_sampler(args: DatasetArguments, dataset: Dataset) -> Sampler:
             "Detected distributed setting with identical datasets across ranks. "
             "partitioning dataset across ranks."
         )
-        num_samples = num_samples or len(dataset)
-        start, end = _get_partition_start_end(
-            num_samples, dist.get_rank(), dist.get_world_size()
+        num_samples = min(num_samples or len(dataset), len(dataset))
+        dataset = dataset.select(
+            _get_balanced_partition(
+                dataset, num_samples, dist.get_rank(), dist.get_world_size()
+            )
         )
-        dataset = dataset.select(range(start, end))
+        num_samples = len(dataset)
 
     if num_samples is not None and num_samples > len(dataset):
         logger.warning(
