@@ -456,6 +456,8 @@ class IntermediatesCache:
 
         :param value: value to offload
         :param offload_device: device to offload `torch.Tensor` values to
+            An unindexed target for the active accelerator uses its current
+            device index at offload time.
         :param onload_device: device used when onloading `torch.Tensor` values.
             If None is provided, use the tensor's current device
         :return: Instance of IntermediateValue representing the offloaded value
