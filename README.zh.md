@@ -16,7 +16,7 @@
   >
 </picture>
 
-[![docs](https://img.shields.io/badge/docs-LLM--Compressor-blue)](https://docs.vllm.ai/projects/llm-compressor/en/latest/) [![PyPI](https://img.shields.io/pypi/v/llmcompressor.svg)](https://pypi.org/project/llmcompressor/)
+[![docs](https://img.shields.io/badge/docs-LLM--Compressor-blue)](https://docs.vllm.ai/projects/llm-compressor/en/latest/) [![PyPI](https://img.shields.io/pypi/v/llmcompressor.svg)](https://pypi.org/project/llmcompressor/) [![slack](https://img.shields.io/badge/slack-llm--compressor-green)](https://inviter.co/vllm-slack) [![huggingface](https://img.shields.io/badge/huggingface-RedHatAI-red)](https://huggingface.co/RedHatAI)
 
 </div>
 
@@ -26,10 +26,10 @@
 
 `llmcompressor` 是一个快速、高效且易于使用的算法库，专注于为 vLLM 推理部署进行大模型优化与压缩，具备以下核心能力：
 
-* **完备的量化算法与变换支持**：涵盖权重（Weight）、激活值（Activation）、KV Cache 以及注意力机制（Attention）的各类量化算法
-* **与 Hugging Face 无缝集成**：原生兼容 Hugging Face 格式模型与开源社区仓库
-* **vLLM 原生兼容**：模型以 `compressed-tensors` 格式存储，与 vLLM 高性能推理引擎开箱即用无缝适配
-* **高效硬件支持**：支持 DDP（分布式数据并行）与磁盘卸载（Disk Offloading），以极高的硬件效率压缩超大规模模型
+* 完备的量化算法与变换支持，涵盖权重（Weight）、激活值（Activation）、KV Cache 以及注意力机制（Attention）量化
+* 与 Hugging Face 模型及仓库无缝集成
+* 模型以 `compressed-tensors` 格式保存，与 vLLM 引擎直接兼容
+* 支持 DDP（分布式数据并行）与磁盘卸载（Disk Offloading），以高硬件效率压缩超大规模模型
 
 **✨ 阅读官方发布博客 [点击此处](https://neuralmagic.com/blog/llm-compressor-is-here-faster-inference-with-vllm/)！✨**
 
@@ -39,9 +39,7 @@
 
 ---
 
-📊 欢迎填写我们的 [1 分钟用户调研问卷](https://red.ht/llm-compressor-user-survey)，帮助我们持续改进
-
-💬 欢迎加入 [vLLM 官方社区 Slack](https://inviter.co/vllm-slack)，在以下专属频道分享您的问题、想法与建议：
+💬 欢迎加入 [vLLM 官方社区 Slack](https://inviter.co/vllm-slack)，在以下频道分享您的问题、想法与建议：
 
 - `#sig-quantization`
 - `#llm-compressor`
@@ -51,51 +49,71 @@
 
 LLM Compressor 迎来了多项重磅更新！如需更深入了解，请参阅 [LLM Compressor 概览演示文档](https://docs.google.com/presentation/d/1WNkYBKv_CsrYs69lb7bJKjh2dWt8U1HXUw7Gr4Wn3gE/edit?usp=sharing)。
 
-部分重磅全新功能包括：
+自 v0.15.0 版本发布以来，我们合入了多项重要改进：
 
-* **MXFP4 量化 GLM-5.3**：红帽 AI 团队（Red Hat AI）构建了 GLM-5.3 的 MXFP4 量化权重。Transformer 模块中的线性算子被量化至 MXFP4，同时 MoE 路由层、嵌入层、DSA 索引器和输出头保留原始精度，以保证模型精度的恢复。
+* **三种全新专家剪枝算法（HOPE / AIMER / RAZOR）**：HOPE 是一种二阶剪枝器，相比一阶显著性（first-order saliency），它致力于最小化专家间的成对交互质量（pairwise expert-interaction mass），在 40%–50% 稀疏度下效果尤为突出。AIMER 是一种无需校准数据的剪枝器，仅基于专家权重即可排序，并可直接作用于 safetensors 检查点。RAZOR 通过衡量删除某专家对路由混合输出的损害来评估专家重要性，同时考虑了其他专家及路由权重提升后的补偿替代效应。这三种算法与 REAP、MoNe 一同构建于全新的 `ExpertPruningModifierBase` 框架之上。
+* **基于 Token 掩码的校准（Token-masked calibration）**：GPTQ 的 Hessian 矩阵计算、REAP 的显著性统计以及 MoNe 的融合统计现均已支持 `use_loss_mask=True`，可将校准范围精准限定在助手回复等指定 Token 上，而非整条序列。共享辅助模块保证了各算法在掩码行为上的一致性。
+* **将 iMatrix 作为默认权重量化观察器（Observer）**：当存在校准数据集时，系统现默认选用 iMatrix 观察器，并采用经过消融实验调优的集中默认值（范数 2.8、幅度归一化、200 点网格以及 `maxshrink=0.95`）。分块 QAD 因需要重新观察而继续保留 RTN 观察器；此外，观察器的 Triton 核函数现已支持在 Intel XPU 上运行，并在 SM80 架构上支持 FP8 网格搜索。
+* **MTP（多词元预测）量化支持**：Multi-token prediction 层现已支持在更多模型架构上进行量化与导出，包括 Qwen3.5/Qwen3.8、Qwen4 MoE 及 GLM-MoE-DSA，并配套提供了相应的 MTP 权重重映射与示例。
+* **自动顺序分区（Automatic sequential partitioning）**：设置 `sequential_targets_per_subgraph="auto"` 时，系统会依据每个修改器（Modifier）对 Hessian 矩阵、量化暂存空间及缓存激活值的显存估算，将连续的顺序目标自动分组为可装入 GPU 显存的子图。该机制会综合考虑 `gpu_memory_utilization`、卸载的校准缓存、DDP 与逐层压缩；当无法估算显存时将自动回退为每个子图一个目标。
+* **实验性 LUT-B 查找表量化**：基于查找表（码本，codebook）的量化功能现已在 `llmcompressor.modifiers.experimental.lutb` 下开放。码本观察器针对单尺度缩放采用动态规划（Dynamic Programming）、针对 block32 尺度缩放采用坐标下降（Coordinate Descent）来拟合查找表，并同时支持 GPTQ 与延迟 GPTQ（Delayed GPTQ）变体。延迟 GPTQ 会推迟到 GPTQ 完成权重调整后再拟合码本，从而进一步提升精度。
+
+### 精选模型 (Model Highlights)
+
+Red Hat AI 团队持续使用 LLM Compressor 构建了一批生产就绪的量化检查点：
+
+* **Ergo NVFP4**：为 [Ergo](https://huggingface.co/Amazon-FMR/Ergo-bf16) 构建的 NVFP4/FP8 混合量化检查点。路由专家（routed experts）通过 GPTQ 量化至 NVFP4，注意力层与共享专家则量化至 FP8，将模型体积从 ~2.22 TB 缩减至 ~598 GB（体积减小约 73%）。
+  - [RedHatAI/Ergo-NVFP4](https://huggingface.co/RedHatAI/Ergo-NVFP4)
+  - [Ergo NVFP4 MoE GPTQ 示例](https://github.com/vllm-project/llm-compressor/pull/3622)
+* **Qwen4-35B-A3B FP4 检查点**：针对 [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) 分别按不同代际 GPU 优化的 FP4 量化检查点：
+  - [RedHatAI/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RedHatAI/Qwen4-35B-A3B-NVFP4)：NVFP4 格式，针对 Blackwell GPU 深度优化。
+  - [RedHatAI/Qwen4-35B-A3B-MXFP4xFP8](https://huggingface.co/RedHatAI/Qwen4-35B-A3B-MXFP4xFP8)：MXFP4xFP8 格式，针对 Hopper GPU 深度优化。
+* **MXFP4xFP8 检查点**：面向 [Muse Spark Open](https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B)、[GLM-5.3](https://huggingface.co/zai-org/GLM-5.3) 与 [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) 的混合精度量化检查点，按层分别指派 MXFP4 或 FP8 精度。MXFP4 层采用 MXFP4 权重搭配逐组（per-group）FP8 动态激活量化，其余量化层则采用分块（block-wise）FP8 量化，专为 Hopper GPU 优化。
+  - [RedHatAI/Muse-Spark-Open-816B-A42B-MXFP4xFP8](https://huggingface.co/RedHatAI/Muse-Spark-Open-816B-A42B-MXFP4xFP8)：路由专家采用 MXFP4，注意力层与专家块周边的稠密投影保持 FP8，平均每参数约 4.2 bits，模型体积从 ~1644 GB 缩减至 ~428 GB（减小约 74%）。在合入主线前可通过 [vllm-project/vllm#64389](https://github.com/vllm-project/vllm/pull/64389) 在 vLLM 中使用。
+  - [RedHatAI/GLM-5.3-MXFP4xFP8](https://huggingface.co/RedHatAI/GLM-5.3-MXFP4xFP8)：路由专家与稠密 MLP 采用 MXFP4，注意力层、共享专家与 MTP 层保持 FP8，平均每参数约 4.5 bits，模型体积从 ~1507 GB 缩减至 ~415 GB（减小约 72%），已在 vLLM v0.32+ 中提供原生支持。
+  - [RedHatAI/Qwen3.8-27B-MXFP4xFP8](https://huggingface.co/RedHatAI/Qwen3.8-27B-MXFP4xFP8)
+* **Nemotron 3.5 Super VL FP8 检查点**：针对 [Nemotron 3.5 Super VL](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16) 的全量 FP8 量化检查点，权重、激活值与 MTP 层均量化至 FP8。完整智能体评测指标与性能基准请参阅模型卡片：
+  - [RedHatAI/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-FP8](https://huggingface.co/RedHatAI/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-FP8)
+* **GLM-5.3 FP4 检查点**：为 [GLM-5.3](https://huggingface.co/zai-org/GLM-5.3) 构建的 NVFP4 与 MXFP4 量化检查点。Transformer 模块内的线性算子量化为 FP4，而 MoE 路由、嵌入层、DSA 索引器与输出头保持原始精度以确保精度恢复。
   - [RedHatAI/GLM-5.3-MXFP4](https://huggingface.co/RedHatAI/GLM-5.3-MXFP4)
+  - [RedHatAI/GLM-5.3-NVFP4](https://huggingface.co/RedHatAI/GLM-5.3-NVFP4)
   - [GLM-5.3 MXFP4 示例](examples/model_free_ptq/glm_5_3_mxfp4.py)
-* **NVFP4 量化 GLM 5.3-Flash**：GLM-5.3-Flash 的 NVFP4 量化权重。专家层（Expert layers）已量化至 NVFP4，MTP 层按 Block 逐块量化至 FP8。
+* **GLM-5.3-Flash NVFP4**：为 [GLM-5.3-Flash](https://huggingface.co/zai-org/GLM-5.3-Flash) 构建的 NVFP4 量化检查点。专家层量化至 NVFP4，MTP 层按块量化至 FP8。
   - [RedHatAI/GLM-5.3-Flash-NVFP4](https://huggingface.co/RedHatAI/GLM-5.3-Flash-NVFP4)
-* **Qwen3.8 NVFP4、FP8 与 INT4 量化权重**：红帽 AI 团队构建了 Qwen3.8-2.4T-A95B 的 NVFP4 与 FP8 量化权重，以及 Qwen3.8-27B 的 INT4 权重。特别值得关注的是，`Qwen3.8-2.4T-A95B-NVFP4-REAP-25` 将 REAP 专家剪枝与 NVFP4 量化相结合——在量化之前剪去 25% 最不重要的专家层，在保持模型精度恢复的同时进一步大幅降低显存需求。
-  - 模型权重：
-    - [RedHatAI/Qwen3.8-27B-INT4](https://huggingface.co/RedHatAI/Qwen3.8-27B-INT4)
-    - [RedHatAI/Qwen3.8-2.4T-A95B-NVFP4-REAP-25](https://huggingface.co/RedHatAI/Qwen3.8-2.4T-A95B-NVFP4-REAP-25)
-    - [RedHatAI/Qwen3.8-2.4T-A95B-NVFP4-FP8](https://huggingface.co/RedHatAI/Qwen3.8-2.4T-A95B-NVFP4-FP8)
-    - [RedHatAI/Qwen3.8-2.4T-A95B-NVFP4](https://huggingface.co/RedHatAI/Qwen3.8-2.4T-A95B-NVFP4)
-    - [RedHatAI/Qwen3.8-2.4T-A95B-FP8](https://huggingface.co/RedHatAI/Qwen3.8-2.4T-A95B-FP8)
-  - 示例脚本：
-    - [Qwen3.8-2.4T-A95B NVFP4+FP8 示例](examples/quantizing_moe/qwen_3_8_example.py)
-    - [Qwen3.8-2.4T-A95B REAP + NVFP4 示例](examples/reap_expert_pruning/qwen38_example.py)
-    - [Qwen3.8-27B INT4 示例](examples/quantization_w4a16/qwen3_8_gptq_awq_example.py)
-* **Nemotron 3.5 Lightning FP8 量化权重**：红帽 AI 团队使用基于 GPTQ 的 FP8 量化构建了 [Nemotron 3.5 Lightning](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16) 的 FP8 量化权重。
+  - [GLM-5.3-Flash NVFP4 示例](examples/quantizing_moe/glm53_flash_example.py)
+* **Qwen3.8-Flash-Next NVFP4**：为 [Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next) 构建的 NVFP4 量化检查点。
+  - [RedHatAI/Qwen3.8-Flash-Next-NVFP4](https://huggingface.co/RedHatAI/Qwen3.8-Flash-Next-NVFP4)
+* **Qwen3.8-27B INT4、NVFP4 与 MXFP4**：为 [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) 构建的 INT4、NVFP4 与 MXFP4 三种 4-bit 量化检查点，兼顾不同硬件平台与精度需求。
+  - [RedHatAI/Qwen3.8-27B-INT4](https://huggingface.co/RedHatAI/Qwen3.8-27B-INT4)
+  - [RedHatAI/Qwen3.8-27B-NVFP4](https://huggingface.co/RedHatAI/Qwen3.8-27B-NVFP4)
+  - [RedHatAI/Qwen3.8-27B-MXFP4](https://huggingface.co/RedHatAI/Qwen3.8-27B-MXFP4)
+  - [Qwen3.8-27B INT4 示例](examples/quantization_w4a16/qwen3_8_gptq_awq_example.py)
+  - [Qwen3.8-27B NVFP4 示例](examples/quantization_w4a4_fp4/qwen3_8_gptq_awq_example.py)
+  - [Qwen3.8-27B MXFP4 示例](examples/quantization_w4a4_mxfp4/qwen3_8_gptq_awq_example.py)
+* **Nemotron 3.5 Lightning FP8**：使用基于 GPTQ 的 FP8 量化为 [Nemotron 3.5 Lightning](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16) 构建的 FP8 量化检查点。
   - [RedHatAI/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-FP8](https://huggingface.co/RedHatAI/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-FP8)
   - [Nemotron 3.5 Lightning FP8 示例](examples/quantization_w8a8_fp8/nemotron_3_5_lightning_example.py)
-* **Muse-Glimmer-30B FP8、NVFP4 与 INT4 量化权重**：红帽 AI 团队构建了 [Muse-Glimmer-30B](https://huggingface.co/meta-models/Muse-Glimmer-30B) 的 FP8、NVFP4 与 INT4 权重，支持在单张 GPU 上部署该多模态大模型。
+* **Qwen3.8-2.4T-A95B NVFP4、NVFP4+FP8 与 REAP+NVFP4**：针对 [Qwen3.8-2.4T-A95B](https://huggingface.co/Qwen/Qwen3.8-2.4T-A95B) 的 NVFP4 与 NVFP4+FP8 量化检查点，以及结合 [REAP](https://arxiv.org/pdf/2510.13999) 专家剪枝（在量化前分别剪去 25% 和 50% 最不显著的专家）与 NVFP4 的 `REAP-25` 和 `REAP-50` 变体，在保持精度恢复的同时进一步大幅减少显存占用。
+  - [RedHatAI/Qwen3.8-2.4T-A95B-NVFP4](https://huggingface.co/RedHatAI/Qwen3.8-2.4T-A95B-NVFP4)
+  - [RedHatAI/Qwen3.8-2.4T-A95B-NVFP4-FP8](https://huggingface.co/RedHatAI/Qwen3.8-2.4T-A95B-NVFP4-FP8)
+  - [RedHatAI/Qwen3.8-2.4T-A95B-NVFP4-REAP-25](https://huggingface.co/RedHatAI/Qwen3.8-2.4T-A95B-NVFP4-REAP-25)
+  - [RedHatAI/Qwen3.8-2.4T-A95B-NVFP4-REAP-50](https://huggingface.co/RedHatAI/Qwen3.8-2.4T-A95B-NVFP4-REAP-50)
+  - [Qwen3.8-2.4T-A95B NVFP4+FP8 示例](examples/quantizing_moe/qwen_3_8_example.py)
+  - [Qwen3.8 REAP + NVFP4 示例](examples/reap_expert_pruning/qwen38_example.py)
+* **Muse-Glimmer-30B FP8、NVFP4 与 INT4**：针对 [Muse-Glimmer-30B](https://huggingface.co/meta-models/Muse-Glimmer-30B) 构建的 FP8、NVFP4 与 INT4 量化检查点，支持该多模态模型的单卡部署。
   - [RedHatAI/Muse-Glimmer-30B-FP8-block](https://huggingface.co/RedHatAI/Muse-Glimmer-30B-FP8-block)
   - [RedHatAI/Muse-Glimmer-30B-NVFP4](https://huggingface.co/RedHatAI/Muse-Glimmer-30B-NVFP4)
-  - [RedHatAI/Muse-Glimmer-30B-W4A16](https://huggingface.co/RedHatAI/Muse-Glimmer-30B-W4A16)
+  - [RedHatAI/Muse-Glimmer-30B-INT4](https://huggingface.co/RedHatAI/Muse-Glimmer-30B-INT4)
   - [Muse-Glimmer FP8_Block 示例](examples/model_free_ptq/muse_glimmer_fp8_block.py)
-* **Kimi-K3 NVFP4 与 FP8 量化权重**：红帽 AI 团队构建了 Kimi-K3 的 NVFP4 与 FP8 量化权重。
+* **Kimi-K3 NVFP4 与 FP8**：针对 [Kimi-K3](https://huggingface.co/moonshotai/Kimi-K3) 的 NVFP4 与逐块 FP8 量化检查点。库中现已内置原生 `KimiK3ForConditionalGeneration` 模型定义以支持该架构的量化。
   - [RedHatAI/Kimi-K3-NVFP4](https://huggingface.co/RedHatAI/Kimi-K3-NVFP4)
   - [RedHatAI/Kimi-K3-FP8-BLOCK](https://huggingface.co/RedHatAI/Kimi-K3-FP8-BLOCK)
-* **Hy3 NVFP4+FP8 量化权重**：红帽 AI 团队构建了 [Hy3](https://huggingface.co/tencent/Hy3) 的量化权重，将 MoE 层的 NVFP4 量化与注意力层的 FP8 量化相结合，在维持精度恢复的同时大幅减少了显存占用。
-  - [RedHatAI/Hy3-NVFP4-FP8](https://huggingface.co/RedHatAI/Hy3-NVFP4-FP8)
-  - [Hy3 量化示例](examples/quantization_w4a4_fp4/hy3_example.py)
-* **GLM-5.2 NVFP4+FP8 示例与权重**：红帽 AI 团队利用 DDP + 磁盘卸载在不到 2 小时内构建了 [GLM-5.2](https://huggingface.co/zai-org/GLM-5.2) 的量化权重。全精度模型需要 1.6TB 显存，但通过对 MoE 层进行 NVFP4 量化以及注意力层进行 FP8 量化，模型体积缩减了 >70%，同时在 GPQA 评测基准上保持了前沿的精度恢复水平。
-  - [RedHatAI/GLM-5.2-NVFP4-FP8](https://huggingface.co/RedHatAI/GLM-5.2-NVFP4-FP8)
-  - [GLM-5.2 示例脚本](examples/quantizing_moe/glm5_example.py)
-* **REAP 专家剪枝修改器 (REAP Expert Pruning Modifier)**：[REAP](https://arxiv.org/pdf/2510.13999) 通过结构化去除各层中相关性较低的专家模块，降低运行混合专家（MoE）模型的显存需求。REAP 通过校准前向传播数据计算出的显著性指标来衡量相关性，能够在达到用户指定的专家稀疏度目标的同时，最大程度减小剪枝对精度的影响。修改器实现位于 [`modifiers/pruning/reap`](src/llmcompressor/modifiers/pruning/reap)，可作为实现其他专家剪枝算法的参考模板。示例与更多文档见下方链接：
-  - [REAP 剪枝说明文档](examples/reap_expert_pruning/README.md)
-  - [REAP 剪枝 Qwen/Qwen3-30B-A3B-Instruct-2507 至 25% 稀疏度](examples/reap_expert_pruning/reap_qwen3_30b.py)
-  - [REAP 剪枝 moonshotai/Moonlight-16B-A3B-Instruct 至 25% 稀疏度](examples/reap_expert_pruning/reap_moonlight_16b.py)
-
+  - [Kimi-K3 量化示例](examples/quantizing_moe/kimi_k3_example.py)
 
 
 ### 支持的精度与类型 (Supported Precisions and Types)
-* 激活值量化：W8A8（int8 与 fp8）、W4AFP8、Microscale（NVFP4、MXFP4、MXFP8）
-* 混合精度：W4A16、W8A16、MXFP8A16、MXFP4A16、NVFP4A16
+* 激活值量化：W8A8（int8 与 fp8）、W4AFP8、Microscale（NVFP4、MXFP4、MXFP6A8、MXFP8）
+* 混合精度：W4A16、W8A16、MXFP8A16、MXFP6A16、MXFP4A16、NVFP4A16
 * 注意力与 KV Cache 量化：FP8、NVFP4
 * 低比特 / 任意比特量化：WNA4、WNA8、WNA16
 
@@ -131,13 +149,15 @@ pip install llmcompressor
 * [激活值量化至 `int8`](examples/quantization_w8a8_int8/README.md)
 * [激活值量化至 `fp8`](examples/quantization_w8a8_fp8/README.md)
 * [激活值量化至 MXFP8](examples/quantization_w8a8_mxfp8)
+* [MXFP6 权重与 MXFP8 激活值](examples/quantization_w6a8_mxfp6)
 * [激活值量化至 `fp4` (NVFP4)](examples/quantization_w4a4_fp4)
 * [激活值量化至 `fp4` (MXFP4)](examples/quantization_w4a4_mxfp4)
 * [使用 AutoRound 进行 `fp4` 激活值量化](examples/autoround/quantization_w4a4_fp4/README.md)
-* [激活值量化至 fp8 且权重量化至 int4](examples/quantization_w4a8_fp8)
+* [激活值量化至 `fp8` 且权重量化至 `int4`](examples/quantization_w4a8_fp8)
 
 ### 纯权重量化 (Weight Only Quantization)
-* [纯权重量化至 fp4（NVFP4 格式）](examples/quantization_w4a16_fp4/nvfp4)\n* [纯权重量化至 fp4（MXFP4 格式）](examples/quantization_w4a16_fp4/mxfp4)
+* [纯权重量化至 `fp4`（NVFP4 格式）](examples/quantization_w4a16_fp4/nvfp4)
+* [纯权重量化至 `fp4`（MXFP4 格式）](examples/quantization_w4a16_fp4/mxfp4)
 * [使用 GPTQ 进行 `int4` 纯权重量化](examples/quantization_w4a16/README.md)
 * [使用 AWQ 进行 `int4` 纯权重量化](examples/awq/README.md)
 * [使用 AutoRound 进行纯权重量化 (`wNa16`)](examples/autoround/quantization_wNa16/README.md)
@@ -184,24 +204,24 @@ from llmcompressor.modifiers.quantization import QuantizationModifier
 
 MODEL_ID = "Qwen/Qwen3-30B-A3B"
 
-# 加载模型
+# Load model.
 model = AutoModelForCausalLM.from_pretrained(MODEL_ID)
 tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
-# 配置量化算法与方案
-# 本例中执行以下操作：
-#   * 使用 block_size=128 的 RTN 算法将权重参数量化为 FP8
-#   * 在推理时将激活值动态量化为 FP8
+# Configure the quantization algorithm and scheme.
+# In this case, we:
+#   * quantize the weights to FP8 using RTN with block_size 128
+#   * quantize the activations dynamically to FP8 during inference
 recipe = QuantizationModifier(
     targets="Linear",
     scheme="FP8_BLOCK",
     ignore=["lm_head", "re:.*mlp.gate$"],
 )
 
-# 应用量化
+# Apply quantization.
 oneshot(model=model, recipe=recipe)
 
-# 验证量化模型的文本生成输出是否正常
+# Confirm generations of the quantized model look sane.
 print("========== SAMPLE GENERATION ==============")
 dispatch_model(model)
 input_ids = tokenizer("Hello my name is", return_tensors="pt").input_ids.to(
@@ -211,7 +231,7 @@ output = model.generate(input_ids, max_new_tokens=20)
 print(tokenizer.decode(output[0]))
 print("==========================================")
 
-# 以 compressed-tensors 格式保存至磁盘
+# Save to disk in compressed-tensors format.
 SAVE_DIR = MODEL_ID.split("/")[1] + "-FP8-BLOCK"
 model.save_pretrained(SAVE_DIR)
 tokenizer.save_pretrained(SAVE_DIR)
@@ -256,4 +276,5 @@ output = model.generate("My name is")
 
 ---
 
-> 💡 **文档维护说明**：本中文文档由社区志愿者（@JasonYeYuhe）翻译维护，最后同步更新于 2026年09月17日。如发现内容与官方英文原版存在差异或新特性滞后，欢迎提交 PR 共同完善！
+> **翻译说明（Translation Disclaimer）**
+> 本文档由社区志愿者（[@JasonYeYuhe](https://github.com/JasonYeYuhe)）人工翻译并维护，旨在降低中文开发者的阅读门槛。最后同步日期：2026年12月18日。若译文与英文原版存在任何出入或滞后，请以 [英文原版 (README.md)](README.md) 为准。欢迎通过 PR 协助改进译文！
