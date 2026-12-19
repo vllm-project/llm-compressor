@@ -188,6 +188,10 @@ contract automatically.
 - Each subgraph uses one optimizer to train its targets jointly for
   `num_epochs` epochs. The weights with the lowest validation loss are then
   restored; the quantizer's initial weights are included among the candidates.
+- QAD evaluates training-set MSE before and after distillation for logging. Set
+  `log_train_mse=False` to skip these two passes. QAD still trains on the same
+  batches, selects weights using validation loss, and reports final validation
+  MSE.
 - FP16/BF16 execution uses FP32 optimizer master weights. FP16 backward also
   uses dynamic loss scaling to retain small reconstruction gradients. Overflow
   retries use the same accumulation group with a lower scale, up to 32 attempts.

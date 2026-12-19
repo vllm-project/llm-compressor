@@ -103,6 +103,8 @@ class QADModifier(Modifier):
     :param validation_fraction: fraction of calibration batches held out from
         training to select the best epoch; at least one batch is held out.
         Defaults to 0.1
+    :param log_train_mse: evaluate and log training-set MSE before and after
+        distillation. Defaults to True
     """
 
     requires_calibration_data: bool = True
@@ -119,6 +121,7 @@ class QADModifier(Modifier):
     seed: int = 42
     offload_device: torch.device | str = "cpu"
     validation_fraction: float = Field(default=0.1, gt=0, lt=1)
+    log_train_mse: bool = True
 
     # sequential targets containing quantized weights, in model execution order
     _seq_target_names: dict[torch.nn.Module, str] = PrivateAttr(default_factory=dict)
@@ -347,23 +350,26 @@ class QADModifier(Modifier):
             enable_quantization(module)
         try:
             self._reobserve_weights(seq_targets, modules, "before_training")
-            initial_train = self._evaluate(seq_targets, train)
+            initial_train = (
+                self._evaluate(seq_targets, train) if self.log_train_mse else None
+            )
             steps = self._train_with_validation(
                 seq_targets, modules, optimizer, trainable, masters, train, validation
             )
             self._reobserve_weights(seq_targets, modules, "before_materialization")
             self._materialize_quantized_weights(modules)
-            final_train = self._evaluate(seq_targets, train)
+            train_mse_log = ""
+            if initial_train is not None:
+                final_train = self._evaluate(seq_targets, train)
+                train_mse_log = f"train MSE {initial_train:.6e} -> {final_train:.6e}, "
             final_validation = self._evaluate(seq_targets, validation)
             self._distilled.update(seq_targets)
             logger.info(
-                "QAD {}: {} updates over {} epochs; train MSE {:.6e} -> {:.6e}, "
-                "final validation MSE {:.6e}",
+                "QAD {}: {} updates over {} epochs; {}final validation MSE {:.6e}",
                 name,
                 steps,
                 self.num_epochs,
-                initial_train,
-                final_train,
+                train_mse_log,
                 final_validation,
             )
         finally:
