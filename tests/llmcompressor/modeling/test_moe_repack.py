@@ -22,6 +22,7 @@ from llmcompressor.modeling.restructures.moe.linear_experts import (
     LinearExperts2D,
 )
 from llmcompressor.modeling.restructures.moe.linearize import linearize_moe, repack_moe
+from llmcompressor.modifiers.pruning.expert_sparsity.utils import prune_moe_layer
 from llmcompressor.utils.dev import skip_weights_initialize
 
 
@@ -173,6 +174,44 @@ def test_repack_then_transformers_reload(tmp_path: Path):
     assert torch.allclose(experts.down_proj, ref_down)
 
 
+@torch.no_grad()
+def test_linearize_prune_repack_leaves_model_configs_unchanged():
+    model = _tiny_qwen3_vl_moe()
+    language_model = model.model.language_model
+    config_before = model.config.to_dict()
+    text_config_before = language_model.config.to_dict()
+
+    linearize_moe(model)
+    moe = language_model.layers[0].mlp
+    retained = [0, 2]
+    ref_gate = [moe.experts[index].gate_proj.weight.clone() for index in retained]
+    prune_moe_layer("model.language_model.layers.0.mlp", moe, retained)
+    repack_moe(model)
+
+    # rebuilt at the pruned width, from a narrowed copy of the config
+    experts = moe.experts
+    assert experts.gate_up_proj.shape[0] == len(retained)
+    for index, gate in enumerate(ref_gate):
+        torch.testing.assert_close(
+            experts.gate_up_proj[index].chunk(2, dim=0)[0], gate, rtol=0, atol=0
+        )
+
+    assert model.config.to_dict() == config_before
+    assert language_model.config.to_dict() == text_config_before
+
+
+def test_repack_keeps_live_config_of_owning_model():
+    """Like natively constructed experts, repacked experts reference the config
+    of the (sub-)model which owns them, which `set_experts_implementation`
+    updates, rather than a private copy."""
+    model = _tiny_qwen3_vl_moe()
+    linearize_moe(model)
+    repack_moe(model)
+
+    language_model = model.model.language_model
+    assert language_model.layers[0].mlp.experts.config is language_model.config
+
+
 def _mark_linear_compressed(linear: torch.nn.Linear, state: dict[str, torch.Tensor]):
     replace_direct_state_dict(linear, state)
     linear.quantization_status = QuantizationStatus.COMPRESSED
@@ -316,7 +355,7 @@ def test_repack_rejects_mismatched_compressed_keys():
         repack_moe(model)
 
 
-def test_repack_packs_ungated_compressed_nested_modules():
+def test_repack_packs_ungated_compressed_nested_modules(monkeypatch):
     class UngatedFusedExperts(torch.nn.Module):
         def __init__(self, config):
             super().__init__()
@@ -353,9 +392,10 @@ def test_repack_packs_ungated_compressed_nested_modules():
         }
     ).text_config
     config.dtype = torch.float32
+    monkeypatch.setitem(
+        LinearExperts2D._registry, UngatedFusedExperts, UngatedLinearExperts
+    )
     lin = UngatedLinearExperts(config)
-    lin._source_experts_cls = UngatedFusedExperts
-    lin._source_config = config
     num_experts = lin.num_experts
     hidden = lin[0].up_proj.in_features
     intermediate = lin.intermediate_size
@@ -383,7 +423,8 @@ def test_repack_packs_ungated_compressed_nested_modules():
             ),
         )
 
-    fused = lin.to_experts_module()
+    fused = lin.to_experts_module(config)
+    assert fused.config is config
     assert isinstance(fused.up_proj, CompressedFusedLinear)
     assert isinstance(fused.down_proj, CompressedFusedLinear)
     assert fused.up_proj.weight_packed.shape == (
@@ -512,11 +553,9 @@ def test_llama4_from_experts_accepts_text_config(device):
     with torch.device(device):
         experts = Llama4TextExperts(text_config)
     from_text = Llama4LinearExperts.from_experts_module(experts, text_config)
-    assert from_text._source_config is text_config
 
     parent = Llama4Config(text_config=text_config)
     from_parent = Llama4LinearExperts.from_experts_module(experts, parent)
-    assert from_parent._source_config is parent.text_config
     for converted in (from_text, from_parent):
         assert all(
             parameter.device.type == device for parameter in converted.parameters()
