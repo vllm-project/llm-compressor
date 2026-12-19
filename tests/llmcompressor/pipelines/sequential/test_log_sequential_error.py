@@ -218,6 +218,7 @@ def test_skips_propagation_for_final_subgraph(
         DatasetArguments(
             propagate_error=propagate_error, log_sequential_error=log_sequential_error
         ),
+        RestructureHandler(model),
     )
 
     assert [subgraph._call_count for subgraph in subgraphs] == [2 * NUM_BATCHES] * (
