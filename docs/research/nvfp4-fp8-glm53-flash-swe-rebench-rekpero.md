@@ -23,7 +23,7 @@ Across 1,665 paired coding-agent trials (`111` SWE-rebench tasks x `5` runs per 
 
 ## Setup
 
-- Models (evaluated as published, with KV cache forced to BF16 across all three arms so weight quantization is isolated):
+- Models (upstream Hugging Face checkpoints evaluated as published, distinct from the `RedHatAI/GLM-5.3-Flash-*` exports referenced in `examples/`, with KV cache forced to BF16 across all three arms so weight quantization is isolated):
   - Arm A (BF16 baseline): `zai-org/GLM-5.3-Flash-BF16`
   - Arm B (FP8): `zai-org/GLM-5.3-Flash`
   - Arm C (NVFP4): `nvidia/GLM-5.3-Flash-NVFP4`
