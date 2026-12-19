@@ -29,9 +29,9 @@ class FusedMapping:
         parent only when all of these are present
     :param optional_names: layers that are packed only in some model
         configurations. When the mapping applies, those present join the group
-    :param context_names: layers that are not packed, but must be present for
-        the mapping to apply. Use them when another model has layers with the
-        same names that vLLM does not pack
+    :param context_names: layers that are not packed, but must exist under the
+        parent for the mapping to apply, quantized or not. Use them when
+        another model has layers with the same names that vLLM does not pack
     """
 
     fused_name: str

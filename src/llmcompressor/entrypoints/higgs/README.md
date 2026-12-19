@@ -42,7 +42,9 @@ For every matched weight tensor, HIGGS:
 3. Detects fused groups using the centralized
    `observers.FUSED_MODULE_MAPPINGS` definitions. This includes attention
    projections, MLP gate/up projections, MoE experts, Kimi KDA/MLA groups, and
-   DeepSeek V4/DSA layouts.
+   DeepSeek V4/DSA layouts. Groups are resolved on all weight names of the
+   checkpoint, so ignored layers and layers in other shards still decide which
+   group a layer belongs to.
 4. Solves an ILP that minimizes weighted MSE while assigning exactly one choice
    to each tensor.
 5. Converts the solution into compressed-tensors config groups. Individual MoE
@@ -58,7 +60,8 @@ sum(params[layer] * weight_bits[choice]) / sum(params[layer])
 ```
 
 `target_avg_act_bitwidth` adds an analogous constraint using parameter count as
-a proxy for activation cost. Ignored tensors are outside both averages.
+a proxy for activation cost. Ignored tensors are outside both averages, and
+only the quantized layers of a fused group get its shared scheme.
 
 HIGGS always assigns one scheme to each fused group so the generated config
 matches the runtime packing layout.
