@@ -48,14 +48,16 @@ Across 4,672 paired thinking-mode rollouts of `Qwen3.8-27B` on 1x NVIDIA RTX PRO
 | F | NVFP4 (FP8 KV) | 83.33% | -7.50 pts [-12.50, -2.50] (loss) | 15.00% | 96.60% | — |
 | D | INT4-AWQ | 85.00% | -5.83 pts [-10.83, -1.67] (loss) | 15.00% | 96.60% | 33.33% |
 
-### Dense serving throughput and cost per solved problem (`$2.712/h` dedicated)
+### Dense serving throughput and cost per 1,000 solved problems (`$2.712/h` dedicated)
 
 | Arm | Scheme | C=1 tok/s | SLA Knee tok/s (C) | Peak tok/s (C=128) | AIME $/1k Solved | MATH-500 $/1k Solved | MMLU-Pro Hard $/1k Solved |
 | --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
 | A | BF16 baseline | 26.7 | 516.7 (C=24) | 1,195.8 | $20.97 | $3.26 | $36.02 |
 | B | FP8 | 46.5 | 1,023.5 (C=32) | 2,020.1 | $12.36 | $1.65 | $17.51 |
-| C | NVFP4 | 60.7 | 1,559.3 (C=48) | 2,306.9 | $8.14 | $1.07 | $10.34 |
+| C | NVFP4 (BF16 KV) | 60.7 | 1,559.3 (C=48) | 2,306.9 | $8.14 | $1.07 | $10.34 |
 | D | INT4-AWQ | 70.6 | 1,080.8 (C=24) | 1,966.3 | $10.72 | $1.52 | $16.54 |
+
+*Note: Dense serving throughput sweeps were measured on Arms A–D (with BF16 KV cache). Arm F (`NVFP4 (FP8 KV)`) was run as an accuracy-only check against Arm C on AIME 24+25 and MATH-500 and is not included in the throughput/cost table above.*
 
 ## Observations
 
