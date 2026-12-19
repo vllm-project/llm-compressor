@@ -1,3 +1,4 @@
+import gc
 import os
 from pathlib import Path
 
@@ -31,19 +32,182 @@ from tests.testing_utils import requires_gpu
 NUM_TEST_TOKENS = 64
 MODEL_MSE = 1e-2
 MODULE_MSE = 1e-8
+
+
+@pytest.fixture(autouse=True)
+def _collect_cyclic_garbage():
+    """Collect reference cycles left by completed tests.
+
+    Offloaded modules wrap ``forward`` with a bound method, so their module graph
+    contains reference cycles. Reference counting alone cannot free those tensors,
+    and several GB can stay alive between tests on small GPUs. Collecting only
+    generations 0 and 1 reclaims the cycles created by the test without scanning
+    the whole heap.
+    """
+    yield
+    if torch.accelerator.is_available():
+        gc.collect(1)
+
+
 CONFIG_OVERRIDES = {
-    "deepseek_ocr2": {"num_experts_per_tok": 16},
-    "deepseek_v3": {"hidden_size": 512, "moe_intermediate_size": 1024},
+    # Default configs for several MoE families allocate multi-gigabyte expert
+    # tensors, which cannot fit on consumer GPUs. Reduce width and expert count
+    # for every family so each case stays small on its own.
+    "minimax_m2": {
+        "hidden_size": 512,
+        "intermediate_size": 256,
+        "num_local_experts": 8,
+        "num_experts_per_tok": 2,
+    },
+    "glm4_moe": {
+        "hidden_size": 256,
+        "moe_intermediate_size": 256,
+        "n_routed_experts": 8,
+        "num_experts_per_tok": 2,
+    },
+    "minimax": {
+        "hidden_size": 256,
+        "intermediate_size": 256,
+        "num_local_experts": 8,
+        "num_experts_per_tok": 2,
+    },
+    "mixtral": {
+        "hidden_size": 256,
+        "intermediate_size": 256,
+        "num_local_experts": 8,
+        "num_experts_per_tok": 2,
+    },
+    "phimoe": {
+        "hidden_size": 256,
+        "intermediate_size": 256,
+        "num_local_experts": 8,
+        "num_experts_per_tok": 2,
+    },
+    "qwen3_next": {
+        "hidden_size": 256,
+        "moe_intermediate_size": 256,
+        "num_experts": 8,
+        "num_experts_per_tok": 2,
+        "shared_expert_intermediate_size": 256,
+    },
+    "deepseek_ocr2": {
+        "hidden_size": 256,
+        "moe_intermediate_size": 256,
+        "n_routed_experts": 8,
+        "num_experts_per_tok": 2,
+    },
+    "granitemoe": {
+        "hidden_size": 256,
+        "intermediate_size": 256,
+        "num_local_experts": 8,
+        "num_experts_per_tok": 2,
+    },
+    "flex_olmo": {
+        "hidden_size": 256,
+        "intermediate_size": 256,
+        "num_experts": 8,
+        "num_experts_per_tok": 2,
+    },
+    "laguna": {
+        "hidden_size": 256,
+        "moe_intermediate_size": 256,
+        "num_experts": 8,
+        "num_experts_per_tok": 2,
+        "shared_expert_intermediate_size": 256,
+    },
+    "olmoe": {
+        "hidden_size": 256,
+        "intermediate_size": 256,
+        "num_experts": 8,
+        "num_experts_per_tok": 2,
+    },
+    "exaone_moe": {
+        "hidden_size": 256,
+        "moe_intermediate_size": 256,
+        "num_experts": 8,
+        "num_experts_per_tok": 2,
+    },
+    "qwen3_5_moe": {
+        "hidden_size": 256,
+        "moe_intermediate_size": 256,
+        "num_experts": 8,
+        "num_experts_per_tok": 2,
+        "shared_expert_intermediate_size": 256,
+    },
+    "afmoe": {
+        "hidden_size": 256,
+        "moe_intermediate_size": 256,
+        "num_experts": 8,
+        "num_experts_per_tok": 2,
+    },
+    "glm4_moe_lite": {
+        "hidden_size": 256,
+        "moe_intermediate_size": 256,
+        "n_routed_experts": 8,
+        "num_experts_per_tok": 2,
+    },
+    "qwen2_moe": {
+        "hidden_size": 256,
+        "moe_intermediate_size": 256,
+        "num_experts": 8,
+        "num_experts_per_tok": 2,
+    },
+    "qwen3_moe": {
+        "hidden_size": 256,
+        "moe_intermediate_size": 256,
+        "num_local_experts": 8,
+        "num_experts_per_tok": 2,
+    },
+    "qwen3_vl_moe": {
+        "hidden_size": 256,
+        "moe_intermediate_size": 256,
+        "num_local_experts": 8,
+        "num_experts_per_tok": 2,
+    },
+    "deepseek_v3": {
+        "hidden_size": 256,
+        "moe_intermediate_size": 256,
+        "n_routed_experts": 8,
+        "num_experts_per_tok": 2,
+    },
     "cohere2_moe": {"hidden_size": 256, "intermediate_size": 256},
-    "gemma4": {"num_experts": 16, "top_k_experts": 4, "moe_intermediate_size": 2304},
+    "gemma4": {
+        "hidden_size": 256,
+        "num_experts": 16,
+        "top_k_experts": 4,
+        "moe_intermediate_size": 256,
+    },
     "glm5_next": {
         "hidden_size": 256,
         "moe_intermediate_size": 256,
         "n_routed_experts": 16,
     },
-    "glm_moe_dsa": {"hidden_size": 512},
+    "glm_moe_dsa": {
+        "hidden_size": 256,
+        "moe_intermediate_size": 256,
+        "n_routed_experts": 8,
+        "num_experts_per_tok": 2,
+    },
     "hy_v3": {"hidden_size": 256, "moe_intermediate_size": 256, "num_experts": 16},
     "jamba": {"hidden_size": 256, "intermediate_size": 256, "num_experts": 16},
+    "lfm2_moe": {
+        "hidden_size": 256,
+        "moe_intermediate_size": 256,
+        "num_experts": 8,
+        "num_experts_per_tok": 2,
+    },
+    "mellum": {
+        "hidden_size": 256,
+        "moe_intermediate_size": 256,
+        "num_local_experts": 8,
+        "num_experts_per_tok": 2,
+    },
+    "openai_privacy_filter": {
+        "hidden_size": 256,
+        "intermediate_size": 256,
+        "num_local_experts": 8,
+        "num_experts_per_tok": 2,
+    },
     "nemotron_h": {"hidden_size": 32, "moe_intermediate_size": 64},
     "deepseek_v4": {
         "hidden_size": 512,
