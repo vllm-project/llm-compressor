@@ -161,13 +161,34 @@ def calculate_candidate_scale(
             (q_max - q_min) * 0.5
         )
     else:
-        scale = (max_value - min_value) / (q_max - q_min)
+        # calculate_qparams subtracts in the observed dtype before dividing
+        span = round_fp32_as_dtype(max_value - min_value, COMPUTE_DTYPE)
+        scale = tldevice.div_rn(span, q_max - q_min)
     scale = round_candidate_scale(
         scale, SCALE_ROUND_TYPE=SCALE_ROUND_TYPE, QUANT_TYPE=QUANT_TYPE
     )
     if SCALE_ROUND_TYPE == _TRITON_FP32:
         return round_fp32_as_dtype(scale, COMPUTE_DTYPE)
     return scale
+
+
+@triton.jit
+def calculate_candidate_zero_point(
+    min_value,
+    scale,
+    q_min,
+    q_max,
+    COMPUTE_DTYPE: tl.constexpr,
+):
+    """Derive an asymmetric zero point for a candidate range.
+
+    Follows ``calculate_qparams``: ``q_min - min / scale`` with each step rounded
+    to the observed dtype, then clamped and rounded half to even.
+    """
+    zero_point = round_fp32_as_dtype(tldevice.div_rn(min_value, scale), COMPUTE_DTYPE)
+    zero_point = round_fp32_as_dtype(q_min - zero_point, COMPUTE_DTYPE)
+    zero_point = tl.clamp(zero_point, q_min, q_max)
+    return tldevice.rint(zero_point)
 
 
 @triton.jit

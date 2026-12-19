@@ -19,6 +19,7 @@ from llmcompressor.observers.base import MinMaxTuple
 from llmcompressor.utils.triton_utils import (
     TritonDType,
     calculate_candidate_scale,
+    calculate_candidate_zero_point,
     calculate_observer_error,
     observer_triton_req,
     quantize_dequantize,
@@ -243,17 +244,10 @@ def _grid_search_observer_triton(
 
     min_val = torch.amin(observed, dim=(0, -1)) * expand
     max_val = torch.amax(observed, dim=(0, -1)) * expand
-    qparam_args = (
-        args.model_copy(update={"scale_dtype": None})
-        if args.scale_dtype is not None
-        else args
-    )
-    _, zp_base = calculate_qparams(min_val, max_val, qparam_args, None)
     min_base = torch.minimum(min_val, torch.zeros_like(min_val))
     min_base = min_base.reshape(-1).contiguous()
     max_base = torch.maximum(max_val, torch.zeros_like(max_val))
     max_base = max_base.reshape(-1).contiguous()
-    zp_base = zp_base.reshape(-1).to(torch.float32).contiguous()
 
     observed = observed.contiguous().reshape(observed.shape[0], -1, observed.shape[-1])
     num_observations, num_qparams, group_size = observed.shape
@@ -313,7 +307,6 @@ def _grid_search_observer_triton(
             observed,
             min_base,
             max_base,
-            zp_base,
             importance_weights,
             group_absmax,
             best_step,
@@ -354,7 +347,6 @@ def _grid_search_observer_triton(
             observed,
             min_base,
             max_base,
-            zp_base,
             importance_weights,
             group_absmax,
             partial_errors,
@@ -398,7 +390,6 @@ def _grid_search_observer_triton_packed_kernel(
     observed_ptr,
     min_base_ptr,
     max_base_ptr,
-    zp_base_ptr,
     importance_ptr,
     group_absmax_ptr,
     best_step_ptr,
@@ -448,7 +439,6 @@ def _grid_search_observer_triton_packed_kernel(
     max_base = tl.load(max_base_ptr + qparams, mask=qparam_mask, other=0.0).to(
         tl.float32
     )
-    zp = tl.load(zp_base_ptr + qparams, mask=qparam_mask, other=0.0).to(tl.float32)
     if HAS_IMPORTANCE:
         importance = tl.load(
             importance_ptr + qparams[:, None] * group_size + group_idx[None, :],
@@ -483,6 +473,18 @@ def _grid_search_observer_triton_packed_kernel(
                 COMPUTE_DTYPE=OBSERVED_DTYPE,
             )
             scale = tl.maximum(scale, scale_eps)
+            if HAS_ZP:
+                # The zero point is recomputed per candidate, as eager does;
+                # rounding in the observed dtype can move it between candidates.
+                zp = calculate_candidate_zero_point(
+                    candidate_min,
+                    scale,
+                    q_min,
+                    q_max,
+                    COMPUTE_DTYPE=OBSERVED_DTYPE,
+                )
+            else:
+                zp = tl.zeros((TILE_QPARAMS,), tl.float32)
             quantized = quantize_dequantize(
                 values,
                 scale[:, None],
@@ -541,7 +543,6 @@ def _grid_search_observer_triton_split_kernel(
     observed_ptr,
     min_base_ptr,
     max_base_ptr,
-    zp_base_ptr,
     importance_ptr,
     group_absmax_ptr,
     partial_error_ptr,
@@ -589,7 +590,6 @@ def _grid_search_observer_triton_split_kernel(
     max_base = tl.load(max_base_ptr + qparam, mask=qparam_mask, other=0.0).to(
         tl.float32
     )
-    zp = tl.load(zp_base_ptr + qparam, mask=qparam_mask, other=0.0).to(tl.float32)
     if HAS_IMPORTANCE:
         importance = tl.load(
             importance_ptr + qparam * group_size + group_idx,
@@ -622,6 +622,18 @@ def _grid_search_observer_triton_split_kernel(
             COMPUTE_DTYPE=OBSERVED_DTYPE,
         )
         scale = tl.maximum(scale, scale_eps)
+        if HAS_ZP:
+            # The zero point is recomputed per candidate, as eager does;
+            # rounding in the observed dtype can move it between candidates.
+            zp = calculate_candidate_zero_point(
+                candidate_min,
+                scale,
+                q_min,
+                q_max,
+                COMPUTE_DTYPE=OBSERVED_DTYPE,
+            )
+        else:
+            zp = 0.0
         quantized = quantize_dequantize(
             values,
             scale,
