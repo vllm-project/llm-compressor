@@ -138,6 +138,8 @@ class CodebookIMatrixObserver(_CodebookObserver):
             if not isinstance(x, torch.Tensor) or x.numel() == 0:
                 return
             x = x.detach().to(dtype=IMATRIX_PRECISION)
+            if x.ndim == 1:
+                x = x.unsqueeze(0)
             if x.shape[-1] != in_features:
                 raise ValueError(
                     "codebook_imatrix input width does not match weight: "

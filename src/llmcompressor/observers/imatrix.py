@@ -146,6 +146,9 @@ class IMatrixMSEObserver(Observer):
                 return
 
             x_f = x.detach().to(IMATRIX_PRECISION)
+            # An empty reduction dimension list would sum across channels.
+            if x_f.ndim == 1:
+                x_f = x_f.unsqueeze(0)
             device = x_f.device
             n_tokens = math.prod(x_f.shape[:-1])
             token_sum = x_f.pow(2).sum(dim=list(range(x_f.dim() - 1)))
