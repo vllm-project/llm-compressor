@@ -24,7 +24,7 @@ from compressed_tensors.base import (
     QUANTIZATION_METHOD_NAME,
 )
 from compressed_tensors.distributed import is_distributed
-from compressed_tensors.offload import set_onload_device
+from compressed_tensors.offload.store import from_offloaded_model, get_store
 from compressed_tensors.utils import getattr_chain, match_named_modules
 from loguru import logger
 from torch.utils.data import DataLoader
@@ -52,7 +52,6 @@ from llmcompressor.transformers.compression.mtp import (
     has_mtp_in_checkpoint,
     validate_mtp_copy_source,
 )
-from llmcompressor.utils.dev import get_main_device
 from llmcompressor.utils.helpers import (
     disable_hf_kernels,
     use_eager_attention,
@@ -316,14 +315,16 @@ class Oneshot:
             )
             linearize_moe(self.model)
 
-        # Dispatch real weights once; meta conversion retains these caches on sources.
-        set_onload_device(self.model, get_main_device())
-        restructure_handler = RestructureHandler(
+        # Move every tensor into the store, leaving a single meta module tree. From
+        # here on, tensors are only real within `store.onload` scopes.
+        store = get_store(self.model) or from_offloaded_model(self.model)
+
+        # Restructure once, on meta. Restructured tensors are derived lazily.
+        self.model = RestructureHandler(
             self.model,
+            store,
             layerwise_decompression=self.dataset_args.layerwise_decompression,
-        )
-        restructure_handler.convert_model_to_meta()
-        restructure_handler.apply_restructuring()
+        ).apply_restructuring()
 
         # (Helen INFERENG-661): validate recipe modifiers before initialization
         # Apply calibration contexts for the entire calibration process
@@ -362,7 +363,7 @@ class Oneshot:
                 self.model,
                 calibration_dataloader,
                 session.state.dataset_args,
-                restructure_handler=restructure_handler,
+                store=store,
             )
 
         session.finalize()

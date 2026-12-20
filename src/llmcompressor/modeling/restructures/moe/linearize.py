@@ -3,7 +3,12 @@ from functools import wraps
 
 import torch
 import tqdm
-from compressed_tensors.offload import disable_offloading, get_cache_init_kwargs
+from compressed_tensors.offload import (
+    disable_offloading,
+    get_cache_init_kwargs,
+    offload_module,
+)
+from compressed_tensors.offload.store import TensorStore
 from compressed_tensors.utils import patch_attr
 from loguru import logger
 from transformers import (
@@ -19,8 +24,8 @@ from transformers.monkey_patching import clear_patch_mapping, register_patch_map
 
 from llmcompressor.modeling.restructures.base import (
     ModuleRestructure,
+    derive_module,
     replace_module_references,
-    transfer_module_state,
 )
 from llmcompressor.modeling.restructures.decompression import DecompressionRestructure
 from llmcompressor.modeling.restructures.moe.helpers import FusedExpertsProtocol
@@ -154,8 +159,6 @@ def linearize_moe(model: PreTrainedModel):
         "https://docs.vllm.ai/projects/llm-compressor/en/latest/developer-tutorials/add-moe-support"  # noqa: E501
     )
 
-    from llmcompressor.modeling.restructures.offload import subgraph_offload_modules
-
     # The standalone path owns dispatch; the converters only restructure tensors.
     # Process one experts tree at a time, leaving other layers offloaded.
     for _, module in non_linearized_moes:
@@ -165,7 +168,8 @@ def linearize_moe(model: PreTrainedModel):
                 module, getattr(model, "config", None)
             )
         if str(offload_kwargs["offload_device"]) != "meta":
-            subgraph_offload_modules(dict(target.named_modules()), {"": offload_kwargs})
+            for submodule in target.modules():
+                offload_module(submodule, **offload_kwargs)
         model = replace_module_references(model, module, target)
     return model
 
@@ -173,37 +177,19 @@ def linearize_moe(model: PreTrainedModel):
 class MoELinearizationRestructure(ModuleRestructure):
     """Linearize supported MoE trees independently of recipe quantization targets.
 
-    Conversion requires dense tensors, so linearization decompresses its own source
-    tree on both the meta model and the onloaded real source.
+    Linearized experts are described as a single derivation from the fused experts
+    tensors, so the fused tensors are onloaded (and decompressed) once per scope.
+    All modules of one experts block must be onloaded in the same scope.
     """
 
-    def restructure_targets(
-        self,
-        model: torch.nn.Module,
-        mapping: dict[torch.nn.Module, dict],
-    ) -> torch.nn.Module:
-        self.config = getattr(model, "config", None)
+    def apply(self, model: torch.nn.Module, store: TensorStore) -> torch.nn.Module:
+        config = getattr(model, "config", None)
         for _, module in get_non_linearized_moes(model):
-            target = self._linearize(module, self.config)
-            entry = mapping[module]
-            entry["restructures"].append(self)
-            # Linearization consumes the entire original experts tree.
-            for old in module.modules():
-                mapping.pop(old, None)
-            mapping[target] = entry
+            target = derive_module(
+                store, module, lambda source: self._linearize(source, config)
+            )
             model = replace_module_references(model, module, target)
         return model
-
-    def restructure_and_transfer_sources(self, targets, device, offload_kwargs):
-        for target, entry in targets.items():
-            source = entry["source"]
-            converted = self._linearize(source, self.config)
-            for name, module in converted.named_modules():
-                transfer_module_state(target.get_submodule(name), module)
-            for child in source.modules():
-                child._parameters.clear()
-                child._buffers.clear()
-            del entry["source"]
 
     @staticmethod
     def _linearize(source, config):

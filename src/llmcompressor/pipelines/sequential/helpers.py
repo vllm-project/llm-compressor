@@ -1,7 +1,7 @@
 import contextlib
 import enum
 import inspect
-from collections import UserDict, deque
+from collections import UserDict, defaultdict, deque
 from dataclasses import dataclass
 from functools import wraps
 from types import FunctionType, MethodType
@@ -11,6 +11,7 @@ import torch
 from compressed_tensors.compressors import compress_module
 from compressed_tensors.distributed import is_distributed, replace_module_parallel
 from compressed_tensors.offload import disable_onloading
+from compressed_tensors.offload.store import Derived, DerivedOutput, TensorStore
 from compressed_tensors.quantization import QuantizationStatus
 from compressed_tensors.quantization.lifecycle.initialize import _is_attention_module
 from compressed_tensors.quantization.utils import is_module_quantized
@@ -26,9 +27,6 @@ from transformers import PreTrainedModel
 from transformers.configuration_utils import PretrainedConfig
 from transformers.utils import ModelOutput
 
-from llmcompressor.modeling.restructures.moe.linearize import (
-    MoELinearizationRestructure,
-)
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.pipelines.sequential.grouping import (
     log_partitions,
@@ -43,7 +41,6 @@ if TYPE_CHECKING:
     from torch.utils.data import DataLoader
 
     from llmcompressor.args.dataset_arguments import DatasetArguments
-    from llmcompressor.modeling.restructures import RestructureHandler
     from llmcompressor.modifiers import Modifier
 
 __all__ = ["trace_subgraphs", "Subgraph", "handle_sequential_oom"]
@@ -200,31 +197,31 @@ def find_modules_outside_graph(model: Module, graph: GraphModule) -> dict[str, M
 def validate_subgraphs(
     model: Module,
     subgraphs: list[Subgraph],
-    restructure_handler: "RestructureHandler",
+    store: TensorStore,
 ) -> None:
-    """Keep lazy MoE trees and fused observer groups within subgraph boundaries."""
-    lazy_moes = [
-        module
-        for module, entry in restructure_handler.mapping.items()
-        if any(
-            isinstance(restructure, MoELinearizationRestructure)
-            for restructure in entry["restructures"]
-        )
-    ]
-    moe_owners = {
-        module: experts for experts in lazy_moes for module in experts.modules()
-    }
+    """Keep derived tensor groups and fused observer groups within subgraphs.
+
+    Tensors derived together (such as all experts of a lazily linearized experts
+    block) are produced by one derivation, so their modules must be onloaded in the
+    same scope to avoid repeating the derivation.
+    """
+    group_modules: dict[Derived, set[Module]] = defaultdict(set)
+    for module in model.modules():
+        for home in store.homes(module).values():
+            if isinstance(home, DerivedOutput):
+                group_modules[home.group].add(module)
+
     for subgraph in subgraphs:
         modules = subgraph.submodule_dict(model)
         module_set = set(modules.values())
-        for name, module in modules.items():
-            experts = moe_owners.get(module)
-            if experts is not None and experts not in module_set:
+        for group, members in group_modules.items():
+            if members & module_set and not members <= module_set:
                 raise ValueError(
-                    "Sequential subgraphs split a lazily linearized experts block. "
-                    "Set lazy_linearization=False to linearize upfront, or select "
-                    "the entire experts block or an enclosing layer."
+                    "Sequential subgraphs split a group of derived tensors, such as a "
+                    "lazily linearized experts block. Set lazy_linearization=False to "
+                    "linearize upfront, or select an enclosing module as the target."
                 )
+        for name, module in modules.items():
             observer = getattr(module, "weight_observer", None)
             if observer is not None:
                 observer.fusion_handler.validate_subgraph(module_set, name)

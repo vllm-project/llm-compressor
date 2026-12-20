@@ -19,12 +19,12 @@ Key components:
 from abc import ABC, abstractmethod
 
 import torch
+from compressed_tensors.offload.store import TensorStore
 from compressed_tensors.registry import RegistryMixin, standardize_lookup_name
 
 from llmcompressor.modeling.restructures.base import (
     ModuleRestructure,
     replace_module_references,
-    transfer_module_state,
 )
 
 __all__ = [
@@ -106,52 +106,46 @@ class CalibrationOffsetNorm(NormCalibrationModule):
 
 
 class OffsetNormRestructure(ModuleRestructure):
-    """Own offset-norm conversion, materialization, and restoration."""
+    """Temporarily convert offset norms, and restore them after calibration.
 
-    def __init__(self):
-        # Own native sources until calibration finishes and they can be restored.
-        self.original_modules: dict[NormCalibrationModule, torch.nn.Module] = {}
+    The converted norm's weight is derived from the original's (``1 + weight``). A
+    finalizer restores the original module, writing ``weight - 1`` back into the
+    original's home, when the converted norm leaves its final onload scope.
+    """
 
-    def restructure_targets(
-        self,
-        model: torch.nn.Module,
-        mapping: dict[torch.nn.Module, dict],
-    ) -> torch.nn.Module:
-        targets = get_norm_calibration_targets(model)
-        for _, original, class_name in targets:
+    def apply(self, model: torch.nn.Module, store: TensorStore) -> torch.nn.Module:
+        for _, original, class_name in get_norm_calibration_targets(model):
             target = NormCalibrationModule.load_from_registry(
                 class_name, original=original
             )
-            entry = mapping.pop(original)
-            entry["restructures"].append(self)
-            mapping[target] = entry
+            dtype = original.weight.dtype
+            store.derive(
+                lambda weight, dtype=dtype: {
+                    "weight": (1.0 + weight.float()).to(dtype)
+                },
+                [store.home(original, "weight")],
+                {"weight": (target, "weight")},
+            )
+            store.add_finalizer(target, self._restorer(model, original))
             model = replace_module_references(model, original, target)
         return model
 
-    def restructure_and_transfer_sources(self, targets, device, offload_kwargs):
-        for target, entry in targets.items():
-            # onload
-            source = entry["source"]
-            # create real source CalibrationOffsetNorm module from source weights
-            converted = type(target)(original=source)
-            transfer_module_state(target, converted)
-            # A shallow-copied holder can have a forward bound to the old meta norm.
-            source.forward = source.forward.__func__.__get__(source)
-            self.original_modules[target] = source
-            del entry["source"]
+    @staticmethod
+    def _restorer(model: torch.nn.Module, original: torch.nn.Module):
+        def restore(target: NormCalibrationModule) -> torch.nn.Module:
+            # `original` is offloaded; give it a real weight to be written back
+            original._parameters["weight"] = torch.nn.Parameter(
+                torch.empty_like(target.weight), requires_grad=False
+            )
+            restored = target.restore(original)
+            replace_module_references(model, target, restored)
+            return restored
 
-    def restore(self, model, modules):
-        for target in modules.values():
-            if target in self.original_modules:
-                original = self.original_modules.pop(target)
-                model = replace_module_references(
-                    model, target, target.restore(original)
-                )
-                # Update subgraph_modules
-                for alias, module in modules.items():
-                    if module is target:
-                        modules[alias] = original
-        return model
+        return restore
+
+
+def _to_standard_norm(weight: torch.Tensor, dtype: torch.dtype):
+    return {"weight": (1.0 + weight.float()).to(dtype)}
 
 
 def get_norm_calibration_targets(

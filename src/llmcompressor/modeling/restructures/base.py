@@ -1,64 +1,31 @@
-"""Restructure interface and direct module-state transfer utilities."""
+"""Restructure interface and helpers for describing restructured tensors lazily."""
 
 from __future__ import annotations
 
+import copy
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 
-import torch
-from torch.nn import Module
+from compressed_tensors.offload.store import TensorStore
+from torch.nn import Module, Parameter
 
 
 class ModuleRestructure(ABC):
-    """Define a conversion on meta targets and their retained real sources.
+    """Restructure the model once, before modifier initialization and tracing.
 
-    Target restructuring runs once, before modifier initialization and tracing.
-    Source restructuring runs for each subgraph after its sources are onloaded.
-    Temporary conversions can implement ``restore`` to recover the native module
-    before offload; permanent conversions inherit the no-op implementation.
+    The model is restructured on meta. Rather than repeating the conversion on real
+    weights for every subgraph, a restructure describes the tensors of the modules
+    it creates as functions of the original tensors (``TensorStore.derive``). The
+    store evaluates those functions when the new modules are onloaded.
+
+    Temporary restructures (such as offset norm conversion) register a finalizer
+    with ``TensorStore.add_finalizer``, which restores the original module when the
+    converted module leaves its final onload scope.
     """
 
     @abstractmethod
-    def restructure_targets(
-        self,
-        model: Module,
-        mapping: dict[Module, dict],
-    ) -> Module:
-        """Restructure the meta model and return its possibly replaced root.
-
-        ``mapping`` is the handler's shared target-to-source dictionary. Register
-        this operation in an entry's ``restructures`` list. A replacement must
-        move its entry to the new target and update any child entries it replaces.
-        """
-
-    @abstractmethod
-    def restructure_and_transfer_sources(
-        self,
-        targets: dict[Module, dict],
-        device: torch.device,
-        offload_kwargs: dict[str, dict],
-    ) -> None:
-        """Restructure onloaded sources and transfer state to initialized targets.
-
-        ``targets`` contains only pending entries registered for this operation.
-        Modify their sources, then transfer direct tensor state into the existing
-        live targets, preserving modifier hooks and target module identities.
-        Delete each entry's ``source`` after transfer; temporary restructures own
-        any sources they retain for restoration. ``offload_kwargs`` carries cache
-        settings keyed by FQN, including settings for newly generated children.
-        """
-
-    def restore(
-        self,
-        model: Module,
-        modules: dict[str, Module],
-    ) -> Module:
-        """Restore temporary conversions within the supplied FQN-to-module dict.
-
-        Update both the model and ``modules`` when replacing a target, so the next
-        offload operates on the restored object. Tensor residency is managed by
-        the pipeline's onload/offload helpers. Return the possibly replaced root.
-        """
-        return model
+    def apply(self, model: Module, store: TensorStore) -> Module:
+        """Restructure the meta model and return its possibly replaced root"""
 
 
 def replace_module_references(model: Module, source: Module, target: Module) -> Module:
@@ -73,30 +40,73 @@ def replace_module_references(model: Module, source: Module, target: Module) -> 
     return model
 
 
-@torch.no_grad()
-def transfer_module_state(
-    target: Module,
-    source: Module,
-) -> None:
-    """Move direct source parameters and buffers onto an initialized target module.
+def derive_module(
+    store: TensorStore,
+    module: Module,
+    convert: Callable[[Module], Module],
+) -> Module:
+    """Convert ``module`` on meta, and describe the converted tensors lazily.
 
-    Sources must already have the target device/dtype. Tensors absent from the
-    source and already materialized target tensors are left unchanged.
+    ``convert`` is the existing module-level conversion (for example decompression
+    or MoE linearization). It runs twice, from the same code: once now on meta to
+    produce the target structure, and once per onload scope on real tensors to
+    produce the target's values. Conversions may be in place or return new modules.
+
+    :param store: store holding the homes of ``module``'s tensors
+    :param module: meta module to convert
+    :param convert: conversion from source module to target module
+    :return: converted (target) module
     """
-    for state_name in ("_parameters", "_buffers"):
-        source_state = getattr(source, state_name)
-        target_state = getattr(target, state_name)
-        for name, current_tensor in target_state.items():
-            value = source_state.pop(name, None)
-            if current_tensor is None or not current_tensor.is_meta or value is None:
-                # Keep real target state; new qparams are materialized separately.
-                continue
-            if current_tensor.shape != value.shape:
-                raise ValueError(
-                    f"Cannot materialize {name}: target shape "
-                    f"{tuple(current_tensor.shape)} differs from source shape "
-                    f"{tuple(value.shape)}"
-                )
-            value.requires_grad_(current_tensor.requires_grad)
-            target_state[name] = value
-        source_state.clear()
+    template = copy.deepcopy(module)  # meta skeleton for rebuilding the source
+    sources = [
+        (prefix, name, home)
+        for prefix, submodule in module.named_modules()
+        for name, home in store.homes(submodule).items()
+    ]
+
+    target = convert(module)
+
+    # slots which conversion removed no longer have a value; slots it created (or
+    # replaced) are described by the derivation below
+    outputs = {}
+    for prefix, submodule in target.named_modules():
+        names = {*submodule._parameters, *submodule._buffers}
+        for name in set(store.homes(submodule)) - names:
+            store.unregister(submodule, name)
+        for name in names:
+            if getattr(submodule, name) is not None and not _is_unchanged(
+                store, submodule, name, sources
+            ):
+                outputs[_join(prefix, name)] = (submodule, name)
+
+    def fn(*tensors):
+        source = copy.deepcopy(template)
+        for (prefix, name, _), tensor in zip(sources, tensors):
+            setattr_tensor(source.get_submodule(prefix), name, tensor)
+        converted = convert(source)
+        return {key: _get_tensor(converted, key) for key in outputs}
+
+    store.derive(fn, [home for *_, home in sources], outputs)
+    return target
+
+
+def setattr_tensor(module: Module, name: str, tensor):
+    if name in module._parameters:
+        current = module._parameters[name]
+        module._parameters[name] = Parameter(tensor, current.requires_grad)
+    else:
+        module._buffers[name] = tensor
+
+
+def _is_unchanged(store, submodule, name, sources) -> bool:
+    home = store.home(submodule, name)
+    return home is not None and any(home is source for *_, source in sources)
+
+
+def _get_tensor(module: Module, key: str):
+    prefix, _, name = key.rpartition(".")
+    return getattr(module.get_submodule(prefix), name)
+
+
+def _join(prefix: str, name: str) -> str:
+    return f"{prefix}.{name}" if prefix else name

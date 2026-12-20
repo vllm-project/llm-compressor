@@ -9,8 +9,9 @@ from llmcompressor.core import active_session
 from llmcompressor.pipelines.registry import CalibrationPipeline
 
 if TYPE_CHECKING:
+    from compressed_tensors.offload.store import TensorStore
+
     from llmcompressor.args.dataset_arguments import DatasetArguments
-    from llmcompressor.modeling.restructures import RestructureHandler
 
 __all__ = ["IndependentPipeline"]
 
@@ -22,7 +23,7 @@ class IndependentPipeline(CalibrationPipeline):
         model: torch.nn.Module,
         dataloader: DataLoader,
         dataset_args: "DatasetArguments",
-        restructure_handler: "RestructureHandler",
+        store: "TensorStore",
         *,
         restore: bool = True,
     ):
@@ -33,7 +34,7 @@ class IndependentPipeline(CalibrationPipeline):
         :param model: model being calibrated
         :param dataloader: loads data for calibration
         :param dataset_args: dataset arguments relevant to pipelines
-        :param restructure_handler: handler prepared before modifier initialization
+        :param store: tensor store holding the homes of the model's tensors
         :param restore: restore temporary conversions in the final child pipeline
         """
         _logger = logger.patch(lambda r: r.update(function="IndependentPipeline"))
@@ -56,7 +57,7 @@ class IndependentPipeline(CalibrationPipeline):
                         model,
                         dataloader,
                         dataset_args,
-                        restructure_handler,
+                        store,
                         restore=restore and is_last,
                     )
 

@@ -2,39 +2,33 @@
 
 import torch
 from compressed_tensors.compressors import decompress_module
+from compressed_tensors.offload.store import TensorStore
 from compressed_tensors.quantization import QuantizationMetadata, QuantizationStatus
 from torch.nn import Embedding, Linear, Module, Parameter
 
 from llmcompressor.modeling.restructures.base import (
     ModuleRestructure,
-    transfer_module_state,
+    derive_module,
 )
 
 
 class DecompressionRestructure(ModuleRestructure):
-    """Decompress input weights on meta, then repeat on their retained real sources."""
+    """Decompress checkpoint modules on meta, deriving dense weights lazily."""
 
-    def restructure_targets(
-        self,
-        model: Module,
-        mapping: dict[Module, dict],
-    ) -> Module:
-        for module in model.modules():
+    def apply(self, model: Module, store: TensorStore) -> Module:
+        for module in list(model.modules()):
             if getattr(module, "quantization_status", None) not in (
                 QuantizationStatus.COMPRESSED,
                 QuantizationStatus.DECOMPRESSED,
             ):
                 continue
-            mapping[module]["restructures"].append(self)
-            self._decompress(module)
+            derive_module(store, module, self._decompress_in_place)
         return model
 
-    def restructure_and_transfer_sources(self, targets, device, offload_kwargs):
-        """Decompress sources, transfer their weights, and release them."""
-        for target, entry in targets.items():
-            self._decompress(entry["source"])
-            transfer_module_state(target, entry["source"])
-            del entry["source"]
+    @classmethod
+    def _decompress_in_place(cls, module: Module) -> Module:
+        cls._decompress(module)
+        return module
 
     @staticmethod
     def _decompress(module: Module) -> None:

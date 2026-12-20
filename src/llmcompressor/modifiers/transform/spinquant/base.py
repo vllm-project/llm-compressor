@@ -1,9 +1,11 @@
+import contextlib
 from collections.abc import Iterable
 from enum import Enum
 from typing import Literal
 
 import torch
 from compressed_tensors import match_modules_set, match_named_modules
+from compressed_tensors.offload.store import get_store
 from compressed_tensors.transform import (
     TransformArgs,
     TransformConfig,
@@ -20,6 +22,7 @@ from llmcompressor.modeling import center_embeddings, fuse_norm_linears
 from llmcompressor.modifiers import Modifier
 from llmcompressor.typing import NamedModules
 from llmcompressor.utils import get_high_precision, untie_word_embeddings
+from llmcompressor.utils.dev import get_main_device
 
 from .mappings import SpinQuantMapping, infer_mapping_from_model
 from .norm_mappings import NormMapping, infer_norm_mapping_from_model
@@ -159,10 +162,15 @@ class SpinQuantModifier(Modifier, use_enum_values=True):
         # untie embeddings to avoid unintended effects of `_center_embeddings`
         untie_word_embeddings(model)
 
-        # needs to happen after the model has been hooked to execute on the GPU
-        # otherwise we're applying weight transforms on CPU
-        self._center_embeddings(model)
-        self._fuse_norms(model)
+        # Weights are offloaded (meta) outside of onload scopes. Edit them within
+        # scopes so that the edits are written back to each tensor's home.
+        store = get_store(model)
+        device = get_main_device()
+        self._center_embeddings(model, store, device)
+        self._fuse_norms(model, store, device)
+
+        # TODO: offline transforms also edit weights, and should be applied per
+        # module within onload scopes by `apply_transform_config`
         apply_transform_config(model, self.transform_config)
 
     def _get_targets(self, model: torch.nn.Module) -> NamedModules:
@@ -173,20 +181,23 @@ class SpinQuantModifier(Modifier, use_enum_values=True):
             for name, module in match_named_modules(model, arg.targets, arg.ignore)
         ]
 
-    def _center_embeddings(self, model: PreTrainedModel):
+    def _center_embeddings(self, model: PreTrainedModel, store, device):
         for _, embedding in match_named_modules(
             model, [self.mappings.embedding], warn_on_fail=True
         ):
-            center_embeddings(embedding)
+            with _onload(store, [embedding], device):
+                center_embeddings(embedding)
 
-    def _fuse_norms(self, model: PreTrainedModel):
+    def _fuse_norms(self, model: PreTrainedModel, store, device):
         for mapping in self.norm_mappings:
             for norm, *linears in match_modules_set(
                 model, (mapping.norm, *mapping.linears)
             ):
                 # match_modules_set returns a list of lists
                 assert len(norm) == 1
-                fuse_norm_linears(norm[0], tree_leaves(linears))
+                linears = tree_leaves(linears)
+                with _onload(store, [norm[0], *linears], device):
+                    fuse_norm_linears(norm[0], linears)
 
     def _create_r1_scheme(self) -> TransformScheme:
         return TransformScheme(
@@ -273,3 +284,8 @@ class SpinQuantModifier(Modifier, use_enum_values=True):
                 ),
             ],
         )
+
+
+def _onload(store, modules, device):
+    """Onload modules if the model's tensors are held by a store"""
+    return store.onload(modules, device) if store else contextlib.nullcontext()
