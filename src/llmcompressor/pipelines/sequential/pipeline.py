@@ -2,22 +2,16 @@ from __future__ import annotations
 
 import contextlib
 import warnings
-from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Iterator
 
 import torch
+from compressed_tensors.offload.store import TensorStore
 from loguru import logger
 from torch.utils.data.dataloader import DataLoader
 from tqdm import tqdm
 
 from llmcompressor.core import LifecycleCallbacks, active_session
-from llmcompressor.modeling.restructures import RestructureHandler
-from llmcompressor.modeling.restructures.offload import (
-    _submit_subgraph_staging,
-    onload_and_restructure_modules,
-    subgraph_offload_modules,
-    subgraph_stage_modules,
-)
+from llmcompressor.modifiers.quantization.calibration import register_qparam_homes
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.pipelines.cache import IntermediatesCache
 from llmcompressor.pipelines.registry import CalibrationPipeline
@@ -68,7 +62,7 @@ class SequentialPipeline(CalibrationPipeline):
         model: torch.nn.Module,
         dataloader: DataLoader,
         dataset_args: "DatasetArguments",
-        restructure_handler: RestructureHandler,
+        store: TensorStore,
         *,
         restore: bool = True,
     ):
@@ -94,8 +88,8 @@ class SequentialPipeline(CalibrationPipeline):
         :param model: model being calibrated
         :param dataloader: loads data for calibration
         :param dataset_args: dataset arguments relevant to pipelines
-        :param restructure_handler: handler prepared before modifier initialization
-        :param restore: restore temporary conversions before offloading each subgraph
+        :param store: tensor store holding the homes of the model's tensors
+        :param restore: restore temporary conversions when each subgraph is offloaded
         """
         _logger = logger.patch(lambda r: r.update(function="SequentialPipeline"))
 
@@ -125,12 +119,15 @@ class SequentialPipeline(CalibrationPipeline):
                 stacklevel=2,
             )
 
+        # qparams were created on meta during modifier initialization
+        register_qparam_homes(model, store)
+
         # Layerwise meta tracing leaves at least the root outside subgraphs; keep
         # its direct state and other persistent modules onloaded across calibration.
-        # A whole-model subgraph already owns the root; empty mappings are a no-op.
         # Onload before partitioning so the auto planner accounts for this memory.
-        persistent_offload_kwargs = onload_and_restructure_modules(
-            persistent_modules, restructure_handler, onload_device
+        persistent_scope = contextlib.ExitStack()
+        persistent_scope.enter_context(
+            store.onload(persistent_modules.values(), onload_device, finalize=restore)
         )
 
         LifecycleCallbacks.calibration_start()
@@ -146,10 +143,12 @@ class SequentialPipeline(CalibrationPipeline):
             modifiers,
             dataset_args,
         )
-        validate_subgraphs(model, subgraphs, restructure_handler)
+        validate_subgraphs(model, subgraphs, store)
         num_subgraphs = len(subgraphs)
 
         with contextlib.ExitStack() as stack:
+            # exits last: persistent modules are offloaded after calibration ends
+            stack.enter_context(persistent_scope)
             stack.enter_context(calibration_forward_context(model))
             stack.enter_context(DisableQuantization(model))
             # prepare intermediates cache
@@ -187,43 +186,11 @@ class SequentialPipeline(CalibrationPipeline):
             else:
                 session.state.loss_masks = None
 
-            stage_weights_in_pinned_memory = getattr(
-                dataset_args, "stage_weights_in_pinned_memory", False
-            )
-
-            # A single worker preserves staging order and bounds staged memory.
-            stage_executor = stack.enter_context(ThreadPoolExecutor(max_workers=1))
-
-            # Prefetch first subgraph modules
-            next_subgraph_modules = subgraphs[0].submodule_dict(model)
-            prefetched_staging = _submit_subgraph_staging(
-                stage_executor,
-                next_subgraph_modules,
-                {},
-                restructure_handler,
-                stage_weights_in_pinned_memory,
-            )
+            pin_memory = getattr(dataset_args, "stage_weights_in_pinned_memory", False)
+            store.prefetch(subgraphs[0].submodules(model), pin_memory=pin_memory)
 
             for subgraph_index, subgraph in enumerate(subgraphs):
                 subgraph_modules = subgraph.submodule_dict(model)
-                if prefetched_staging is None:
-                    subgraph_stage_modules(
-                        subgraph_modules,
-                        restructure_handler,
-                        pin_memory=stage_weights_in_pinned_memory,
-                    )
-                    warnings.warn(
-                        "Subgraph prefetching failed for subgraphs "
-                        f"{subgraph_index - 1} to {subgraph_index}. "
-                        "This may be due to overlapping modules between subgraphs. ",
-                        UserWarning,
-                        stacklevel=2,
-                    )
-                else:
-                    _, stage_future = prefetched_staging
-                    # block until stage complete
-                    stage_future.result()
-                prefetched_staging = None
 
                 # prepare tqdm description texts
                 calib_desc = f"({subgraph_index + 1}/{num_subgraphs}): Calibrating"
@@ -231,101 +198,101 @@ class SequentialPipeline(CalibrationPipeline):
 
                 # whether a downstream subgraph still needs this subgraph's outputs
                 has_next_subgraph = subgraph_index < num_subgraphs - 1
-
-                # reduce memory movement by keeping modules onloaded
                 num_batches = len(dataloader)
-
-                # Submit the next subgraph's staging before onloading the
-                # current subgraph so staging can overlap with onload work.
-                if subgraph_index + 1 < num_subgraphs:
-                    next_subgraph_modules = subgraphs[
-                        subgraph_index + 1
-                    ].submodule_dict(model)
-                    prefetched_staging = _submit_subgraph_staging(
-                        stage_executor,
-                        next_subgraph_modules,
-                        subgraph_modules,
-                        restructure_handler,
-                        stage_weights_in_pinned_memory,
-                    )
 
                 #######################
                 ### START OF ONLOAD ###
                 #######################
-                offload_kwargs = onload_and_restructure_modules(
-                    subgraph_modules, restructure_handler, onload_device
-                )
-
-                # do a preliminary pass to trigger modifier hooks
-                for batch_idx, inputs in _get_batches(
-                    activations,
-                    num_batches,
-                    subgraph.input_names,
-                    calib_desc,
+                # Onload resolves each tensor's home: stored tensors are read,
+                # restructured tensors are derived, new qparams are initialized.
+                # On exit, temporary restructures are restored (if `restore`) and
+                # every tensor is written back to its home.
+                with store.onload(
+                    subgraph_modules.values(), onload_device, finalize=restore
                 ):
-                    session.state.current_batch_idx = batch_idx
-                    outputs = subgraph.forward(model, **inputs)
+                    # overlap staging the next subgraph with calibrating this one
+                    if has_next_subgraph:
+                        store.prefetch(
+                            subgraphs[subgraph_index + 1].submodules(model),
+                            pin_memory=pin_memory,
+                        )
+                    # do a preliminary pass to trigger modifier hooks
+                    for batch_idx, inputs in _get_batches(
+                        activations,
+                        num_batches,
+                        subgraph.input_names,
+                        calib_desc,
+                    ):
+                        session.state.current_batch_idx = batch_idx
+                        outputs = subgraph.forward(model, **inputs)
 
-                    # update activations immediately only when no pass 2
-                    # is needed; otherwise defer to after pass 2
-                    if not dataset_args.propagate_error:
-                        if not dataset_args.log_sequential_error and has_next_subgraph:
-                            activations.update(batch_idx, outputs)
-                            activations.delete(batch_idx, subgraph.consumed_names)
-
-                    if seq_error_cache is not None and has_next_subgraph:
-                        seq_error_cache.update(batch_idx, outputs)
-
-                # For the last subgraph its outputs are not cached (no next
-                # layer to feed), so the cache holds stale inputs rather than
-                # outputs. Clear state so AutoRound falls back to
-                # collect_reference instead of using wrong tensors as fp_ref.
-                if not has_next_subgraph:
-                    session.state.sequential_activations = None
-
-                LifecycleCallbacks.sequential_epoch_end(subgraph_modules)
-
-                if dataset_args.propagate_error or dataset_args.log_sequential_error:
-                    # this pass does not trigger modifier hooks; it captures
-                    # outputs of compressed modules (for propagate_error) and/or
-                    # per-batch signal/noise power for SQNR (for
-                    # log_sequential_error)
-                    batch_powers: list[tuple[float, float]] = []
-                    with HooksMixin.disable_hooks():
-                        for batch_idx, inputs in _get_batches(
-                            activations, num_batches, subgraph.input_names, prop_desc
-                        ):
-                            output = subgraph.forward(model, **inputs)
-                            if dataset_args.propagate_error and has_next_subgraph:
-                                activations.update(batch_idx, output)
+                        # update activations immediately only when no pass 2
+                        # is needed; otherwise defer to after pass 2
+                        if not dataset_args.propagate_error:
+                            if (
+                                not dataset_args.log_sequential_error
+                                and has_next_subgraph
+                            ):
+                                activations.update(batch_idx, outputs)
                                 activations.delete(batch_idx, subgraph.consumed_names)
 
-                            if seq_error_cache is not None and has_next_subgraph:
-                                batch_power = process_batch_error(
-                                    seq_error_cache,
-                                    activations,
-                                    batch_idx,
-                                    output,
-                                    dataset_args.propagate_error,
-                                    subgraph.consumed_names,
-                                )
-                                if batch_power is not None:
-                                    batch_powers.append(batch_power)
+                        if seq_error_cache is not None and has_next_subgraph:
+                            seq_error_cache.update(batch_idx, outputs)
 
-                    if batch_powers:
-                        sqnr = compute_subgraph_sqnr(batch_powers)
-                        _logger.log(
-                            "METRIC",
-                            f"subgraph {subgraph_index + 1}/{num_subgraphs} | "
-                            f"sequential error (SQNR dB): {sqnr:.2f}",
-                        )
-                # Repack weights before offloading the subgraph's tensors.
-                if dataset_args.layerwise_compression:
-                    compress_subgraph_modules(subgraph_modules)
+                    # For the last subgraph its outputs are not cached (no next
+                    # layer to feed), so the cache holds stale inputs rather than
+                    # outputs. Clear state so AutoRound falls back to
+                    # collect_reference instead of using wrong tensors as fp_ref.
+                    if not has_next_subgraph:
+                        session.state.sequential_activations = None
 
-                if restore:
-                    restructure_handler.restore_modules(subgraph_modules)
-                subgraph_offload_modules(subgraph_modules, offload_kwargs)
+                    LifecycleCallbacks.sequential_epoch_end(subgraph_modules)
+
+                    if (
+                        dataset_args.propagate_error
+                        or dataset_args.log_sequential_error
+                    ):
+                        # this pass does not trigger modifier hooks; it captures
+                        # outputs of compressed modules (for propagate_error) and/or
+                        # per-batch signal/noise power for SQNR (for
+                        # log_sequential_error)
+                        batch_powers: list[tuple[float, float]] = []
+                        with HooksMixin.disable_hooks():
+                            for batch_idx, inputs in _get_batches(
+                                activations,
+                                num_batches,
+                                subgraph.input_names,
+                                prop_desc,
+                            ):
+                                output = subgraph.forward(model, **inputs)
+                                if dataset_args.propagate_error and has_next_subgraph:
+                                    activations.update(batch_idx, output)
+                                    activations.delete(
+                                        batch_idx, subgraph.consumed_names
+                                    )
+
+                                if seq_error_cache is not None and has_next_subgraph:
+                                    batch_power = process_batch_error(
+                                        seq_error_cache,
+                                        activations,
+                                        batch_idx,
+                                        output,
+                                        dataset_args.propagate_error,
+                                        subgraph.consumed_names,
+                                    )
+                                    if batch_power is not None:
+                                        batch_powers.append(batch_power)
+
+                        if batch_powers:
+                            sqnr = compute_subgraph_sqnr(batch_powers)
+                            _logger.log(
+                                "METRIC",
+                                f"subgraph {subgraph_index + 1}/{num_subgraphs} | "
+                                f"sequential error (SQNR dB): {sqnr:.2f}",
+                            )
+                    # Repack weights before offloading the subgraph's tensors.
+                    if dataset_args.layerwise_compression:
+                        compress_subgraph_modules(subgraph_modules)
                 #######################
                 #### END OF ONLOAD ####
                 #######################
@@ -334,9 +301,3 @@ class SequentialPipeline(CalibrationPipeline):
             LifecycleCallbacks.calibration_end()
             if dataset_args.layerwise_compression:
                 compress_subgraph_modules(persistent_modules)
-
-            # Restore temporary conversions that weren't part of a traced subgraph,
-            # such as persistent modules.
-            if restore:
-                restructure_handler.restore_modules(persistent_modules)
-            subgraph_offload_modules(persistent_modules, persistent_offload_kwargs)

@@ -3,6 +3,7 @@ from itertools import product
 from typing import Any
 
 import torch
+from compressed_tensors.offload.store import Init, TensorStore
 from compressed_tensors.quantization import (
     DynamicType,
     QuantizationArgs,
@@ -20,7 +21,7 @@ from llmcompressor.observers import Observer
 from llmcompressor.observers.base import ObserverKwargs
 
 __all__ = [
-    "materialize_qparams",
+    "register_qparam_homes",
     "initialize_observer",
     "observe",
     "update_qparams",
@@ -35,29 +36,28 @@ __all__ = [
 ]
 
 
-@torch.no_grad()
-def materialize_qparams(module: Module, device: torch.device) -> None:
-    """Fill remaining meta qparams after checkpoint state has been transferred.
+def register_qparam_homes(model: Module, store: TensorStore) -> None:
+    """Describe qparams created on meta (during modifier initialization) with
+    ``Init`` homes, so that they are created on their first onload.
 
-    Only direct parameters are considered; future subgraphs must stay on meta.
-    Preserve initialized tensor identities, aliases, and custom attributes.
+    TODO: register these homes where qparams are created, in compressed-tensors'
+    ``initialize_module_for_quantization``, rather than matching parameter names.
     """
-    for name, current_tensor in module.named_parameters(recurse=False):
-        base_name, _, suffix = name.partition("_")
-        if (
-            base_name not in ("input", "weight", "output", "q", "k", "v")
-            or suffix not in ("scale", "global_scale", "zero_point", "codebook")
-            or not current_tensor.is_meta
-        ):
-            continue
-        value = torch.nn.Parameter(
-            torch.full_like(
-                current_tensor, 1 if name.endswith("_scale") else 0, device=device
-            ),
-            requires_grad=current_tensor.requires_grad,
-        )
-        value.__dict__ = current_tensor.__dict__.copy()
-        torch.utils.swap_tensors(current_tensor, value)
+    for module in model.modules():
+        for name, current_tensor in module.named_parameters(recurse=False):
+            base_name, _, suffix = name.partition("_")
+            if (
+                base_name not in ("input", "weight", "output", "q", "k", "v")
+                or suffix not in ("scale", "global_scale", "zero_point", "codebook")
+                or not current_tensor.is_meta
+                or store.home(module, name) is not None
+            ):
+                continue
+            fill = 1 if name.endswith("_scale") else 0
+            home = Init(
+                shape=current_tensor.shape, dtype=current_tensor.dtype, fill=fill
+            )
+            store.register(module, name, home)
 
 
 def initialize_observer(

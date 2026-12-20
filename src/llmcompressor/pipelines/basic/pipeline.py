@@ -1,10 +1,10 @@
 from dataclasses import replace
 
 import torch
+from compressed_tensors.offload.store import TensorStore
 from torch.utils.data.dataloader import DataLoader
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
-from llmcompressor.modeling.restructures import RestructureHandler
 from llmcompressor.pipelines.registry import CalibrationPipeline
 from llmcompressor.pipelines.sequential import SequentialPipeline
 
@@ -18,7 +18,7 @@ class BasicPipeline(CalibrationPipeline):
         model: torch.nn.Module,
         dataloader: DataLoader,
         dataset_args: DatasetArguments | None,
-        restructure_handler: RestructureHandler,
+        store: TensorStore,
         *,
         restore: bool = True,
     ):
@@ -31,7 +31,7 @@ class BasicPipeline(CalibrationPipeline):
         :param model: model being calibrated
         :param dataloader: loads data for calibration
         :param dataset_args: dataset arguments relevant to pipelines
-        :param restructure_handler: handler prepared before modifier initialization
+        :param store: tensor store holding the homes of the model's tensors
         :param restore: restore temporary module conversions after calibration
         """
         dataset_args = replace(
@@ -41,15 +41,13 @@ class BasicPipeline(CalibrationPipeline):
             propagate_error=False,
             log_sequential_error=False,
         )
-        SequentialPipeline()(
-            model, dataloader, dataset_args, restructure_handler, restore=restore
-        )
+        SequentialPipeline()(model, dataloader, dataset_args, store, restore=restore)
 
 
 def run_calibration(
     model: torch.nn.Module,
     dataloader: DataLoader,
-    restructure_handler: RestructureHandler,
+    store: TensorStore,
 ):
     pipeline = BasicPipeline()
-    pipeline(model, dataloader, None, restructure_handler)
+    pipeline(model, dataloader, None, store)

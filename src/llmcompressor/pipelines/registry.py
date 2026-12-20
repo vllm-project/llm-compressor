@@ -9,8 +9,9 @@ from torch.utils.data.dataloader import DataLoader
 from llmcompressor.modifiers import Modifier
 
 if TYPE_CHECKING:
+    from compressed_tensors.offload.store import TensorStore
+
     from llmcompressor.args.dataset_arguments import DatasetArguments
-    from llmcompressor.modeling.restructures import RestructureHandler
 
 __all__ = ["CalibrationPipeline"]
 
@@ -22,7 +23,7 @@ class CalibrationPipeline(ABC, RegistryMixin):
         model: torch.nn.Module,
         dataloader: DataLoader,
         dataset_args: "DatasetArguments",
-        restructure_handler: "RestructureHandler",
+        store: "TensorStore",
         *,
         restore: bool = True,
     ):

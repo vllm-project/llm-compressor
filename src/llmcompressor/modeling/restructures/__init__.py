@@ -1,12 +1,12 @@
-"""Model preparation on meta, deferred weight conversion, and restoration.
+"""Single-pass model restructuring on meta.
 
-``RestructureHandler`` owns pending real sources while modifiers initialize the
-live meta model. ``ModuleRestructure`` defines each conversion's lifecycle.
-Materialization and staging helpers live in :mod:`.offload`; MoE loading,
-linearization, and repacking live in :mod:`.moe`.
+``ModuleRestructure`` converts the meta model once and describes converted tensors
+as derivations held by a ``compressed_tensors.offload.store.TensorStore``.
+``RestructureHandler`` applies restructures in order. MoE loading, linearization,
+and repacking live in :mod:`.moe`.
 """
 
-from .base import ModuleRestructure
+from .base import ModuleRestructure, derive_module
 from .decompression import DecompressionRestructure
 from .handler import RestructureHandler
 from .moe.linearize import MoELinearizationRestructure
@@ -14,6 +14,7 @@ from .offset_norm import OffsetNormRestructure
 
 __all__ = [
     "ModuleRestructure",
+    "derive_module",
     "RestructureHandler",
     "DecompressionRestructure",
     "MoELinearizationRestructure",
