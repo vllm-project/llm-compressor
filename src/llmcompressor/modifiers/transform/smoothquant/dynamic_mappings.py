@@ -169,6 +169,8 @@ def build_gemma4_smoothquant_mappings(model: Module) -> list[LayerMap]:
 
     mappings = []
     for projections, names in groups.items():
+        if not projections:
+            continue
         layers = "|".join(names)
         mappings.append(
             LayerMap(
