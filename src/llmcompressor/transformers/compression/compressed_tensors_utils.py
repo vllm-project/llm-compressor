@@ -2,7 +2,7 @@ import datetime
 import json
 import os
 import weakref
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import wraps
 
 import torch
@@ -11,6 +11,7 @@ from compressed_tensors import ModelCompressor, SparsityCompressionConfig
 from compressed_tensors.config import CompressionFormat
 from compressed_tensors.distributed import is_source_process
 from compressed_tensors.offload import OffloadCache, from_accelerate, to_accelerate
+from compressed_tensors.offload.cache import CPUCache
 from compressed_tensors.quantization import QuantizationConfig
 from compressed_tensors.utils import deprecated
 from huggingface_hub import hf_hub_download
@@ -67,8 +68,12 @@ def _retie_embeddings(model: PreTrainedModel):
     if input_embed is None or output_embed is None or input_embed is output_embed:
         return
 
-    input_tensors = _named_tensors(input_embed)
-    output_tensors = _named_tensors(output_embed)
+    # Compare CPU-resident tables in place. Disk and distributed caches still
+    # need their normal onload to materialize the actual tensors.
+    on_cpu = all(type(m._parameters) is CPUCache for m in (input_embed, output_embed))
+    with OffloadCache.disable_onloading() if on_cpu else nullcontext():
+        input_tensors = _named_tensors(input_embed)
+        output_tensors = _named_tensors(output_embed)
     if input_tensors.keys() != output_tensors.keys() or not all(
         torch.equal(input_tensors[name], output_tensors[name]) for name in input_tensors
     ):
