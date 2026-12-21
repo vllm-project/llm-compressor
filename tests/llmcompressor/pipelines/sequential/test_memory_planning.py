@@ -345,24 +345,37 @@ def test_estimate_module_act_memory():
     attention = model.model.layers[0].self_attn
     num_tokens = 3
 
-    # projections sized by their out_features
+    # projections are sized by their out_features, each counted individually
     projections = sum(
         _estimate_module_act_memory(child, num_tokens, config)
         for child in attention.children()
         if isinstance(child, torch.nn.Linear)
     )
+    assert projections > 0
+
+    # q, k, and v activations are all materialized and held at once
+    head_dim = config.head_dim or config.hidden_size // config.num_attention_heads
+    qkv = (
+        num_tokens
+        * head_dim
+        * (config.num_attention_heads + 2 * config.num_key_value_heads)
+        * torch.float32.itemsize
+    )
 
     # only eager attention materializes the full score matrix (in fp32)
     config._attn_implementation = "eager"
-    expected = projections + 2 * num_tokens * num_tokens * torch.float32.itemsize
-    assert _estimate_module_act_memory(attention, num_tokens, config) == expected
+    assert _estimate_module_act_memory(attention, num_tokens, config) == (
+        qkv + 2 * num_tokens * num_tokens * torch.float32.itemsize
+    )
 
     config._attn_implementation = "sdpa"
-    assert _estimate_module_act_memory(attention, num_tokens, config) == projections
+    assert _estimate_module_act_memory(attention, num_tokens, config) == qkv
 
-    # unknown modules recurse into their children
+    # containers materialize no activations of their own; their descendants are
+    # counted individually
     sequential = torch.nn.Sequential(torch.nn.Linear(4, 8))
-    assert _estimate_module_act_memory(sequential, num_tokens, config) == (
+    assert _estimate_module_act_memory(sequential, num_tokens, config) == 0
+    assert _estimate_module_act_memory(sequential[0], num_tokens, config) == (
         num_tokens * 8 * torch.float32.itemsize
     )
 

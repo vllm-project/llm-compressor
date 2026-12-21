@@ -2,7 +2,7 @@ import contextlib
 import enum
 import inspect
 import sys
-from collections import UserDict, deque
+from collections import UserDict, defaultdict, deque
 from dataclasses import dataclass
 from functools import wraps
 from types import FunctionType, MethodType
@@ -95,20 +95,11 @@ class Subgraph:
         seen_modules: set[Module] = set()
 
         for node in self.graph.nodes:
-            for target, module in _get_node_roots(model, node).items():
-                named_modules = module.named_modules() if recurse else [("", module)]
-
-                for relative_name, submodule in named_modules:
-                    if submodule in seen_modules:
-                        continue
-
-                    qualified_name = target
-                    if relative_name:
-                        qualified_name = (
-                            f"{target}.{relative_name}" if target else relative_name
-                        )
-                    modules[qualified_name] = submodule
-                    seen_modules.add(submodule)
+            for name, module in _get_node_roots(model, node, recurse=recurse).items():
+                if module in seen_modules:
+                    continue
+                modules[name] = module
+                seen_modules.add(module)
 
         return modules
 
@@ -480,8 +471,8 @@ def _estimate_node_held_memory(
 ) -> int:
     with disable_onloading():
         memory = 0
-        for module_name, module in _get_node_roots(model, node).items():
-            memory += module_size(module)
+        for module_name, module in _get_node_roots(model, node, recurse=True).items():
+            memory += module_size(module, recurse=False)
             for modifier in modifiers:
                 memory += modifier.estimate_sequential_memory(module, num_tokens)[0]
 
@@ -496,7 +487,7 @@ def _estimate_node_scratch_memory(
 
     with disable_onloading():
         memory = 0
-        for module_name, module in _get_node_roots(model, node).items():
+        for module_name, module in _get_node_roots(model, node, recurse=True).items():
             memory += _estimate_module_act_memory(module, num_tokens, config)  # noqa: E501
             for modifier in modifiers:
                 memory += modifier.estimate_sequential_memory(module, num_tokens)[1]
@@ -509,16 +500,17 @@ def _estimate_module_act_memory(
 ) -> int:
     match module:
         case Module() if _is_attention_module(module):
-            # qkv/etc projections
-            memory = sum(
-                _estimate_module_act_memory(child, num_tokens, config)
-                for child in module.children()
-            )
+            dtype: torch.dtype = config.dtype or torch.get_default_dtype()
+            num_heads, num_kv_heads, head_dim, attn_impl = _get_attention_config(config)
 
-            # only eager attention materializes the full score matrix (w/ fp32 upcast)
-            num_heads, attn_impl = _get_attention_config(config)
+            # q, k, v activations (ignore others for now)
+            dsize = dtype.itemsize
+            memory = num_tokens * head_dim * (num_heads + 2 * num_kv_heads) * dsize
+
             if attn_impl == "eager":
+                # only eager attention materializes the score matrix (w/ fp32 upcast)
                 memory += num_heads * num_tokens * num_tokens * torch.float32.itemsize
+
             return memory
 
         case LinearExperts2D():
@@ -536,14 +528,12 @@ def _estimate_module_act_memory(
             with disable_onloading():
                 return num_tokens * module.embedding_dim * module.weight.dtype.itemsize
 
-        case _:
-            return sum(
-                _estimate_module_act_memory(child, num_tokens, config)
-                for child in module.children()
-            )
+    return 0
 
 
-def _get_attention_config(config: PretrainedConfig) -> int:
+def _get_attention_config(
+    config: PretrainedConfig,
+) -> tuple[int, int, int, str | None]:
     config = config.get_text_config()
 
     num_heads = 1
@@ -551,7 +541,16 @@ def _get_attention_config(config: PretrainedConfig) -> int:
         if isinstance((value := getattr(config, attr, None)), int):
             num_heads = value
 
-    return num_heads, config._attn_implementation
+    num_kv_heads = num_heads
+    for attr in ("num_key_value_heads", "num_kv_heads"):
+        if isinstance((value := getattr(config, attr, None)), int):
+            num_kv_heads = value
+
+    head_dim = getattr(config, "head_dim", None)
+    if not isinstance(head_dim, int) or head_dim < 1:
+        head_dim = getattr(config, "hidden_size", 0) // max(num_heads, 1)
+
+    return num_heads, num_kv_heads, head_dim, config._attn_implementation
 
 
 def _estimate_residual_stream_memory(model: PreTrainedModel, token_budget: int):
@@ -624,7 +623,9 @@ def _get_token_budget(
     return token_budget
 
 
-def _get_node_roots(model: torch.nn.Module, node: Node) -> dict[str, Module]:
+def _get_node_roots(
+    model: torch.nn.Module, node: Node, recurse: bool = True
+) -> dict[str, Module]:
     """Return modules called or whose parameters are used by this node."""
     # indirect calls
     roots = {
@@ -645,6 +646,18 @@ def _get_node_roots(model: torch.nn.Module, node: Node) -> dict[str, Module]:
                 roots[name] = module
         except AttributeError:
             return roots
+
+    if recurse:
+        # include descendants of each root, deduplicating modules shared between
+        # roots; the first name encountered wins
+        seen_modules: set[Module] = set()
+        expanded_roots: dict[str, Module] = {}
+        for root, module in roots.items():
+            for name, submodule in module.named_modules(prefix=root):
+                if submodule not in seen_modules:
+                    expanded_roots[name] = submodule
+                    seen_modules.add(submodule)
+        roots = expanded_roots
 
     # TODO: In the future, we can potentially fold all three of these cases into
     # `INVOKED_SUBMODULES_META_KEY` only by modifying the `SequentialTracer``
@@ -1159,3 +1172,10 @@ def handle_sequential_oom(func):
             ) from e
 
     return wrapper
+
+
+def _invert_dict(d: dict) -> dict:
+    inverted = defaultdict(list)
+    for key, value in d.items():
+        inverted[value].append(key)
+    return inverted
