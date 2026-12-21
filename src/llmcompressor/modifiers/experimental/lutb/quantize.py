@@ -90,7 +90,9 @@ def quantize_weight_lut_b(
             num_columns, dtype=hessian.dtype, device=hessian.device
         )
 
-    cur_column_scale = (-1, -1)
+    # Each scale block divides a codebook tile. Contiguous columns in the
+    # same scale block share all rows' scaled centers, even across GPTQ blocks.
+    scale_k = (quant_args.sub_block_structure or quant_args.block_structure)[1]
     column_centers = None
     for start in range(0, num_columns, blocksize):
         end = min(start + blocksize, num_columns)
@@ -105,17 +107,14 @@ def quantize_weight_lut_b(
             column = start + offset
             value = weight_block[:, offset]
             diagonal_value = inverse_block[offset, offset]
-            column_tile = column // block_k
-            column_in_tile = column % block_k
-            column_scale = (column_tile, column_in_tile)
-            if column_scale != cur_column_scale:
+            if column % scale_k == 0:
+                column_tile, column_in_tile = divmod(column, block_k)
                 scale_for_rows = scale_factors[
                     row_block, column_tile, row_in_tile, column_in_tile
                 ]
                 column_centers = centers[row_block, column_tile] * (
                     scale_for_rows.unsqueeze(1)
                 )
-                cur_column_scale = column_scale
 
             nearest = (value.unsqueeze(1) - column_centers).abs().argmin(dim=1)
             quantized = column_centers.gather(1, nearest.unsqueeze(1)).squeeze(1)
