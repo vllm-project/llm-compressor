@@ -169,9 +169,7 @@ def test_disable_lm_head_survives_subgraph_onload(stage):
         )
         assert model.lm_head(hidden_states).device == torch.device("meta")
 
-        subgraph_offload_modules(
-            modules, offload_kwargs, async_writer, async_offload=True
-        )
+        subgraph_offload_modules(modules, offload_kwargs, async_writer)
         assert model.lm_head(hidden_states).device == torch.device("meta")
 
     assert model.lm_head(hidden_states).device == torch.device("cpu")

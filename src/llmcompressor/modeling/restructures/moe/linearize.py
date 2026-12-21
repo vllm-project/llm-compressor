@@ -165,9 +165,7 @@ def linearize_moe(model: PreTrainedModel):
                 module, getattr(model, "config", None)
             )
         if str(offload_kwargs["offload_device"]) != "meta":
-            subgraph_offload_modules(
-                dict(target.named_modules()), {"": offload_kwargs}, async_offload=False
-            )
+            subgraph_offload_modules(dict(target.named_modules()), {"": offload_kwargs})
         model = replace_module_references(model, module, target)
     return model
 

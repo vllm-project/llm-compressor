@@ -172,11 +172,21 @@ class AsyncWriter:
             self.closed = True
 
     def abort(self) -> None:
-        """Close without replacing an existing pipeline exception."""
+        """Close without replacing an existing pipeline exception.
+
+        Do not join distributed error reporting here: only the rank that
+        raised reaches this path, and other ranks may never arrive, so any
+        collective would block until the timeout. Shutting down the
+        executor waits for queued writes locally without communicating.
+        """
+        if self.closed:
+            return
         try:
-            self.close()
+            self._executor.shutdown(wait=True)
         except Exception:
             pass
+        finally:
+            self.closed = True
 
     def __enter__(self) -> AsyncWriter:
         return self

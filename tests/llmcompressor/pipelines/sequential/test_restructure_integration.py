@@ -145,12 +145,7 @@ def _calibrate(model, handler, recipe, *, recompress=False):
     [
         "parameter",
         "buffer",
-        pytest.param(
-            "transform",
-            marks=pytest.mark.skip(
-                reason="Shared module reuse across subgraphs is unsupported"
-            ),
-        ),
+        "transform",
     ],
 )
 def test_shared_state_survives_sequential_offload(

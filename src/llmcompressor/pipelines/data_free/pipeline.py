@@ -54,7 +54,7 @@ class DataFreePipeline(CalibrationPipeline):
                     modules, restructure_handler, onload_device
                 )
             )
-            subgraph_offload_modules(modules, offload_kwargs, async_offload=False)
+            subgraph_offload_modules(modules, offload_kwargs)
 
         LifecycleCallbacks.calibration_start()
         LifecycleCallbacks.sequential_epoch_end(dict(model.named_modules()))
@@ -74,5 +74,4 @@ class DataFreePipeline(CalibrationPipeline):
                     if not isinstance(module._parameters, OffloadCache)
                 },
                 offload_kwargs,
-                async_offload=False,
             )

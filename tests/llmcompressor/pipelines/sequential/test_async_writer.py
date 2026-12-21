@@ -34,7 +34,6 @@ def _offload(model, writer, directory, destination="disk"):
             }
         },
         writer,
-        async_offload=True,
     )
 
 
@@ -112,7 +111,6 @@ def test_writing_starts_before_next_module_is_offloaded(tmp_path, monkeypatch):
                 }
             },
             writer,
-            async_offload=True,
         )
 
     for module, weight in zip((first, second), expected):
@@ -169,6 +167,22 @@ def test_context_closes_after_write_failure(tmp_path, monkeypatch, pipeline_fail
     assert writer.closed
     if not pipeline_fails:
         assert isinstance(error.value.__cause__, OSError)
+
+
+def test_abort_skips_distributed_error_reporting(tmp_path, monkeypatch):
+    """Aborting must not join a collective: other ranks may never arrive."""
+    calls = []
+    monkeypatch.setattr(
+        "llmcompressor.pipelines.sequential.async_writer.is_distributed", lambda: True
+    )
+    monkeypatch.setattr(dist, "all_gather_object", lambda *a, **k: calls.append(k))
+    writer = AsyncWriter()
+    _offload(torch.nn.Linear(4, 4), writer, tmp_path)
+    writer.abort()
+    assert writer.closed
+    assert not calls
+    # the worker still finishes queued writes before abort returns
+    assert list(tmp_path.glob("ct_disk_cache_*.safetensors"))
 
 
 @pytest.mark.parametrize("destination", ["cpu", "disk"])

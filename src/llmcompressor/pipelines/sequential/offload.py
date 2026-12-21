@@ -9,6 +9,7 @@ They manage tensor residency; individual restructures manage model conversions.
 
 from __future__ import annotations
 
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 import torch
@@ -61,6 +62,58 @@ def subgraph_stage_modules(
             cache = module._parameters
             if isinstance(cache, OffloadCache) and not cache.is_staged:
                 stage_module_offload(module, pin_memory=pin_memory)
+
+
+def _submit_subgraph_staging(
+    executor: ThreadPoolExecutor,
+    modules: dict[str, Module],
+    current_modules: dict[str, Module],
+    restructure_handler: RestructureHandler,
+    pin_memory: bool,
+) -> tuple[dict[str, Module], Future] | None:
+    """Prefetch only when both live modules and retained sources are disjoint."""
+    if set(modules.values()) & set(current_modules.values()):
+        return None
+    sources = _source_modules(modules, restructure_handler)
+    current_sources = _source_modules(current_modules, restructure_handler)
+    if set(sources.values()) & set(current_sources.values()):
+        return None
+
+    future = executor.submit(
+        subgraph_stage_modules,
+        modules,
+        restructure_handler,
+        pin_memory=pin_memory,
+    )
+    return modules, future
+
+
+def _retained_modules(
+    modules_per_subgraph: list[dict[str, Module]],
+) -> list[set[Module]]:
+    """Modules of each subgraph that are also used by the next subgraph.
+
+    Shared modules stay onloaded instead of being re-offloaded, so the next
+    subgraph never reads a file the async writer has not written yet, and
+    the staging worker never touches a live module out from under
+    calibration. Modules shared with non-adjacent subgraphs are re-offloaded
+    asynchronously like any other module; their readers are ordered behind
+    the writer with a flush before they run.
+    """
+    return [
+        set(modules_per_subgraph[i].values())
+        & set(modules_per_subgraph[i + 1].values())
+        for i in range(len(modules_per_subgraph) - 1)
+    ] + [set()]
+
+
+def _without_modules(
+    modules: dict[str, Module], excluded: set[Module]
+) -> dict[str, Module]:
+    """Drop the excluded modules from the offload set."""
+    if not excluded:
+        return modules
+    return {name: module for name, module in modules.items() if module not in excluded}
 
 
 def onload_and_restructure_modules(
@@ -136,12 +189,9 @@ def subgraph_offload_modules(
     offload_kwargs: dict[str, dict],
     async_writer: AsyncWriter | None = None,
     default: dict | None = None,
-    *,
-    async_offload: bool = False,
 ) -> None:
-    """Offload synchronously, or use the writer when async_offload is set."""
-    if async_offload:
-        assert async_writer is not None, "async_offload requires an AsyncWriter"
+    """Use the writer when provided; otherwise offload synchronously."""
+    if async_writer is not None:
         _async_offload_modules(modules, offload_kwargs, async_writer, default)
     else:
         _sync_offload_modules(modules, offload_kwargs, default)
