@@ -59,7 +59,8 @@ __all__ = ["trace_subgraphs", "Subgraph", "handle_sequential_oom"]
 
 # Node.meta key listing modules which ran while HFTracer executed a node on meta
 # tensors. Modules called inside wrapped functions (e.g. `embed_tokens` inside an
-# autowrapped `forward`) never appear as `call_module` nodes, so this is the only
+# autowrapped `forward`) never appear as `call_module` nodes, and parameters read
+# inside wrapped functions never produce `get_attr` nodes, so this is the only
 # record of which subgraph owns them (#3261)
 INVOKED_SUBMODULES_META_KEY = "llmcompressor.invoked_submodules"
 
@@ -658,7 +659,8 @@ class SequentialTracer(HFTracer):
 
     Modules which run while a node is executed on meta tensors (e.g. inside wrapped
     functions) are recorded on `node.meta[INVOKED_SUBMODULES_META_KEY]` so that
-    `Subgraph.submodules` can attribute them to a subgraph
+    `Subgraph.submodules` can attribute them to a subgraph. The same applies to
+    modules whose parameters are read while a node executes
 
     :param ancestors: modules which are ancestors of sequential targets
     """
@@ -694,7 +696,7 @@ class SequentialTracer(HFTracer):
 
     def call_module(self, module: Module, forward, args, kwargs):
         """
-        Record `module` if it is being executed on meta tensors by `create_proxy`
+        Record `module` if it is being invoked by `create_proxy` with meta tensors
         (`_disable_call_module` is only set in that window). Names come from
         `submodule_paths` rather than `path_of_module`, which would insert modules
         constructed inside `forward` (e.g. `nn.Softmax`) as new root submodules
@@ -704,6 +706,35 @@ class SequentialTracer(HFTracer):
             if name is not None:
                 self._invoked.append(name)
         return super().call_module(module, forward, args, kwargs)
+
+    def getattr(self, attr: str, attr_val: Any, parameter_proxy_cache: dict[str, Any]):
+        """
+        Record the module owning `attr_val` if it is a parameter being read by
+        `create_proxy` on meta tensors (`_disable_module_getattr` is only set in that
+        window). Mirrors the logic of `call_module`: parameters read inside wrapped
+        functions never produce `get_attr` nodes, so this is the only record of the
+        subgraph which must own their module
+
+        `_parameter_to_name` is built on demand, since `_module_getattr` returns early
+        while disabled and so never builds it itself. Root-level parameters are
+        skipped: naming their module would record `""`, which claims the whole model
+        (see `_create_whole_model_graph`)
+        """
+        ret = super().getattr(attr, attr_val, parameter_proxy_cache)
+        if getattr(self, "_disable_module_getattr", False) and isinstance(
+            attr_val, torch.nn.Parameter
+        ):
+            if self._parameter_to_name is None:
+                self._parameter_to_name = {
+                    parameter: name for name, parameter in self.root.named_parameters()
+                }
+            parameter_name = self._parameter_to_name.get(attr_val)
+            if parameter_name is not None:
+                module_name = parameter_name.rpartition(".")[0]
+                if module_name:
+                    self._invoked.append(module_name)
+
+        return ret
 
     def create_arg(self, a: Any) -> Argument:
         # special extension allows models which depend on config values to be traced

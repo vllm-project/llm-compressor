@@ -17,6 +17,7 @@ from llmcompressor.pipelines.sequential.helpers import (
     INVOKED_SUBMODULES_META_KEY,
     Subgraph,
     _find_modules_outside_subgraphs,
+    _get_node_roots,
     _partition_graph,
     _partition_subgraphs,
     _resolve_sequential_targets,
@@ -679,7 +680,9 @@ def test_trace_subgraphs_wrap_hidden_ownership(llama_meta_model, targets_per_sub
 
 def test_call_module_nodes_carry_no_invoked_meta(llama_meta_model):
     # `call_module` nodes already own their descendants through `recurse`, so the
-    # tracer must only annotate nodes whose module calls are otherwise invisible
+    # tracer must only annotate nodes whose module calls are otherwise invisible.
+    # `get_attr` nodes may also carry the key for the module owning the parameter
+    # they read, which is redundant with `_get_node_roots` but harmless
     model, sample_input = llama_meta_model
     subgraphs, _ = _trace_meta_model(model, sample_input, ["LlamaDecoderLayer"])
 
@@ -690,7 +693,7 @@ def test_call_module_nodes_carry_no_invoked_meta(llama_meta_model):
         if INVOKED_SUBMODULES_META_KEY in node.meta
     ]
     assert annotated, "expected at least one wrap-hidden module to be recorded"
-    assert all(node.op == "call_function" for node in annotated)
+    assert all(node.op != "call_module" for node in annotated)
     assert ["model.embed_tokens"] in [
         node.meta[INVOKED_SUBMODULES_META_KEY] for node in annotated
     ]
@@ -760,3 +763,105 @@ def test_whole_model_target_is_one_untraced_subgraph(targets_per_subgraph):
     assert torch.equal(
         subgraphs[0].forward(model, **sample_input), model(**sample_input)
     )
+
+
+def test_invoked_modules_and_parameters():
+    """
+    Parameters which are read inside wrapped functions are recorded in
+    INVOKED_SUBMODULES_META_KEY, since they never produce `get_attr` nodes
+    """
+
+    class ModelWithInvokedModulesParameters(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = {}
+            self.device = torch.device("cpu")
+            self.linear = torch.nn.Linear(10, 10)
+
+        def forward(self, x):
+            # the condition is not statically evaluable, so the autowrapper hides
+            # the parameter read inside a wrapped leaf function, which executes on
+            # meta tensors while its `call_function` node is created
+            if x.shape[-1] > 0:
+                x = x @ self.linear.weight.T
+            return x
+
+    model = ModelWithInvokedModulesParameters().eval()
+    graph = _trace_graph(
+        model,
+        {"x": torch.randn(2, 10)},
+        _resolve_sequential_targets(model, ["Linear"]),
+        ignore=[],
+    )
+
+    # the parameter read is invisible to the tracer, so it produces no `get_attr`
+    # node and must instead be recorded on the wrapped call which reads it
+    assert not [node for node in graph.graph.nodes if node.op == "get_attr"]
+    wrapped_node = next(
+        node
+        for node in graph.graph.nodes
+        if node.op == "call_function" and node.target.__name__.startswith("wrapped_")
+    )
+    assert wrapped_node.meta[INVOKED_SUBMODULES_META_KEY] == ["linear"]
+
+
+def test_invoked_modules_and_directly_read_parameters():
+    """
+    A parameter which is read directly in a traced forward produces a `get_attr`
+    node, which records the module owning the parameter it reads. This matches the
+    ownership which `_get_node_roots` already infers from the node target
+    """
+
+    class ModelWithReadParameters(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = {}
+            self.device = torch.device("cpu")
+            self.linear = torch.nn.Linear(10, 10)
+
+        def forward(self, x):
+            return x @ self.linear.weight.T
+
+    model = ModelWithReadParameters().eval()
+    graph = _trace_graph(
+        model,
+        {"x": torch.randn(2, 10)},
+        _resolve_sequential_targets(model, ["Linear"]),
+        ignore=[],
+    )
+    getattr_node = next(node for node in graph.graph.nodes if node.op == "get_attr")
+    assert getattr_node.target == "linear.weight"
+    assert getattr_node.meta[INVOKED_SUBMODULES_META_KEY] == ["linear"]
+    assert _get_node_roots(model, getattr_node) == {"linear": model.linear}
+
+
+def test_root_level_parameters_record_no_module():
+    """
+    Root-level parameters are not recorded in INVOKED_SUBMODULES_META_KEY: naming
+    their module would record `""`, which claims the whole model (see
+    `_create_whole_model_graph`) and would count every module's weights against
+    the node which reads the parameter
+    """
+
+    class ModelWithRootParameter(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = {}
+            self.device = torch.device("cpu")
+            self.scale = torch.nn.Parameter(torch.ones(10))
+            self.layer = torch.nn.Linear(10, 10)
+
+        def forward(self, x):
+            return self.layer(x * self.scale)
+
+    model = ModelWithRootParameter().eval()
+    graph = _trace_graph(
+        model,
+        {"x": torch.randn(2, 10)},
+        _resolve_sequential_targets(model, ["Linear"]),
+        ignore=[],
+    )
+    scale_node = next(node for node in graph.graph.nodes if node.op == "get_attr")
+    assert scale_node.target == "scale"
+    assert INVOKED_SUBMODULES_META_KEY not in scale_node.meta
+    assert _get_node_roots(model, scale_node) == {}
