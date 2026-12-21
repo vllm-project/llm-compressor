@@ -930,6 +930,14 @@ def _topological_partition(
 
         # start new partition if conditions are met
         if is_head or is_targets_full or (use_memory and is_memory_full):
+            if use_memory and is_memory_full and targets_seen <= 0:
+                logger.warning(
+                    f"The amount of max memory {(max_memory / 1e9):.2f} Gb"
+                    f"is too small and will result in subgraph {partition_index} not "
+                    "containing any sequential targets. Please consider "
+                    "Increasing the amount of available vram"
+                )
+
             partition_index += 1
             partitions.append([])
             targets_seen = 0
