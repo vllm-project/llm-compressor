@@ -16,12 +16,32 @@ from llmcompressor.modeling.restructures.moe.linear_experts import (
 
 __all__ = [
     "get_experts_router",
+    "is_excluded_moe_layer",
     "prune_moe_layer",
     "reorder_router",
 ]
 
 
 ROUTER_ATTRS = ["router", "gate"]
+
+
+def is_excluded_moe_layer(moe_name: str) -> bool:
+    """
+    Whether an MoE layer lies under a module that expert sparsity modifiers do
+    not calibrate or serialize yet.
+
+    MTP heads are not executed during calibration, and vision towers can carry
+    their own ``layers.N`` MoE blocks whose indices collide with the decoder
+    layer indices (and whose expert counts are not part of the decoder
+    ``num_experts`` list yet). Exclude them explicitly by module path.
+
+    :param moe_name: fqn of the MoE module
+    :return: True when the module should be skipped
+    """
+    for part in moe_name.split("."):
+        if part == "mtp" or part == "visual" or part.startswith("vision"):
+            return True
+    return False
 
 
 def get_experts_router(
