@@ -91,14 +91,17 @@ def build_hybrid_attention_mappings(model: Module) -> list[AWQMapping] | None:
 
     mappings = []
 
-    # Full attention layers: input_layernorm -> q/k/v_proj
+    # Full attention layers: input_layernorm -> q/k/v_proj. The balance layers
+    # are scoped to the same full-attention indices so that layers outside the
+    # decoder, such as an MTP head's `mtp.layers.0.self_attn.*`, are not matched
+    # without a matching smooth layer.
     mappings.append(
         AWQMapping(
             f"re:.*layers\\.({full_re})\\.input_layernorm$",
             [
-                "re:.*self_attn.q_proj$",
-                "re:.*self_attn.k_proj$",
-                "re:.*self_attn.v_proj$",
+                f"re:.*layers\\.({full_re})\\.self_attn.q_proj$",
+                f"re:.*layers\\.({full_re})\\.self_attn.k_proj$",
+                f"re:.*layers\\.({full_re})\\.self_attn.v_proj$",
             ],
         )
     )
