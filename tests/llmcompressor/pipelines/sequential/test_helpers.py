@@ -412,7 +412,6 @@ def test_partition_subgraphs_auto_groups_whole_targets(monkeypatch):
         "_estimate_node_held_memory",
         lambda model, node, modifiers, num_tokens: int(node in target_nodes),
     )
-    monkeypatch.setattr(helpers, "_get_max_memory", lambda utilization: 7)
 
     def partition(targets_per_subgraph):
         subgraphs, _ = _partition_subgraphs(
@@ -422,7 +421,7 @@ def test_partition_subgraphs_auto_groups_whole_targets(monkeypatch):
             targets_per_subgraph,
             token_budget=0,
             modifiers=[],
-            gpu_memory_utilization=1,
+            max_memory=7,
         )
         return subgraphs
 

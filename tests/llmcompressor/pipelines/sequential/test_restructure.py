@@ -31,6 +31,7 @@ from llmcompressor.modifiers import Modifier
 from llmcompressor.observers.base import Observer
 from llmcompressor.pipelines.data_free import DataFreePipeline
 from llmcompressor.pipelines.sequential.helpers import (
+    _get_max_memory,
     _partition_subgraphs,
     validate_subgraphs,
 )
@@ -163,7 +164,7 @@ def test_validate_subgraphs_keeps_lazy_moe_tree_together(
         targets_per_subgraph,
         token_budget=0,
         modifiers=[],
-        gpu_memory_utilization=1,
+        max_memory=_get_max_memory(1.0),
     )
     if split_block:
         with pytest.raises(ValueError, match="lazy_linearization=False"):

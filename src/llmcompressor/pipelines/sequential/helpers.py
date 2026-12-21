@@ -266,9 +266,13 @@ def trace_subgraphs(
             '`batch_size="auto"`. Please fix at least one argument'
         )
 
+    max_memory = _get_max_memory(gpu_memory_utilization)
     token_budget = _get_max_tokens(dataloader) if batch_size != "auto" else "auto"
     sample_input = next(iter(dataloader))
-    token_budget, sample_input = _sync_dataloader_info(token_budget, sample_input)
+    if is_distributed():
+        max_memory, token_budget, sample_input = _sync_dataloader_info(
+            max_memory, token_budget, sample_input
+        )
 
     targets = _resolve_sequential_targets(model, sequential_targets)
     graph = _trace_graph(model, sample_input, targets, ignore)
@@ -364,7 +368,7 @@ def _partition_subgraphs(
     targets_per_subgraph: int | Literal["auto"],
     token_budget: int | Literal["auto"],
     modifiers: list["Modifier"],
-    gpu_memory_utilization: float,
+    max_memory: int,
 ) -> tuple[list[Subgraph], int]:
     """
     Partition a traced graph into subgraphs, where each sequential target belongs to
@@ -379,12 +383,11 @@ def _partition_subgraphs(
     :param token_budget: number of tokens a subgraph processes, or "auto" to choose a
         batch size which fits in memory
     :param modifiers: modifiers which will calibrate the subgraphs
-    :param gpu_memory_utilization: fraction of device memory available to subgraphs
+    :param gpu_memory_utilization: bytes of device memory available to use for subgraphs
     :return: a list of Subgraphs in order of execution and the token budget used
     """
     assert not (targets_per_subgraph == "auto" and token_budget == "auto")
 
-    max_memory = _get_max_memory(gpu_memory_utilization)
     target_nodes = find_target_nodes(graph, targets)
 
     if targets == {model}:
@@ -418,20 +421,23 @@ def _partition_subgraphs(
 
 
 def _sync_dataloader_info(
-    token_budget: int | Literal["auto"], sample_input: dict
+    max_memory: int, token_budget: int | Literal["auto"], sample_input: dict
 ) -> tuple[int | Literal["auto"], dict]:
-    if is_distributed():
-        if isinstance(token_budget, int):
-            # the process group may require accelerator tensors, ex. nccl
-            _token_budget = torch.tensor(token_budget, device=get_main_device())
-            dist.all_reduce(_token_budget, dist.ReduceOp.MIN)
-            token_budget = _token_budget.item()
+    _max_memory = torch.tensor(max_memory, device=get_main_device())
+    dist.all_reduce(_max_memory, dist.ReduceOp.MIN)
+    max_memory = _max_memory.item()
 
-        _sample_input = [sample_input]
-        dist.broadcast_object_list(_sample_input, src=get_source_rank())
-        sample_input = _sample_input[0]
+    if isinstance(token_budget, int):
+        # the process group may require accelerator tensors, ex. nccl
+        _token_budget = torch.tensor(token_budget, device=get_main_device())
+        dist.all_reduce(_token_budget, dist.ReduceOp.MAX)
+        token_budget = _token_budget.item()
 
-    return token_budget, sample_input
+    _sample_input = [sample_input]
+    dist.broadcast_object_list(_sample_input, src=get_source_rank())
+    sample_input = _sample_input[0]
+
+    return max_memory, token_budget, sample_input
 
 
 def _get_max_tokens(dataloader: DataLoader) -> int:
