@@ -4,6 +4,8 @@ The toy module mirrors the names of a sparse MLA decoder layer, which is what
 the modifier relies on.
 """
 
+from unittest.mock import patch
+
 import pytest
 import torch
 from torch import nn
@@ -151,6 +153,36 @@ def test_scales_are_recomputed_on_an_already_scaled_model():
 
     for name in ("fa_q", "fa_k"):
         assert getattr(attention, name).scale.item() > 0
+
+
+@pytest.mark.unit
+@patch("llmcompressor.modifiers.kv_cache.hif8.base.dist")
+@patch("llmcompressor.modifiers.kv_cache.hif8.base.is_distributed", return_value=True)
+def test_absmax_is_reduced_across_ranks_when_calibration_ends(
+    is_distributed, mock_dist
+):
+    """Each rank sees a shard of the data, so the saved scale needs every absmax."""
+    torch.manual_seed(0)
+    modifier = Hif8KVScaleModifier()
+
+    _calibrate(_model(), modifier)
+
+    # One all-reduce with MAX per latent: the q and k latents of the one layer.
+    calls = mock_dist.all_reduce.call_args_list
+    assert len(calls) == 2
+    assert all(call.kwargs["op"] == mock_dist.ReduceOp.MAX for call in calls)
+
+
+@pytest.mark.unit
+@patch("llmcompressor.modifiers.kv_cache.hif8.base.dist")
+@patch("llmcompressor.modifiers.kv_cache.hif8.base.is_distributed", return_value=False)
+def test_absmax_is_not_reduced_in_a_single_process_run(is_distributed, mock_dist):
+    torch.manual_seed(0)
+    modifier = Hif8KVScaleModifier()
+
+    _calibrate(_model(), modifier)
+
+    assert not mock_dist.all_reduce.called
 
 
 @pytest.mark.unit

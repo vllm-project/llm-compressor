@@ -23,6 +23,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import torch
+import torch.distributed as dist
+from compressed_tensors.distributed import is_distributed
 from loguru import logger
 from pydantic import PrivateAttr
 from torch.nn import Module
@@ -156,9 +158,11 @@ class Hif8KVScaleModifier(Modifier):
     """Collect static HiF8 scales for the Q/K latents of sparse MLA layers.
 
     Forward hooks on each layer's ``q_a_layernorm`` and ``kv_a_layernorm`` track
-    the per-tensor absmax of their outputs during calibration. The scales are
-    registered as FLOAT32 buffers when calibration ends, before weights are
-    compressed, so ``save_pretrained`` saves them untouched.
+    the per-tensor absmax of their outputs during calibration. In a distributed
+    run, where the calibration data is sharded across ranks, the absmax is
+    reduced across ranks with ``MAX`` when calibration ends. The scales are
+    registered as FLOAT32 buffers before weights are compressed, so
+    ``save_pretrained`` saves them untouched.
 
     The scales depend on activation ranges, so the modifier requires
     calibration data.
@@ -201,7 +205,22 @@ class Hif8KVScaleModifier(Modifier):
 
     def on_calibration_end(self, state: State, event, **kwargs):
         self.remove_hooks()
+        self._sync_absmax()
         self._write_scales()
+
+    def _sync_absmax(self) -> None:
+        """All-reduce the running absmax across DDP ranks.
+
+        Each rank only sees its shard of the calibration data, so the absmax
+        collected on the rank that saves the checkpoint may be smaller than the
+        absmax over all ranks. Every value above the saved absmax would then be
+        clipped by the HiF8 cast without any error.
+        """
+        if not is_distributed():
+            return
+        for slot in self._absmax.values():
+            for absmax in slot.values():
+                dist.all_reduce(absmax, op=dist.ReduceOp.MAX)
 
     def _make_hook(self, latent: _Latent):
         def hook(_module, _inputs, output):
