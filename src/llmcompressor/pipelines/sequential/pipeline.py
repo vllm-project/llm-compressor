@@ -338,9 +338,7 @@ class SequentialPipeline(CalibrationPipeline):
                 # Keep modules reused by later subgraphs onloaded; offloading
                 # them would strand a later subgraph behind the writer.
                 subgraph_offload_modules(
-                    _without_modules(
-                        subgraph_modules, retained_shared[subgraph_index]
-                    ),
+                    _without_modules(subgraph_modules, retained_shared[subgraph_index]),
                     offload_kwargs,
                     async_writer=async_writer,
                 )
