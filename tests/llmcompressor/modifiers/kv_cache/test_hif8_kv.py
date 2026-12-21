@@ -11,7 +11,7 @@ from torch import nn
 from llmcompressor.core import Event, EventType, State
 from llmcompressor.modifiers import ModifierFactory
 from llmcompressor.modifiers.kv_cache import Hif8KVScaleModifier
-from llmcompressor.modifiers.kv_cache.base import HIF8_MAX
+from llmcompressor.modifiers.kv_cache.hif8.base import HIF8_MAX
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.pipelines import CalibrationPipeline, SequentialPipeline
 
