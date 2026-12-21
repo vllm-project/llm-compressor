@@ -47,7 +47,14 @@ class AsyncWriter:
         self.closed = False
 
     def _wait(self) -> None:
-        """Wait for the oldest write and release its accounted snapshot bytes."""
+        """Wait for the oldest write and release its accounted snapshot bytes.
+
+        Distributed error reporting is deliberately deferred to flush(): _wait
+        only ever runs on the source rank, at arbitrary points in the offload
+        loop, while flush() is the one point all ranks always reach together.
+        Reporting a failure here would leave the source rank waiting in a
+        collective that no other rank enters until the timeout.
+        """
         future, size = self._pending.popleft()
         try:
             future.result()
@@ -55,9 +62,11 @@ class AsyncWriter:
             self._error = self._error or error
         finally:
             self._pending_bytes -= size
-        # Distributed ranks report errors together in flush().
+        # Single rank: nothing to synchronize, surface the error right away.
         if self._error is not None and not is_distributed():
-            raise RuntimeError("Asynchronous offload failed") from self._error
+            raise RuntimeError(
+                f"Asynchronous offload failed: {self._error}"
+            ) from self._error
 
     def _wait_for_capacity(self, size: int) -> None:
         """Wait before copying a module if its snapshots would exceed the budget.
@@ -148,6 +157,10 @@ class AsyncWriter:
         """Wait for writes before reading caches and report errors across ranks.
 
         All distributed ranks must call this, even those without queued writes.
+        This is deliberately the only point where ranks report write failures:
+        every rank is guaranteed to reach it together, and the collective can
+        only complete when all of them do. Reporting the failure from _wait
+        instead would strand the ranks in a collective with no partner.
         """
         while self._pending:
             self._wait()
@@ -157,9 +170,13 @@ class AsyncWriter:
             dist.all_gather_object(errors, message)
             message = next((error for error in errors if error is not None), None)
         if message is not None:
-            raise RuntimeError(
-                f"Asynchronous offload failed: {message}"
-            ) from self._error
+            cause = (
+                self._error
+                if self._error is not None
+                # The failure originated on another rank; keep it as the cause.
+                else Exception(message)
+            )
+            raise RuntimeError(f"Asynchronous offload failed: {message}") from cause
 
     def close(self) -> None:
         """Flush pending writes and shut down the worker."""

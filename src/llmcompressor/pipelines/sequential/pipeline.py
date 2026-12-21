@@ -197,17 +197,14 @@ class SequentialPipeline(CalibrationPipeline):
             # A single worker preserves staging order and bounds staged memory.
             stage_executor = stack.enter_context(ThreadPoolExecutor(max_workers=1))
 
-            # Modules shared with the next subgraph are kept onloaded instead of
-            # being re-offloaded: the next subgraph then never reads a file the
+            # Modules shared by a later subgraph are kept onloaded instead of
+            # being re-offloaded. The next subgraph then never reads a file the
             # writer has not written yet, and never stages a live module out
-            # from under calibration. Modules shared with non-adjacent
-            # subgraphs are re-offloaded asynchronously like any other module,
-            # and their readers are ordered behind the writer via `unflushed`.
+            # from under calibration.
             subgraph_modules_cache = [
                 subgraph.submodule_dict(model) for subgraph in subgraphs
             ]
             retained_shared = _retained_modules(subgraph_modules_cache)
-            unflushed: set[torch.nn.Module] = set()
 
             # Prefetch first subgraph modules
             next_subgraph_modules = subgraph_modules_cache[0]
@@ -221,12 +218,6 @@ class SequentialPipeline(CalibrationPipeline):
 
             for subgraph_index, subgraph in enumerate(subgraphs):
                 subgraph_modules = subgraph_modules_cache[subgraph_index]
-                if unflushed & set(subgraph_modules.values()):
-                    # Reused with an earlier subgraph; its cache may still be
-                    # being written. Finish pending writes before any disk
-                    # read of this subgraph.
-                    async_writer.flush()
-                    unflushed.clear()
                 if prefetched_staging is None:
                     subgraph_stage_modules(
                         subgraph_modules,
@@ -260,22 +251,13 @@ class SequentialPipeline(CalibrationPipeline):
                 # current subgraph so staging can overlap with onload work.
                 if subgraph_index + 1 < num_subgraphs:
                     next_subgraph_modules = subgraph_modules_cache[subgraph_index + 1]
-                    if set(next_subgraph_modules.values()) & (
-                        set(subgraph_modules.values()) | unflushed
-                    ):
-                        # The next subgraph reuses modules this or an earlier
-                        # subgraph re-offloaded; their caches may still be
-                        # being written. Stage synchronously at the top of the
-                        # next iteration instead, after flushing the writer.
-                        prefetched_staging = None
-                    else:
-                        prefetched_staging = _submit_subgraph_staging(
-                            stage_executor,
-                            next_subgraph_modules,
-                            subgraph_modules,
-                            restructure_handler,
-                            stage_weights_in_pinned_memory,
-                        )
+                    prefetched_staging = _submit_subgraph_staging(
+                        stage_executor,
+                        next_subgraph_modules,
+                        subgraph_modules,
+                        restructure_handler,
+                        stage_weights_in_pinned_memory,
+                    )
 
                 #######################
                 ### START OF ONLOAD ###
@@ -353,17 +335,15 @@ class SequentialPipeline(CalibrationPipeline):
 
                 if restore:
                     restructure_handler.restore_modules(subgraph_modules)
-                # Keep modules reused by the next subgraph onloaded; offloading
-                # them would strand the next subgraph behind the writer.
-                offloaded_modules = _without_modules(
-                    subgraph_modules, retained_shared[subgraph_index]
-                )
+                # Keep modules reused by later subgraphs onloaded; offloading
+                # them would strand a later subgraph behind the writer.
                 subgraph_offload_modules(
-                    offloaded_modules,
+                    _without_modules(
+                        subgraph_modules, retained_shared[subgraph_index]
+                    ),
                     offload_kwargs,
                     async_writer=async_writer,
                 )
-                unflushed.update(offloaded_modules.values())
                 #######################
                 #### END OF ONLOAD ####
                 #######################
@@ -371,7 +351,6 @@ class SequentialPipeline(CalibrationPipeline):
             # Callbacks may read subgraph caches, while persistent modules are still
             # onloaded and must be compressed after calibration finishes.
             async_writer.flush()
-            unflushed.clear()
             LifecycleCallbacks.calibration_end()
             if dataset_args.layerwise_compression:
                 compress_subgraph_modules(persistent_modules)

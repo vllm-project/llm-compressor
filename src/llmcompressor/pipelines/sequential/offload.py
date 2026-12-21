@@ -91,20 +91,21 @@ def _submit_subgraph_staging(
 def _retained_modules(
     modules_per_subgraph: list[dict[str, Module]],
 ) -> list[set[Module]]:
-    """Modules of each subgraph that are also used by the next subgraph.
+    """Modules of each subgraph that are also used by a later subgraph.
 
-    Shared modules stay onloaded instead of being re-offloaded, so the next
-    subgraph never reads a file the async writer has not written yet, and
-    the staging worker never touches a live module out from under
-    calibration. Modules shared with non-adjacent subgraphs are re-offloaded
-    asynchronously like any other module; their readers are ordered behind
-    the writer with a flush before they run.
+    Computed in one backward pass. Shared modules stay onloaded instead of
+    being re-offloaded, so a later subgraph never reads a file the async
+    writer has not written yet, and the staging worker never touches a live
+    module out from under calibration. Shared modules are offloaded once,
+    after their final subgraph.
     """
-    return [
-        set(modules_per_subgraph[i].values())
-        & set(modules_per_subgraph[i + 1].values())
-        for i in range(len(modules_per_subgraph) - 1)
-    ] + [set()]
+    retained: list[set[Module]] = [set() for _ in range(len(modules_per_subgraph))]
+    later: set[Module] = set()
+    for index in reversed(range(len(modules_per_subgraph))):
+        own = set(modules_per_subgraph[index].values())
+        retained[index] = own & later
+        later |= own
+    return retained
 
 
 def _without_modules(
