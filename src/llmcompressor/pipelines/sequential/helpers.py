@@ -2,7 +2,8 @@ import contextlib
 import enum
 import inspect
 import sys
-from collections import UserDict, defaultdict, deque
+from collections import UserDict, deque
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import wraps
 from types import FunctionType, MethodType
@@ -441,7 +442,7 @@ def _get_max_tokens(dataloader: DataLoader) -> int:
 
     max_tokens = 0
     for batch in dataloader:
-        if isinstance(batch, dict):
+        if isinstance(batch, (dict, UserDict, Mapping)):
             input_ids = batch.get("input_ids", None)
             if isinstance(input_ids, torch.Tensor):
                 max_tokens = max(max_tokens, input_ids.numel())
@@ -1172,10 +1173,3 @@ def handle_sequential_oom(func):
             ) from e
 
     return wrapper
-
-
-def _invert_dict(d: dict) -> dict:
-    inverted = defaultdict(list)
-    for key, value in d.items():
-        inverted[value].append(key)
-    return inverted
