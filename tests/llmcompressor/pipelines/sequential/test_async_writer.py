@@ -264,6 +264,15 @@ def test_oversized_module_can_offload_on_its_own(tmp_path):
 def test_shared_tensors_get_distinct_offload_files(tmp_path, monkeypatch, shared_kind):
     started, release = threading.Event(), threading.Event()
     write = AsyncWriter._write_offloads
+    reserved_paths = []
+    reserve = DiskCache.reserve
+
+    def track_reserve(tensor, offload_dir, weight_name="weight"):
+        handle, path = reserve(tensor, offload_dir, weight_name)
+        reserved_paths.append(Path(path))
+        return handle, path
+
+    monkeypatch.setattr(DiskCache, "reserve", track_reserve)
 
     def delayed_write(*args):
         started.set()
@@ -274,12 +283,12 @@ def test_shared_tensors_get_distinct_offload_files(tmp_path, monkeypatch, shared
     first, second = torch.nn.Linear(4, 4, bias=False), torch.nn.Linear(4, 4, bias=False)
     if shared_kind == "parameter":
         second.weight = first.weight
-        storage, name = "_parameters", "weight"
+        name = "weight"
     else:
         shared = torch.arange(4.0)
         first.register_buffer("shared", shared)
         second.register_buffer("shared", shared)
-        storage, name = "_buffers", "shared"
+        name = "shared"
     expected = getattr(first, name).detach().clone()
     writer = AsyncWriter(max_pending_bytes=160)
     try:
@@ -289,10 +298,9 @@ def test_shared_tensors_get_distinct_offload_files(tmp_path, monkeypatch, shared
             try:
                 second_offload = executor.submit(_offload, second, writer, tmp_path)
                 second_offload.result(timeout=5)
-                first_handle = getattr(first, storage).offloaded_values[name]
-                second_handle = getattr(second, storage).offloaded_values[name]
-                first_path = Path(DiskCache.index[first_handle]["safetensors_file"])
-                second_path = Path(DiskCache.index[second_handle]["safetensors_file"])
+                # reservations happen on the calling thread, in submission
+                # order; the first offload is submitted before the second
+                first_path, second_path = reserved_paths[:2]
                 assert first_path != second_path
                 assert not first_path.exists()
             finally:

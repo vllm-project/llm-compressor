@@ -94,6 +94,12 @@ class AsyncWriter:
         if destination != "disk":
             offload_module(module, **settings)
             return
+        if not hasattr(DiskCache, "reserve"):
+            raise RuntimeError(
+                "Disk offloading requires a compressed-tensors release with "
+                "DiskCache.reserve (v0.22 or later); please upgrade "
+                "compressed-tensors"
+            )
         size = 0
         if self.is_source:
             # Check the budget before copying. Aliases count separately because
@@ -106,8 +112,6 @@ class AsyncWriter:
             )
             if size:
                 self._wait_for_capacity(size)
-        directory = Path(settings["offload_dir"])
-        directory.mkdir(parents=True, exist_ok=True)
         tensors_to_offload = []
 
         for storage in ("_parameters", "_buffers"):
@@ -122,17 +126,10 @@ class AsyncWriter:
                     continue
 
                 snapshot = self._holding_for_offload(tensor)
-                # Register the file location before installing the CT cache, so
-                # it accepts this meta handle without writing on the calling thread.
-                handle = send_tensors(tensor, device="meta")
-                path = Path(DiskCache._get_ct_file_path(directory, handle))
-                tensors_to_offload.append((path, {"weight": snapshot}))
-
-                DiskCache.index[handle] = {
-                    "safetensors_file": str(path),
-                    "weight_name": "weight",
-                    "dtype": str(tensor.dtype).removeprefix("torch."),
-                }
+                # CT mints a CT-managed pending file and registers the index
+                # entry; the executor finalizes the file later.
+                handle, reserved = DiskCache.reserve(tensor, settings["offload_dir"])
+                tensors_to_offload.append((Path(reserved), {"weight": snapshot}))
                 mapping[name] = handle
 
         # Submit immediately; the executor runs this task when its worker is free.
