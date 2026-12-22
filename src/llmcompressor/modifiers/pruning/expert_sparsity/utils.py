@@ -39,7 +39,7 @@ def is_excluded_moe_layer(moe_name: str) -> bool:
     :return: True when the module should be skipped
     """
     for part in moe_name.split("."):
-        if part == "mtp" or part == "visual" or part.startswith("vision"):
+        if part.startswith(("mtp", "visual", "vision")):
             return True
     return False
 
