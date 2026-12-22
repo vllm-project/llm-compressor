@@ -49,6 +49,30 @@ class _DecoderLayerWithAttention(nn.Module):
         self.up_proj = nn.Linear(128, 128)
 
 
+class _Decoder(nn.Module):
+    """Decoder layer whose projections are divisible by the W4A16 group size."""
+
+    def __init__(self):
+        super().__init__()
+        self.q_proj = nn.Linear(128, 128)
+        self.k_proj = nn.Linear(128, 128)
+
+    def forward(self, x):
+        return self.q_proj(x) + self.k_proj(x)
+
+
+class _TinyDecoderModel(nn.Module):
+    _no_split_modules = ["_Decoder"]
+
+    def __init__(self):
+        super().__init__()
+        self.decoder = _Decoder()
+        self.lm_head = nn.Linear(128, 128)
+
+    def forward(self, x):
+        return self.lm_head(self.decoder(x))
+
+
 @pytest.fixture(scope="module")
 def tiny_llama_model():
     """Load the repository's tiny Llama checkpoint without downloading weights."""
@@ -578,3 +602,31 @@ def test_apply_autoround_reference_output_follows_state_dataset_args(
         assert reference_output == [hidden]
     else:
         assert reference_output is None
+
+
+@pytest.mark.unit
+def test_estimate_sequential_memory():
+    """Each decoding layer holds the quantized output handed to the next one,
+    and its Linears are charged the tuning loop's forward and backward
+    activations, which process up to `batch_size` captured batches per step."""
+    model = _TinyDecoderModel()
+    modifier = AutoRoundModifier(ignore=["lm_head"], iters=0, scheme="W4A16")
+    modifier.on_initialize(State(model=model), sequential_targets=["_Decoder"])
+
+    tokens = 16
+    itemsize = model.decoder.q_proj.weight.dtype.itemsize
+    # one hidden-width stream of activations for the calibration batch
+    stream = tokens * model.decoder.q_proj.in_features * itemsize
+
+    # the quantized output passed as the next layer's input
+    assert modifier.estimate_sequential_memory(model.decoder, tokens) == (stream, 0)
+
+    # forward activations are stored for backward, and the backward pass
+    # materializes gradient buffers of comparable size, per tuning batch
+    expected = 2 * modifier.batch_size * stream
+    for proj in (model.decoder.q_proj, model.decoder.k_proj):
+        assert modifier.estimate_sequential_memory(proj, tokens) == (0, expected)
+
+    # modules outside the decoding layers AutoRound tunes
+    assert modifier.estimate_sequential_memory(model.lm_head, tokens) == (0, 0)
+    assert modifier.estimate_sequential_memory(nn.Linear(8, 8), tokens) == (0, 0)

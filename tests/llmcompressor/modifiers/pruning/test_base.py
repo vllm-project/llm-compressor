@@ -21,6 +21,7 @@ from compressed_tensors.offload import offload_module
 from pydantic import PrivateAttr
 
 from llmcompressor.core import Event, EventType
+from llmcompressor.modeling.restructures.moe import context as moe_context
 from llmcompressor.modifiers.factory import ModifierFactory
 from llmcompressor.modifiers.pruning import (
     ExpertPruningModifierBase,
@@ -434,3 +435,80 @@ def test_ignored_layers_collect_stats_but_are_not_pruned():
 
     # ignored layers are marked as unpruned in the per-layer config
     assert model._moe_sparsity_config.num_experts == [4, None, 4]
+
+
+# ---------------------------------------------------------------------------
+# Tests: sequential memory estimates
+# ---------------------------------------------------------------------------
+
+# (held, scratch) for one MoE layer of FakeMoEConfig(8 experts, 16 hidden,
+# top-2 routing) with 8 calibration tokens under sparse execution: held is the
+# layer's accumulated statistics, scratch the per-batch expert buffers
+_EXPECTED_ESTIMATES = {
+    _RecordingModifier: (32, 0),
+    REAPPruningModifier: (64, 192),
+    HOPEPruningModifier: (544, 576),
+    MoNePruningModifier: (1092, 1152),
+    RazorPruningModifier: (64, 3072),
+}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "modifier_cls",
+    list(_EXPECTED_ESTIMATES),
+    ids=lambda cls: cls.__name__,
+)
+def test_estimate_sequential_memory(modifier_cls):
+    """The estimate charges a MoE layer the statistics it accumulates until it
+    is pruned (held) and the per-batch expert buffers recorded while
+    calibrating it (scratch)."""
+    model = _model()
+    state = make_state(model)
+    modifier = modifier_cls(sparsity=0.5)
+    modifier.initialize(state)
+    modifier.update_event(state, Event(type_=EventType.CALIBRATION_START))
+
+    moe = model.layers[0]
+    assert (
+        modifier.estimate_sequential_memory(moe, num_tokens=8)
+        == (_EXPECTED_ESTIMATES[modifier_cls])
+    )
+
+    # modules which are not MoE layers hold and scratch nothing
+    assert modifier.estimate_sequential_memory(model, num_tokens=8) == (0, 0)
+    assert modifier.estimate_sequential_memory(torch.nn.Linear(4, 4), num_tokens=8) == (
+        0,
+        0,
+    )
+
+    # layers whose statistics were freed at their epoch end hold nothing
+    with torch.no_grad():
+        model(torch.randn(2, 8, 16))
+    modifier.update_event(state, Event(type_=EventType.SEQUENTIAL_EPOCH_END))
+    assert modifier.estimate_sequential_memory(moe, num_tokens=8) == (0, 0)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("modifier_cls", "expected"),
+    [
+        (REAPPruningModifier, (64, 768)),
+        (MoNePruningModifier, (1092, 4608)),
+    ],
+    ids=lambda value: value.__name__ if isinstance(value, type) else None,
+)
+def test_estimate_sequential_memory_calibrate_all(modifier_cls, expected, monkeypatch):
+    """Under the calibrate-all-experts flag every expert runs on every token,
+    so the per-batch buffers recorded for a layer grow accordingly."""
+    monkeypatch.setattr(moe_context, "_CALIBRATE_ALL_EXPERTS", True)
+
+    model = _model()
+    state = make_state(model)
+    modifier = modifier_cls(sparsity=0.5)
+    modifier.initialize(state)
+    modifier.update_event(state, Event(type_=EventType.CALIBRATION_START))
+
+    assert (
+        modifier.estimate_sequential_memory(model.layers[0], num_tokens=8) == expected
+    )

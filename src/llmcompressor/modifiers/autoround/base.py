@@ -183,6 +183,8 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
     _all_module_input: dict[str, list[tuple]] = PrivateAttr(default_factory=dict)
     _q_input: torch.Tensor | None = PrivateAttr(default=None)
     _capture_hooks: dict[str, Any] = PrivateAttr(default_factory=dict)
+    # modules inside the decoding layers AutoRound tunes
+    _decoding_layer_modules: set[torch.nn.Module] = PrivateAttr(default_factory=set)
 
     def on_initialize(self, state: State, **kwargs) -> bool:
         """
@@ -212,6 +214,12 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
         self._sequential_targets = infer_sequential_targets(
             state.model, sequential_targets=kwargs.get("sequential_targets")
         )
+        self._decoding_layer_modules = {
+            module
+            for _, layer in state.model.named_modules()
+            if self._is_decoding_layer(layer)
+            for module in layer.modules()
+        }
 
         return True
 
@@ -479,6 +487,55 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
         self.remove_hooks()
         self._q_input = None
         self._capture_hooks.clear()
+
+    def estimate_sequential_memory(
+        self, module: torch.nn.Module, num_tokens: int
+    ) -> tuple[int, int]:
+        """
+        Estimate the quantized block output handed to the next decoding layer,
+        which is held between subgraphs (held), and the activation memory of
+        AutoRound's tuning loop, which re-runs the decoding layer's forward and
+        backward on the captured calibration inputs (scratch). Captured inputs
+        are moved to the cpu as they are captured, and AutoRound keeps its
+        reference outputs and best parameters on the cpu, so they are not
+        counted; the rounding values it optimizes and their optimizer state are
+        small next to activations and are not counted either
+
+        :param module: module belonging to the subgraph being calibrated
+        :param num_tokens: number of calibration tokens, including padding
+        :return: tuple of (held, scratch) bytes
+        """
+        if module not in self._decoding_layer_modules:
+            return 0, 0
+
+        if self._is_decoding_layer(module):
+            first_linear = next(
+                (
+                    submodule
+                    for submodule in module.modules()
+                    if isinstance(submodule, torch.nn.Linear)
+                ),
+                None,
+            )
+            if first_linear is None:
+                return 0, 0
+
+            # the quantized output passed as the next layer's input
+            batch = (
+                num_tokens
+                * first_linear.in_features
+                * first_linear.weight.dtype.itemsize
+            )
+            return batch, 0
+
+        if isinstance(module, torch.nn.Linear):
+            # each tuning step concatenates up to `batch_size` captured batches
+            # along the batch dimension, and the backward pass materializes
+            # gradient buffers comparable to the forward activations
+            activation = num_tokens * module.out_features * module.weight.dtype.itemsize
+            return 0, 2 * self.batch_size * activation
+
+        return 0, 0
 
     def get_unquantized_layer_names(self, wrapped_model: torch.nn.Module) -> list[str]:
         unquantized_layers = []

@@ -1,33 +1,43 @@
 import math
 import sys
-from unittest.mock import MagicMock
+from types import SimpleNamespace
 
 import pytest
 import torch
 import torch.fx
+from compressed_tensors.offload.utils import module_size
+from torch.utils.data import DataLoader
 from transformers import AutoModelForCausalLM, WhisperForConditionalGeneration
 from transformers.modeling_outputs import MoeModelOutputWithPast
 
+import llmcompressor.pipelines.sequential.helpers as helpers
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.pipelines.sequential.ast_helpers import autowrap_forward
 from llmcompressor.pipelines.sequential.helpers import (
     INVOKED_SUBMODULES_META_KEY,
     Subgraph,
+    _find_modules_outside_subgraphs,
+    _get_node_roots,
+    _partition_graph,
+    _partition_subgraphs,
     _resolve_sequential_targets,
-    collect_subgraph_modules,
-    find_modules_outside_graph,
-    find_modules_outside_subgraphs,
+    _topological_partition,
+    _trace_consumed_names,
+    _trace_graph,
     find_target_nodes,
     get_sequential_ancestors,
     handle_sequential_oom,
-    partition_graph,
-    partition_subgraphs,
-    topological_partition,
-    trace_consumed_names,
-    trace_graph,
     trace_subgraphs,
 )
 from llmcompressor.utils.dev import skip_weights_download, skip_weights_initialize
+
+# memory estimates read `model.config`, which pre-trained models carry; mirror it
+# for plain test modules built directly by tests
+_DUMMY_CONFIG = SimpleNamespace(dtype=torch.float32, hidden_size=10)
+
+
+def _attach_config(model):
+    model.config = _DUMMY_CONFIG
 
 
 def run_subgraphs(model, subgraphs, inputs):
@@ -72,8 +82,7 @@ class DummyModelMultipleSequentialLayers(torch.nn.Module):
         x = self.layer3(x)
         x = self.layer4(x)
         x = self.layer5(x)
-        x = self.layer6(x)
-        return x
+        return self.layer6(x)
 
 
 def test_autowrap_forward_uses_unwrapped_function_globals(monkeypatch):
@@ -115,7 +124,9 @@ def test_traced_wrappers_preserve_model_output_attributes(output_router_logits):
     model = Model().eval()
     inputs = {"x": torch.randn(2, 10)}
     expected = model(**inputs)
-    graph, _ = trace_graph(model, inputs, sequential_targets=["Linear"], ignore=[])
+    graph = _trace_graph(
+        model, inputs, _resolve_sequential_targets(model, ["Linear"]), ignore=[]
+    )
 
     torch.testing.assert_close(graph(**inputs), expected)
 
@@ -187,13 +198,29 @@ def _assert_get_attr_precedes_consumers(partitions):
                     assert node_index[node] < node_index[user]
 
 
+def _partition_without_memory(
+    model, graph_module, targets, targets_per_subgraph=1
+) -> list[list[torch.fx.Node]]:
+    """Partition with an unlimited memory budget, ignoring memory estimates"""
+    _attach_config(model)
+    return _topological_partition(
+        model,
+        graph_module,
+        find_target_nodes(graph_module, targets),
+        targets_per_subgraph,
+        token_budget=0,
+        max_memory=sys.maxsize,
+        modifiers=[],
+    )
+
+
 def test_topological_partition_coverage():
     with skip_weights_initialize():
         model = DummyModelMultipleSequentialLayers()
 
     targets = _multiple_layer_targets(model)
     graph_module = torch.fx.symbolic_trace(model)
-    partitions = topological_partition(graph_module, targets)
+    partitions = _partition_without_memory(model, graph_module, targets)
 
     _assert_partition_coverage(graph_module, partitions, targets)
     _assert_get_attr_precedes_consumers(partitions)
@@ -204,9 +231,8 @@ def test_partition_graph_forward_equivalence():
 
     targets = _multiple_layer_targets(model)
     graph_module = torch.fx.symbolic_trace(model)
-    partitions = topological_partition(graph_module, targets)
-    subgraphs = partition_graph(model, partitions)
-    trace_consumed_names(subgraphs)
+    partitions = _partition_without_memory(model, graph_module, targets)
+    subgraphs = _partition_graph(model, partitions)
 
     sample_input = torch.randn(2, 10)
     expected = model(sample_input)
@@ -219,9 +245,8 @@ def test_partition_graph_branch_forward_equivalence():
 
     targets = {model.layer1, model.layer2, model.layer3}
     graph_module = torch.fx.symbolic_trace(model)
-    partitions = topological_partition(graph_module, targets)
-    subgraphs = partition_graph(model, partitions)
-    trace_consumed_names(subgraphs)
+    partitions = _partition_without_memory(model, graph_module, targets)
+    subgraphs = _partition_graph(model, partitions)
 
     sample_input = torch.randn(2, 10)
     expected = model(sample_input)
@@ -235,9 +260,8 @@ def test_trace_consumed_names_last_use():
 
     targets = _multiple_layer_targets(model)
     graph_module = torch.fx.symbolic_trace(model)
-    partitions = topological_partition(graph_module, targets)
-    subgraphs = partition_graph(model, partitions)
-    trace_consumed_names(subgraphs)
+    partitions = _partition_without_memory(model, graph_module, targets)
+    subgraphs = _partition_graph(model, partitions)
 
     all_input_names = set().union(*(subgraph.input_names for subgraph in subgraphs))
     for input_name in all_input_names:
@@ -260,8 +284,8 @@ def test_submodules_order_is_stable():
 
     targets = _multiple_layer_targets(model)
     graph_module = torch.fx.symbolic_trace(model)
-    partitions = topological_partition(graph_module, targets)
-    subgraphs = partition_graph(model, partitions)
+    partitions = _partition_without_memory(model, graph_module, targets)
+    subgraphs = _partition_graph(model, partitions)
 
     for subgraph in subgraphs:
         first = subgraph.submodules(model)
@@ -284,17 +308,10 @@ def test_topological_partition_default():
     with skip_weights_initialize():
         model = DummyModelMultipleSequentialLayers()
 
-    targets = {
-        model.layer1,
-        model.layer2,
-        model.layer3,
-        model.layer4,
-        model.layer5,
-        model.layer6,
-    }
+    targets = _multiple_layer_targets(model)
     gm = torch.fx.symbolic_trace(model)
 
-    assert len(topological_partition(gm, targets)) == 7
+    assert len(_partition_without_memory(model, gm, targets)) == 7
 
 
 def test_topological_partition_multiple_targets():
@@ -302,34 +319,20 @@ def test_topological_partition_multiple_targets():
         model = DummyModelMultipleSequentialLayers()
 
     gm = torch.fx.symbolic_trace(model)
-    targets = {
-        model.layer1,
-        model.layer2,
-        model.layer3,
-        model.layer4,
-        model.layer5,
-        model.layer6,
-    }
+    targets = _multiple_layer_targets(model)
 
-    assert len(topological_partition(gm, targets, 2)) == 4
+    assert len(_partition_without_memory(model, gm, targets, 2)) == 4
 
 
-def test_topological_partition_invalid():
-    with skip_weights_initialize():
-        model = DummyModelMultipleSequentialLayers()
+class _ConstantMemoryModifier:
+    """Holds the same number of bytes for every module it estimates"""
 
-    gm = torch.fx.symbolic_trace(model)
-    targets = {
-        model.layer1,
-        model.layer2,
-        model.layer3,
-        model.layer4,
-        model.layer5,
-        model.layer6,
-    }
+    def __init__(self, held: int = 0, scratch: int = 0):
+        self.held = held
+        self.scratch = scratch
 
-    with pytest.raises(ValueError):
-        topological_partition(gm, targets, 0)
+    def estimate_sequential_memory(self, module, num_tokens):
+        return self.held, self.scratch
 
 
 @pytest.mark.parametrize("targets_per_subgraph", [1, 2, 3, 4, 6])
@@ -341,66 +344,91 @@ def test_topological_partition_memory_matches_targets_per_subgraph(
 
     targets = set(model.layers)
     graph_module = torch.fx.symbolic_trace(model)
+    _attach_config(model)
     assert len(graph_module.graph.find_nodes(op="get_attr")) > 0
     target_nodes = find_target_nodes(graph_module, targets)
 
-    # when only targets cost memory, room for N targets partitions exactly like the
-    # integer setting
-    node_memory = {node: 1 for node in target_nodes}
-    assert topological_partition(
-        graph_module, targets, "auto", node_memory, targets_per_subgraph
-    ) == topological_partition(graph_module, targets, targets_per_subgraph)
+    # when only targets hold memory and each holds the same bytes, room for N
+    # targets partitions exactly like the integer setting
+    target_cost = module_size(model.layers[0]) + 1
+    assert _topological_partition(
+        model,
+        graph_module,
+        target_nodes,
+        targets_per_subgraph="auto",
+        token_budget=0,
+        max_memory=targets_per_subgraph * target_cost,
+        modifiers=[_ConstantMemoryModifier(held=1)],
+    ) == _partition_without_memory(model, graph_module, targets, targets_per_subgraph)
 
 
-def test_topological_partition_memory_cuts_before_non_targets():
+def test_topological_partition_memory_cuts_before_costly_non_targets():
     model = DummyModelWithBranch()
 
     targets = {model.layer1, model.layer2, model.layer3}
     graph_module = torch.fx.symbolic_trace(model)
+    _attach_config(model)
 
-    # every module costs memory, so a cut lands before the non-target `merge`, which
-    # then shares its partition with the next target
-    node_memory = {node: 1 for node in graph_module.graph.find_nodes(op="call_module")}
-    partitions = topological_partition(graph_module, targets, "auto", node_memory, 1)
+    # every module holds its size plus a constant, so the cut lands before the
+    # wider `merge`, which then shares its partition with the next target
+    layer = module_size(model.layer1) + 1
+    merge = module_size(model.merge) + 1
+    partitions = _topological_partition(
+        model,
+        graph_module,
+        find_target_nodes(graph_module, targets),
+        targets_per_subgraph="auto",
+        token_budget=0,
+        max_memory=merge + layer,
+        modifiers=[_ConstantMemoryModifier(held=1)],
+    )
     assert [[node.name for node in partition] for partition in partitions] == [
         ["x"],
-        ["layer1"],
-        ["layer2", "cat"],
+        ["layer1", "layer2", "cat"],
         ["merge", "layer3", "output"],
     ]
 
-    subgraphs = partition_graph(model, partitions)
-    trace_consumed_names(subgraphs)
+    subgraphs = _partition_graph(model, partitions)
     sample_input = torch.randn(2, 10)
     namespace = run_subgraphs(model, subgraphs, {"x": sample_input})
     assert torch.allclose(namespace["layer3"], model(sample_input))
 
 
 def test_partition_subgraphs_auto_groups_whole_targets(monkeypatch):
-    warning = MagicMock()
-    monkeypatch.setattr(
-        "llmcompressor.pipelines.sequential.helpers.logger.warning", warning
-    )
     with skip_weights_download():
         model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen3-0.6B")
 
-    graph, targets = trace_graph(
-        model,
-        model.dummy_inputs,
-        sequential_targets=["Qwen3DecoderLayer"],
-        ignore=DatasetArguments().tracing_ignore,
+    targets = _resolve_sequential_targets(model, ["Qwen3DecoderLayer"])
+    graph = _trace_graph(
+        model, model.dummy_inputs, targets, DatasetArguments().tracing_ignore
     )
     num_layers = len(model.model.layers)
     target_nodes = find_target_nodes(graph, targets)
 
-    # a plan with room for seven decoder layers per subgraph
+    # a plan in which only targets hold memory, with room for seven decoder
+    # layers per subgraph
     monkeypatch.setattr(
-        "llmcompressor.pipelines.sequential.helpers.plan_subgraph_memory",
-        lambda *args: ({node: 1 for node in target_nodes}, 7),
+        helpers,
+        "_estimate_node_held_memory",
+        lambda model, node, modifiers, num_tokens, required=False: int(
+            node in target_nodes
+        ),
     )
-    auto_args = ([], [], DatasetArguments())  # dataloader, modifiers, dataset_args
-    single = partition_subgraphs(model, graph, targets, 1)
-    grouped = partition_subgraphs(model, graph, targets, "auto", *auto_args)
+
+    def partition(targets_per_subgraph):
+        subgraphs, _ = _partition_subgraphs(
+            model,
+            graph,
+            targets,
+            targets_per_subgraph,
+            token_budget=0,
+            modifiers=[],
+            max_memory=7,
+        )
+        return subgraphs
+
+    single = partition(1)
+    grouped = partition("auto")
 
     # a group's modules are the union of its targets' modules, so per-target costs
     # add up to the cost of a group
@@ -412,40 +440,6 @@ def test_partition_subgraphs_auto_groups_whole_targets(monkeypatch):
         )
         assert set(subgraph.submodule_dict(model)) == expected
 
-    # without a plan, "auto" falls back to one target per subgraph
-    monkeypatch.setattr(
-        "llmcompressor.pipelines.sequential.helpers.plan_subgraph_memory",
-        lambda *args: None,
-    )
-    assert len(partition_subgraphs(model, graph, targets, "auto", *auto_args)) == len(
-        single
-    )
-
-    # "auto" cannot estimate memory without the calibration data and modifiers
-    with pytest.raises(ValueError, match="dataloader"):
-        partition_subgraphs(model, graph, targets, "auto")
-
-    # grouping more than one target per subgraph is not a target mismatch
-    warning.assert_not_called()
-
-
-def test_partition_subgraphs_warns_on_target_mismatch(monkeypatch):
-    warning = MagicMock()
-    monkeypatch.setattr(
-        "llmcompressor.pipelines.sequential.helpers.logger.warning", warning
-    )
-    with skip_weights_initialize():
-        model = DummyModelMultipleSequentialLayers()
-
-    graph_module = torch.fx.symbolic_trace(model)
-    targets = _multiple_layer_targets(model)
-    partition_subgraphs(model, graph_module, targets, 4)
-    warning.assert_not_called()
-
-    uncalled = torch.nn.Linear(10, 10)
-    partition_subgraphs(model, graph_module, targets | {uncalled}, 4)
-    warning.assert_called_once()
-
 
 @pytest.mark.parametrize("targets_per_subgraph", [1, 2, 3, 4, 5])
 def test_trace_subgraphs(targets_per_subgraph):
@@ -454,12 +448,15 @@ def test_trace_subgraphs(targets_per_subgraph):
     with skip_weights_download():
         model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen3-0.6B")
 
-    subgraphs = trace_subgraphs(
+    subgraphs, _ = trace_subgraphs(
         model,
-        model.dummy_inputs,
-        sequential_targets=[target],
+        DataLoader([model.dummy_inputs], batch_size=None),
+        [target],
         ignore=DatasetArguments().tracing_ignore,
         targets_per_subgraph=targets_per_subgraph,
+        batch_size=1,
+        modifiers=[],
+        gpu_memory_utilization=1,
     )
 
     # +1 refers to preamble before first target
@@ -476,6 +473,22 @@ def test_trace_subgraphs(targets_per_subgraph):
             ]
         )
         assert num_targets_present == targets_per_subgraph
+
+
+def test_trace_subgraphs_rejects_both_auto():
+    model = DummyModel()
+
+    with pytest.raises(ValueError, match="fix at least one"):
+        trace_subgraphs(
+            model,
+            DataLoader([{"x": torch.randn(2, 10)}], batch_size=None),
+            ["Linear"],
+            ignore=[],
+            targets_per_subgraph="auto",
+            batch_size="auto",
+            modifiers=[],
+            gpu_memory_utilization=1,
+        )
 
 
 @pytest.mark.parametrize(
@@ -512,7 +525,7 @@ def test_trace_consumed_names(input_names, expected_consumed_names):
     ]
     original_input_names = [subgraph.input_names.copy() for subgraph in subgraphs]
 
-    trace_consumed_names(subgraphs)
+    _trace_consumed_names(subgraphs)
 
     assert [
         subgraph.consumed_names for subgraph in subgraphs
@@ -585,11 +598,15 @@ def _subgraph_with_invoked_meta(model, invoked_names):
 
 def _trace_meta_model(model, sample_input, sequential_targets, **kwargs):
     """Trace `model` on meta tensors with the default tracing ignore list."""
+    kwargs.setdefault("targets_per_subgraph", 1)
     return trace_subgraphs(
         model,
-        sample_input,
-        sequential_targets=sequential_targets,
+        DataLoader([sample_input], batch_size=None),
+        sequential_targets,
         ignore=DatasetArguments().tracing_ignore,
+        batch_size=1,
+        modifiers=[],
+        gpu_memory_utilization=1,
         **kwargs,
     )
 
@@ -636,19 +653,6 @@ def test_subgraph_module_names_fail_loud_on_unknown_name():
         subgraph.submodules(model)
 
 
-def test_unowned_root_is_collected_without_claiming_subgraph_children():
-    model = DummyModel()
-    subgraphs = [_subgraph_with_invoked_meta(model, ["seq", "fc"])]
-
-    assert find_modules_outside_subgraphs(model, subgraphs) == {"": model}
-    assert set(collect_subgraph_modules(model, subgraphs)) == {
-        "seq",
-        "seq.0",
-        "seq.1",
-        "fc",
-    }
-
-
 @pytest.mark.parametrize("targets_per_subgraph", [1, 2])
 def test_trace_subgraphs_wrap_hidden_ownership(llama_meta_model, targets_per_subgraph):
     # `embed_tokens` runs inside the autowrapped `LlamaModel.forward`, so it is never a
@@ -657,7 +661,7 @@ def test_trace_subgraphs_wrap_hidden_ownership(llama_meta_model, targets_per_sub
     embed_tokens = model.model.embed_tokens
     root_children = list(model._modules)
 
-    subgraphs = _trace_meta_model(
+    subgraphs, _ = _trace_meta_model(
         model,
         sample_input,
         ["LlamaDecoderLayer"],
@@ -670,16 +674,18 @@ def test_trace_subgraphs_wrap_hidden_ownership(llama_meta_model, targets_per_sub
         if embed_tokens in subgraph.submodules(model)
     ]
     assert owners == [0]
-    assert "model.embed_tokens" not in find_modules_outside_subgraphs(model, subgraphs)
+    assert "model.embed_tokens" not in _find_modules_outside_subgraphs(model, subgraphs)
     # recording must not insert modules constructed in `forward` into the model
     assert list(model._modules) == root_children
 
 
 def test_call_module_nodes_carry_no_invoked_meta(llama_meta_model):
     # `call_module` nodes already own their descendants through `recurse`, so the
-    # tracer must only annotate nodes whose module calls are otherwise invisible
+    # tracer must only annotate nodes whose module calls are otherwise invisible.
+    # `get_attr` nodes may also carry the key for the module owning the parameter
+    # they read, which is redundant with `_get_node_roots` but harmless
     model, sample_input = llama_meta_model
-    subgraphs = _trace_meta_model(model, sample_input, ["LlamaDecoderLayer"])
+    subgraphs, _ = _trace_meta_model(model, sample_input, ["LlamaDecoderLayer"])
 
     annotated = [
         node
@@ -688,7 +694,7 @@ def test_call_module_nodes_carry_no_invoked_meta(llama_meta_model):
         if INVOKED_SUBMODULES_META_KEY in node.meta
     ]
     assert annotated, "expected at least one wrap-hidden module to be recorded"
-    assert all(node.op == "call_function" for node in annotated)
+    assert all(node.op != "call_module" for node in annotated)
     assert ["model.embed_tokens"] in [
         node.meta[INVOKED_SUBMODULES_META_KEY] for node in annotated
     ]
@@ -696,7 +702,9 @@ def test_call_module_nodes_carry_no_invoked_meta(llama_meta_model):
 
 def test_whisper_encoder_covered():
     # The entire Whisper encoder runs inside a wrapped function. Every module which
-    # is not an ancestor of a sequential target must still belong to some subgraph
+    # is not an ancestor of a sequential target must still belong to some subgraph:
+    # wrap-hidden modules are recorded by the tracer, and anything else is appended
+    # to subgraph 0 so that its state is materialized
     with skip_weights_download(WhisperForConditionalGeneration):
         model = WhisperForConditionalGeneration.from_pretrained(
             "openai/whisper-tiny", device_map="meta"
@@ -707,19 +715,28 @@ def test_whisper_encoder_covered():
     }
     sequential_targets = ["WhisperDecoderLayer"]
 
-    subgraphs = _trace_meta_model(model, sample_input, sequential_targets)
+    subgraphs, _ = _trace_meta_model(model, sample_input, sequential_targets)
 
     targets = _resolve_sequential_targets(model, sequential_targets)
     ancestors = get_sequential_ancestors(model, targets)
-    outside = find_modules_outside_subgraphs(model, subgraphs)
-    assert [name for name, module in outside.items() if module not in ancestors] == []
+    owned = {
+        module
+        for subgraph in subgraphs
+        for module in subgraph.submodule_dict(model).values()
+    }
+    assert not [
+        name
+        for name, module in model.named_modules()
+        if module not in ancestors and module not in owned
+    ]
 
     encoder_names = {
         f"model.encoder.{name}"
         for name, _ in model.model.encoder.named_modules()
         if name
     }
-    assert encoder_names <= set(collect_subgraph_modules(model, subgraphs))
+    owned_names = set().union(*(set(s.submodule_dict(model)) for s in subgraphs))
+    assert encoder_names <= owned_names
     assert encoder_names <= set(subgraphs[0].submodule_dict(model))
 
 
@@ -731,14 +748,121 @@ def test_whole_model_target_is_one_untraced_subgraph(targets_per_subgraph):
     )
     sample_input = {"input": torch.ones(1, 4)}
 
-    graph, targets = trace_graph(model, sample_input, [""], ignore=[])
-    assert targets == {model}
-    assert find_modules_outside_graph(model, graph) == {}
-
-    subgraphs = partition_subgraphs(model, graph, targets, targets_per_subgraph)
+    subgraphs, _ = trace_subgraphs(
+        model,
+        DataLoader([sample_input], batch_size=None),
+        [""],
+        ignore=[],
+        targets_per_subgraph=targets_per_subgraph,
+        batch_size=1,
+        modifiers=[],
+        gpu_memory_utilization=1,
+    )
     assert len(subgraphs) == 1
     assert subgraphs[0].input_names == {"input"}
     assert {"0", "1", "2"} <= set(subgraphs[0].submodule_dict(model))
     assert torch.equal(
         subgraphs[0].forward(model, **sample_input), model(**sample_input)
     )
+
+
+def test_invoked_modules_and_parameters():
+    """
+    Parameters which are read inside wrapped functions are recorded in
+    INVOKED_SUBMODULES_META_KEY, since they never produce `get_attr` nodes
+    """
+
+    class ModelWithInvokedModulesParameters(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = {}
+            self.device = torch.device("cpu")
+            self.linear = torch.nn.Linear(10, 10)
+
+        def forward(self, x):
+            # the condition is not statically evaluable, so the autowrapper hides
+            # the parameter read inside a wrapped leaf function, which executes on
+            # meta tensors while its `call_function` node is created
+            if x.shape[-1] > 0:
+                x = x @ self.linear.weight.T
+            return x
+
+    model = ModelWithInvokedModulesParameters().eval()
+    graph = _trace_graph(
+        model,
+        {"x": torch.randn(2, 10)},
+        _resolve_sequential_targets(model, ["Linear"]),
+        ignore=[],
+    )
+
+    # the parameter read is invisible to the tracer, so it produces no `get_attr`
+    # node and must instead be recorded on the wrapped call which reads it
+    assert not [node for node in graph.graph.nodes if node.op == "get_attr"]
+    wrapped_node = next(
+        node
+        for node in graph.graph.nodes
+        if node.op == "call_function" and node.target.__name__.startswith("wrapped_")
+    )
+    assert wrapped_node.meta[INVOKED_SUBMODULES_META_KEY] == ["linear"]
+
+
+def test_invoked_modules_and_directly_read_parameters():
+    """
+    A parameter which is read directly in a traced forward produces a `get_attr`
+    node, which records the module owning the parameter it reads. This matches the
+    ownership which `_get_node_roots` already infers from the node target
+    """
+
+    class ModelWithReadParameters(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = {}
+            self.device = torch.device("cpu")
+            self.linear = torch.nn.Linear(10, 10)
+
+        def forward(self, x):
+            return x @ self.linear.weight.T
+
+    model = ModelWithReadParameters().eval()
+    graph = _trace_graph(
+        model,
+        {"x": torch.randn(2, 10)},
+        _resolve_sequential_targets(model, ["Linear"]),
+        ignore=[],
+    )
+    getattr_node = next(node for node in graph.graph.nodes if node.op == "get_attr")
+    assert getattr_node.target == "linear.weight"
+    assert getattr_node.meta[INVOKED_SUBMODULES_META_KEY] == ["linear"]
+    assert _get_node_roots(model, getattr_node) == {"linear": model.linear}
+
+
+def test_root_level_parameters_record_no_module():
+    """
+    Root-level parameters are not recorded in INVOKED_SUBMODULES_META_KEY: naming
+    their module would record `""`, which claims the whole model (see
+    `_create_whole_model_graph`) and would count every module's weights against
+    the node which reads the parameter
+    """
+
+    class ModelWithRootParameter(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = {}
+            self.device = torch.device("cpu")
+            self.scale = torch.nn.Parameter(torch.ones(10))
+            self.layer = torch.nn.Linear(10, 10)
+
+        def forward(self, x):
+            return self.layer(x * self.scale)
+
+    model = ModelWithRootParameter().eval()
+    graph = _trace_graph(
+        model,
+        {"x": torch.randn(2, 10)},
+        _resolve_sequential_targets(model, ["Linear"]),
+        ignore=[],
+    )
+    scale_node = next(node for node in graph.graph.nodes if node.op == "get_attr")
+    assert scale_node.target == "scale"
+    assert INVOKED_SUBMODULES_META_KEY not in scale_node.meta
+    assert _get_node_roots(model, scale_node) == {}

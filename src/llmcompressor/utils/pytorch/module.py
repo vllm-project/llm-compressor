@@ -4,6 +4,7 @@ Utility / helper functions
 
 import torch
 from compressed_tensors.quantization.utils import is_module_quantized
+from compressed_tensors.utils import deprecated
 from loguru import logger
 from torch.nn import Module
 from transformers import PreTrainedModel
@@ -34,6 +35,7 @@ def qat_active(module: Module) -> bool:
     return False
 
 
+@deprecated()
 def get_no_split_params(model: PreTrainedModel) -> str | list[str]:
     """
     Get list of module classes that shouldn't be split when sharding. For
@@ -54,6 +56,7 @@ def get_no_split_params(model: PreTrainedModel) -> str | list[str]:
     return no_split_modules
 
 
+@deprecated()
 def infer_sequential_targets(
     model: Module, sequential_targets: str | list[str] | None = None
 ) -> str | list[str]:

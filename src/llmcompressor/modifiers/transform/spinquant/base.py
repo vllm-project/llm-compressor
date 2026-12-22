@@ -18,6 +18,7 @@ from transformers import PreTrainedModel
 from llmcompressor.core import Event, State
 from llmcompressor.modeling import center_embeddings, fuse_norm_linears
 from llmcompressor.modifiers import Modifier
+from llmcompressor.modifiers.transform.utils import estimate_online_rotation_scratch
 from llmcompressor.typing import NamedModules
 from llmcompressor.utils import get_high_precision, untie_word_embeddings
 
@@ -172,6 +173,21 @@ class SpinQuantModifier(Modifier, use_enum_values=True):
             for arg in scheme.apply
             for name, module in match_named_modules(model, arg.targets, arg.ignore)
         ]
+
+    def estimate_sequential_memory(
+        self, module: torch.nn.Module, num_tokens: int
+    ) -> tuple[int, int]:
+        """
+        Estimate the activation memory the online rotations (R3 and R4) attached
+        to a module allocate while rotating its activations (scratch). Rotation
+        weights are parameters of the model, which the weight estimates of the
+        sequential pipeline already account for
+
+        :param module: module belonging to the subgraph being calibrated
+        :param num_tokens: number of calibration tokens, including padding
+        :return: tuple of (held, scratch) bytes
+        """
+        return 0, estimate_online_rotation_scratch(module, num_tokens)
 
     def _center_embeddings(self, model: PreTrainedModel):
         for _, embedding in match_named_modules(

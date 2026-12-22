@@ -3,11 +3,10 @@ Utility functions for parsing and processing argument classes.
 
 Provides helper functions for parsing command-line arguments and
 configuration dictionaries into structured argument dataclasses used in
-LLM compression workflows. Handles argument validation, deprecation
-warnings, and processor resolution.
+LLM compression workflows. Handles argument validation and processor
+resolution.
 """
 
-from loguru import logger
 from transformers import HfArgumentParser
 
 from llmcompressor.args import (
@@ -44,6 +43,15 @@ def parse_args(
     output_dir = kwargs.pop("output_dir", None)
 
     parser_args = (ModelArguments, DatasetArguments, RecipeArguments)
+
+    # pop removed arguments (deprecated names with no backing field), warning
+    # instead of letting parse_dict reject them as unrecognized keys
+    for dataclass_type in parser_args:
+        pop_removed_arguments = getattr(dataclass_type, "pop_removed_arguments", None)
+        if pop_removed_arguments is not None:
+            # stacklevel points past parse_args at whoever called it
+            pop_removed_arguments(kwargs, stacklevel=3)
+
     parser = HfArgumentParser(parser_args)
     parsed_args = parser.parse_dict(kwargs)
 
@@ -56,20 +64,6 @@ def parse_args(
                 key, value = recipe_arg.split("=")
                 arg_dict[key] = value
             recipe_args.recipe_args = arg_dict
-
-    # raise deprecation warnings
-    if dataset_args.remove_columns is not None:
-        logger.warning(
-            "`remove_columns` argument is deprecated. When tokenizing datasets, all "
-            "columns which are invalid inputs the tokenizer will be removed",
-            DeprecationWarning,
-        )
-    if not dataset_args.quantization_aware_calibration:
-        logger.warning(
-            "`quantization_aware_calibration` argument is deprecated and has no effect."
-            "It will be removed in a future release.",
-            DeprecationWarning,
-        )
 
     # silently assign tokenizer to processor
     resolve_processor_from_model_args(model_args)

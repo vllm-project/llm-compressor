@@ -10,21 +10,12 @@ from llmcompressor.modeling.kimi_k3 import KimiK3ForConditionalGeneration
 from llmcompressor.modeling.patch.llama4_patch import patch_llama4_image_outputs
 from llmcompressor.pipelines.sequential.helpers import (
     _resolve_sequential_targets,
-    find_modules_outside_subgraphs,
     get_sequential_ancestors,
 )
 from llmcompressor.transformers.tracing.debug import trace
 from llmcompressor.utils.helpers import calibration_forward_context
 from llmcompressor.utils.pytorch.module import get_no_split_params
 from tests.testing_utils import requires_hf_token
-
-# Modules called inside wrapped functions which cannot execute on meta tensors are not
-# attributed to any subgraph and stay onloaded (trace_subgraphs warns about them)
-KNOWN_UNOWNED_MODULES = {
-    "inference-optimization/Llama-4-Scout-1.7B-0.4B-Instruct": {
-        "multi_modal_projector.linear_1",  # wrapped fn mutates an immutable_dict
-    },
-}
 
 # Model-specific context managers that patch upstream bugs which otherwise break
 # tracing/calibration (see the referenced modules for details)
@@ -251,19 +242,28 @@ def test_model_trace(model_id, model_class, targets, modality, backends):
         assert len(subgraphs) == len(target_modules) + 1
 
         # every parameterized module which executes and is not inlined as an
-        # ancestor must be owned by a subgraph, including modules called inside
-        # wrapped functions
+        # ancestor must be owned by a subgraph: modules called inside wrapped
+        # functions are recorded by the tracer, and modules which no traced node
+        # calls are appended to subgraph 0 so that their state is materialized
         executed = run_model_with_hooks(model, sample_input)
     resolved = _resolve_sequential_targets(
         model, get_sequential_targets(model, targets)
     )
     ancestors = get_sequential_ancestors(model, resolved)
+    owned = {
+        module
+        for subgraph in subgraphs
+        for module in subgraph.submodule_dict(model).values()
+    }
     missing = [
         name
-        for name, module in find_modules_outside_subgraphs(model, subgraphs).items()
-        if name in executed and module not in ancestors and module._parameters
+        for name, module in model.named_modules()
+        if name in executed
+        and module not in ancestors
+        and module not in owned
+        and module._parameters
     ]
-    assert set(missing) <= KNOWN_UNOWNED_MODULES.get(model_id, set()), missing
+    assert missing == [], missing
 
 
 def run_model_with_hooks(model, sample_input) -> set[str]:

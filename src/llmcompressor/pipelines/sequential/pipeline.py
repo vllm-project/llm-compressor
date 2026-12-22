@@ -9,6 +9,7 @@ import torch
 from loguru import logger
 from torch.utils.data.dataloader import DataLoader
 from tqdm import tqdm
+from transformers import PreTrainedModel
 
 from llmcompressor.core import LifecycleCallbacks, active_session
 from llmcompressor.modeling.restructures import RestructureHandler
@@ -27,15 +28,12 @@ from llmcompressor.pipelines.sequential.error_logging import (
 )
 from llmcompressor.pipelines.sequential.helpers import (
     compress_subgraph_modules,
-    find_modules_outside_graph,
     handle_sequential_oom,
-    partition_subgraphs,
-    trace_graph,
+    trace_subgraphs,
     validate_subgraphs,
 )
 from llmcompressor.utils.dev import get_main_device
 from llmcompressor.utils.helpers import DisableQuantization, calibration_forward_context
-from llmcompressor.utils.pytorch.module import infer_sequential_targets
 
 if TYPE_CHECKING:
     from llmcompressor.args.dataset_arguments import DatasetArguments
@@ -65,7 +63,7 @@ class SequentialPipeline(CalibrationPipeline):
     @staticmethod
     @handle_sequential_oom
     def __call__(
-        model: torch.nn.Module,
+        model: PreTrainedModel,
         dataloader: DataLoader,
         dataset_args: "DatasetArguments",
         restructure_handler: RestructureHandler,
@@ -104,59 +102,38 @@ class SequentialPipeline(CalibrationPipeline):
         # prepare model for sequential onloading
         onload_device = get_main_device()
         offload_device = torch.device(dataset_args.sequential_offload_device)
+        stage_weights_in_pinned_memory = dataset_args.stage_weights_in_pinned_memory
 
-        modifiers = session.lifecycle.recipe.modifiers
-
-        # prepare to trace subgraphs
-        sequential_targets = infer_sequential_targets(
-            model, dataset_args.sequential_targets
-        )
-        ignore = dataset_args.tracing_ignore
-
-        # trace subgraphs
-        sample_input = next(iter(dataloader))
-        graph, targets = trace_graph(model, sample_input, sequential_targets, ignore)
-        persistent_modules = find_modules_outside_graph(model, graph)
-        if any(name != "" for name in persistent_modules):
-            warnings.warn(
-                "Found persistent modules outside of subgraphs. "
-                "This feature will be deprecated in a future release.",
-                FutureWarning,
-                stacklevel=2,
-            )
-
-        # Layerwise meta tracing leaves at least the root outside subgraphs; keep
-        # its direct state and other persistent modules onloaded across calibration.
-        # A whole-model subgraph already owns the root; empty mappings are a no-op.
-        # Onload before partitioning so the auto planner accounts for this memory.
-        persistent_offload_kwargs = onload_and_restructure_modules(
-            persistent_modules, restructure_handler, onload_device
-        )
-
+        # start modifiers before tracing, so that the state they attach (ex. fused
+        # observer groups) is visible when subgraph ownership is validated
         LifecycleCallbacks.calibration_start()
 
-        # partitioned once modifiers have started, so that "auto" can estimate the
-        # memory they need
-        subgraphs = partition_subgraphs(
+        # trace subgraphs
+        subgraphs, token_budget = trace_subgraphs(
             model,
-            graph,
-            targets,
-            dataset_args.sequential_targets_per_subgraph,
-            dataloader,
-            modifiers,
-            dataset_args,
+            dataloader=dataloader,
+            sequential_targets=dataset_args.sequential_targets,
+            ignore=dataset_args.tracing_ignore,
+            targets_per_subgraph=dataset_args.sequential_targets_per_subgraph,
+            batch_size=dataset_args.batch_size,
+            modifiers=session.lifecycle.recipe.modifiers,
+            gpu_memory_utilization=dataset_args.gpu_memory_utilization,
         )
-        validate_subgraphs(model, subgraphs, restructure_handler)
         num_subgraphs = len(subgraphs)
+        validate_subgraphs(model, subgraphs, restructure_handler)
+
+        # FUTURE: in the next PR, use `token_budget` to modify dataloader & sampler
+        # if token_budget < dataset_args.max_seq_length: error
+
+        # prepare intermediates cache
+        activations = IntermediatesCache.from_dataloader(
+            dataloader, onload_device, offload_device
+        )
+        session.state.sequential_activations = activations
 
         with contextlib.ExitStack() as stack:
             stack.enter_context(calibration_forward_context(model))
             stack.enter_context(DisableQuantization(model))
-            # prepare intermediates cache
-            session.state.sequential_activations = IntermediatesCache.from_dataloader(
-                dataloader, onload_device, offload_device
-            )
-            activations = session.state.sequential_activations
             stack.callback(setattr, session.state, "sequential_activations", None)
 
             # prepare error-logging cache (separate from activations so that
@@ -186,10 +163,6 @@ class SequentialPipeline(CalibrationPipeline):
                 ]
             else:
                 session.state.loss_masks = None
-
-            stage_weights_in_pinned_memory = getattr(
-                dataset_args, "stage_weights_in_pinned_memory", False
-            )
 
             # A single worker preserves staging order and bounds staged memory.
             stage_executor = stack.enter_context(ThreadPoolExecutor(max_workers=1))
@@ -330,13 +303,5 @@ class SequentialPipeline(CalibrationPipeline):
                 #### END OF ONLOAD ####
                 #######################
 
-            # Finish calibration before packing modules outside the traced subgraphs.
+            # redundant, finish any remaining compression
             LifecycleCallbacks.calibration_end()
-            if dataset_args.layerwise_compression:
-                compress_subgraph_modules(persistent_modules)
-
-            # Restore temporary conversions that weren't part of a traced subgraph,
-            # such as persistent modules.
-            if restore:
-                restructure_handler.restore_modules(persistent_modules)
-            subgraph_offload_modules(persistent_modules, persistent_offload_kwargs)

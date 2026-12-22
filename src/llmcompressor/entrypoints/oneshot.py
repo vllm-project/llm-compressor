@@ -53,10 +53,7 @@ from llmcompressor.transformers.compression.mtp import (
     validate_mtp_copy_source,
 )
 from llmcompressor.utils.dev import get_main_device
-from llmcompressor.utils.helpers import (
-    disable_hf_kernels,
-    use_eager_attention,
-)
+from llmcompressor.utils.helpers import disable_hf_kernels
 
 __all__ = ["Oneshot", "oneshot"]
 
@@ -222,7 +219,6 @@ class Oneshot:
                 level="DEBUG",
             )
 
-        self.use_eager_attention = kwargs.pop("use_eager_attention", False)
         model_args, dataset_args, recipe_args, output_dir = parse_args(**kwargs)
 
         self.model_args = model_args
@@ -330,8 +326,6 @@ class Oneshot:
         with ExitStack() as stack:
             if self.dataset_args.moe_calibrate_all_experts:
                 stack.enter_context(moe_calibration_context())
-            if self.use_eager_attention:
-                stack.enter_context(use_eager_attention(self.model))
 
             # Modifiers may adjust dataset arguments in place during calibration
             # (e.g. AutoRoundModifier forces propagate_error=False). State holds a
@@ -475,11 +469,9 @@ def oneshot(
     overwrite_cache: bool = False,
     preprocessing_num_workers: int | None = None,
     dataloader_num_workers: int = 0,
-    min_tokens_per_module: float | None = None,
     moe_calibrate_all_experts: bool = True,
     lazy_linearization: bool = True,
     pipeline: str | None = "independent",
-    use_eager_attention: bool = False,
     tracing_ignore: list[str] = [
         "_update_causal_mask",
         "create_causal_mask",
@@ -497,7 +489,6 @@ def oneshot(
     ],
     sequential_targets: list[str] | None = None,
     sequential_offload_device: str = "cpu",
-    quantization_aware_calibration: bool = True,
     stage_weights_in_pinned_memory: bool = False,
     layerwise_decompression: bool = False,
     log_sequential_error: bool = False,
@@ -571,8 +562,6 @@ def oneshot(
         is 0 (safe for low CPU/GPU memory). Set to 2 or more for faster calibration if
         you have sufficient RAM. Custom data collators may not work with
         multiprocessing.
-    :param min_tokens_per_module: Deprecated and has no effect. Will be removed in
-        a future release.
     :param moe_calibrate_all_experts: Whether to calibrate all experts during MoE
         model calibration. When True, all experts will see all tokens during
         calibration, ensuring proper quantization statistics. When False, only
@@ -583,9 +572,6 @@ def oneshot(
         Default is True.
     :param pipeline: Calibration pipeline used to calibrate model Options:
         ['basic', 'datafree', 'sequential', 'independent']
-    :param use_eager_attention: Whether to force eager attention during tracing and
-        calibration. By default, the model's configured attention implementation is
-        used for both.
     :param tracing_ignore: List of functions to ignore during tracing, either
         {module}.{method_name} or {function_name}
     :param sequential_targets: List of layer targets for the sequential pipeline.
@@ -595,8 +581,6 @@ def oneshot(
     :param sequential_offload_device: Device used to offload intermediate activations
         between sequential layers. It is recommended to use `cuda:1` if using more
         than one gpu. Default is cpu.
-    :param quantization_aware_calibration: Deprecated. This argument has no effect
-        and will be removed in a future release.
     :param stage_weights_in_pinned_memory: When using the sequential pipeline, stage
         offloaded module tensors in pinned CPU memory before onloading them to the
         execution device. Default False.

@@ -8,6 +8,7 @@ seed, so an order that depended on set or hash iteration would differ here.
 import pytest
 import torch
 import torch.distributed as dist
+from torch.utils.data import DataLoader
 from transformers import LlamaConfig, LlamaForCausalLM
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
@@ -34,11 +35,15 @@ def test_subgraph_module_order_matches_across_ranks():
             "input_ids": torch.zeros(1, 8, dtype=torch.long),
             "attention_mask": torch.ones(1, 8, dtype=torch.long),
         }
-        subgraphs = trace_subgraphs(
+        subgraphs, _ = trace_subgraphs(
             model,
-            sample_input,
-            sequential_targets=["LlamaDecoderLayer"],
+            DataLoader([sample_input], batch_size=None),
+            ["LlamaDecoderLayer"],
             ignore=DatasetArguments().tracing_ignore,
+            targets_per_subgraph=1,
+            batch_size=1,
+            modifiers=[],
+            gpu_memory_utilization=1,
         )
 
         local = [list(subgraph.submodule_dict(model)) for subgraph in subgraphs]

@@ -92,16 +92,20 @@ def _prepare(tmp_path, offload_device):
     return model, handler, data, expected
 
 
-def _check_result(model, handler, data, expected, restore, offload_device):
+def _check_result(model, handler, data, expected, restore, offload_device, unowned=()):
     norm_cls = Gemma2RMSNorm if restore else NormCalibrationModule
     assert isinstance(model.norm, norm_cls)
     assert isinstance(model.persistent_norm, norm_cls)
-    assert not handler.mapping
+    # Ancestors of the sequential targets are traced through rather than owned by
+    # a subgraph, so their (here empty) direct state is never materialized
+    assert set(handler.mapping) == set(unowned)
     norm_restructure = next(
         item for item in handler.restructures if isinstance(item, OffsetNormRestructure)
     )
     assert bool(norm_restructure.original_modules) is not restore
     for module in model.modules():
+        if module in unowned:
+            continue
         assert isinstance(module._parameters, OffloadCache)
         assert str(module._parameters.offload_device) == offload_device
     with torch.no_grad():
@@ -134,7 +138,11 @@ def test_pipeline_restore_default_and_override(
             model, data, args, handler, **({} if restore else {"restore": False})
         )
         session.finalize()
-    _check_result(model, handler, data, expected, restore, offload_device)
+    # the split graph leaves the root as an unowned ancestor of the linear target
+    unowned = [model] if targets == ["linear"] else []
+    _check_result(
+        model, handler, data, expected, restore, offload_device, unowned=unowned
+    )
 
 
 @pytest.mark.parametrize("offload_device", ["cpu", "disk"])

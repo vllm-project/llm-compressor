@@ -28,6 +28,9 @@ from torch import distributed as dist
 from transformers import PreTrainedModel
 
 from llmcompressor.core import Event, State
+from llmcompressor.modeling.restructures.moe.context import (
+    get_calibrate_all_experts_flag,
+)
 from llmcompressor.modeling.restructures.moe.helpers import MoEConfig
 from llmcompressor.modeling.restructures.moe.linear_experts import ExpertMLP
 from llmcompressor.modifiers import Modifier
@@ -87,6 +90,9 @@ class ExpertPruningModifierBase(Modifier):
     _moe_config: MoEConfig = PrivateAttr()
     _n_experts_to_drop: int = PrivateAttr(default=0)
     _n_experts_to_drop_per_group: int | None = PrivateAttr(default=None)
+
+    # MoE layer module -> its name, for memory estimates
+    _moe_modules: dict[torch.nn.Module, str] = PrivateAttr(default_factory=dict)
 
     # per-layer stats used to inform pruning decisions
     _moe_stats: dict[str, dict[str, torch.Tensor]] = PrivateAttr(default_factory=dict)
@@ -236,6 +242,7 @@ class ExpertPruningModifierBase(Modifier):
             if experts is None or router is None:
                 continue
 
+            self._moe_modules[moe] = moe_name
             device = torch.device(get_execution_device(experts))
             if device.type == "meta":
                 device = get_main_device()
@@ -398,10 +405,78 @@ class ExpertPruningModifierBase(Modifier):
 
         # cleanup
         self._moe_stats.clear()
+        self._moe_modules.clear()
         self._retained_experts.clear()
         self._report.clear()
 
         return True
+
+    # -- memory estimates -----------------------------------------------------
+
+    def estimate_sequential_memory(
+        self, module: torch.nn.Module, num_tokens: int
+    ) -> tuple[int, int]:
+        """
+        Estimate the per-expert statistics held on a layer's execution device
+        until the layer is pruned (held), and the per-batch expert buffers
+        recorded while calibrating it (scratch). Pruning itself only rebuilds
+        the experts from the retained experts and reorders the router rows, so
+        it needs little memory beyond the statistics
+
+        :param module: module belonging to the subgraph being calibrated
+        :param num_tokens: number of calibration tokens, including padding
+        :return: tuple of (held, scratch) bytes
+        """
+        moe_name = self._moe_modules.get(module)
+        if moe_name is None or moe_name not in self._moe_stats:
+            return 0, 0
+
+        held = sum(
+            tensor.numel() * tensor.element_size()
+            for tensor in self._moe_stats[moe_name].values()
+        )
+        return held, self._estimate_batch_scratch(module, moe_name, num_tokens)
+
+    def _estimate_batch_scratch(
+        self, module: torch.nn.Module, moe_name: str, num_tokens: int
+    ) -> int:
+        """
+        Estimate the bytes of per-batch expert buffers recorded while
+        calibrating the MoE layer ``moe_name``, which subclasses may override.
+        Defaults to no memory beyond the accumulated statistics
+
+        :param module: the MoE layer module the buffers are recorded for
+        :param moe_name: name of the MoE layer
+        :param num_tokens: number of calibration tokens, including padding
+        :return: scratch bytes
+        """
+        return 0
+
+    def _estimate_norms_scratch(self, num_tokens: int) -> int:
+        """
+        Estimate the bytes of the per-batch expert-norm buffers recorded by the
+        first-order saliency modifiers: one norm per (token, expert) evaluation,
+        plus the fp32 copy of each expert's output made while computing them
+
+        :param num_tokens: number of calibration tokens, including padding
+        :return: scratch bytes
+        """
+        config = self._moe_config
+        experts_run = self._experts_run_per_token()
+        routed_per_expert = num_tokens * experts_run // config.num_experts
+        return (
+            num_tokens * experts_run * self.precision.itemsize
+            + routed_per_expert * config.hidden_dim * self.precision.itemsize
+        )
+
+    def _experts_run_per_token(self) -> int:
+        """
+        :return: the number of expert evaluations each token triggers: every
+            expert under the calibrate-all-experts flag, its top-k otherwise
+        """
+        if get_calibrate_all_experts_flag():
+            return self._moe_config.num_experts
+        return self._moe_config.num_experts_per_tok
 
     # -- calibration hooks ---------------------------------------------------
 

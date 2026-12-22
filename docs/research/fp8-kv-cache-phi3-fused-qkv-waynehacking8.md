@@ -66,7 +66,6 @@ oneshot(
     num_calibration_samples=64,
     shuffle_calibration_samples=False,
     pipeline="basic",
-    use_eager_attention=True,
 )
 ```
 

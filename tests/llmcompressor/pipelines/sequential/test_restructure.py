@@ -31,7 +31,8 @@ from llmcompressor.modifiers import Modifier
 from llmcompressor.observers.base import Observer
 from llmcompressor.pipelines.data_free import DataFreePipeline
 from llmcompressor.pipelines.sequential.helpers import (
-    partition_subgraphs,
+    _get_max_memory,
+    _partition_subgraphs,
     validate_subgraphs,
 )
 from llmcompressor.utils.dev import get_main_device
@@ -40,6 +41,9 @@ from llmcompressor.utils.dev import get_main_device
 class _NoOpModifier(Modifier):
     def on_initialize(self, state, **kwargs):
         return True
+
+    def estimate_sequential_memory(self, module, num_tokens):
+        return 0, 0
 
 
 @pytest.mark.parametrize("pipeline", ["datafree", "basic"])
@@ -156,11 +160,14 @@ def test_validate_subgraphs_keeps_lazy_moe_tree_together(
         hidden = graph.call_module(target, args=args)
     graph.output(hidden)
     traced = torch.fx.GraphModule(model, graph)
-    subgraphs = partition_subgraphs(
+    subgraphs, _ = _partition_subgraphs(
         model,
         traced,
         {model.get_submodule(target) for target in targets},
         targets_per_subgraph,
+        token_budget=0,
+        modifiers=[],
+        max_memory=_get_max_memory(1.0),
     )
     if split_block:
         with pytest.raises(ValueError, match="lazy_linearization=False"):
@@ -247,7 +254,6 @@ def test_plain_tensor_attributes_remain_real_through_tracing(tmp_path):
         pipeline="sequential",
         sequential_targets=["LlamaDecoderLayer"],
         dataset=DataLoader([inputs], batch_size=None),
-        use_eager_attention=True,
     )
 
     assert projection.offset is offset
@@ -286,10 +292,23 @@ def test_pipeline_preserves_root_registered_state(tmp_path, pipeline):
         else DataLoader([inputs], batch_size=None),
     )
 
-    assert all(not tensor.is_meta for tensor in model.state_dict().values())
-    torch.testing.assert_close(model.root_weight.cpu(), torch.arange(4.0))
-    torch.testing.assert_close(
-        model.root_buffer.cpu(), torch.arange(4, dtype=torch.int64)
+    if pipeline == "sequential":
+        # The root is an ancestor of the decoder layer targets, so no subgraph owns
+        # it and its direct state is never materialized; only state owned by the
+        # subgraphs is calibrated and offloaded
+        assert model.root_weight.is_meta
+        assert model.root_buffer.is_meta
+    else:
+        assert all(not tensor.is_meta for tensor in model.state_dict().values())
+        torch.testing.assert_close(model.root_weight.cpu(), torch.arange(4.0))
+        torch.testing.assert_close(
+            model.root_buffer.cpu(), torch.arange(4, dtype=torch.int64)
+        )
+
+    assert all(
+        not tensor.is_meta
+        for name, tensor in model.state_dict().items()
+        if not name.startswith(("root_weight", "root_buffer"))
     )
 
 

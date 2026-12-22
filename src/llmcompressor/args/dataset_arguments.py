@@ -7,12 +7,16 @@ sources and processing pipelines. Supports various input formats including
 HuggingFace datasets, custom JSON/CSV files, and DVC-managed datasets.
 """
 
-import warnings
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, ClassVar
 
 from datasets import Dataset, DatasetDict
 from torch.utils.data import DataLoader
+
+from llmcompressor.args.deprecation import (
+    DeprecatedArgument,
+    DeprecatedArgumentsMixin,
+)
 
 
 @dataclass
@@ -28,10 +32,21 @@ class DVCDatasetArguments:
 
 
 @dataclass
-class CustomDatasetArguments(DVCDatasetArguments):
+class CustomDatasetArguments(DVCDatasetArguments, DeprecatedArgumentsMixin):
     """
     Arguments for calibration using custom datasets
     """
+
+    deprecated_arguments: ClassVar[dict[str, DeprecatedArgument]] = {
+        "preprocessing_func": DeprecatedArgument(
+            "Preprocess and tokenize the dataset before passing it to oneshot(); "
+            "see examples/custom_dataset_example.py."
+        ),
+        "remove_columns": DeprecatedArgument(
+            "When tokenizing datasets, all columns which are invalid inputs to "
+            "the tokenizer are removed automatically."
+        ),
+    }
 
     dataset_path: str | None = field(
         default=None,
@@ -93,34 +108,6 @@ class CustomDatasetArguments(DVCDatasetArguments):
         },
     )
 
-    def __post_init__(self):
-        if self.preprocessing_func is not None:
-            warnings.warn(
-                "`preprocessing_func` is deprecated and will be removed in a future "
-                "release. Preprocess and tokenize the dataset before passing it to "
-                "oneshot(); see examples/custom_dataset_example.py.",
-                FutureWarning,
-                stacklevel=3,
-            )
-
-        # defined on DatasetArguments; read here so the warning points at the caller
-        if getattr(self, "min_tokens_per_module", None) is not None:
-            warnings.warn(
-                "`min_tokens_per_module` is deprecated, has no effect, and will be "
-                "removed in a future release.",
-                FutureWarning,
-                stacklevel=3,
-            )
-
-        self.validate()
-
-    def validate(self):
-        """
-        Raise a ValueError if any argument has an invalid value. Subclasses extend this
-        rather than `__post_init__`, so that the deprecation warning above keeps
-        pointing at the caller
-        """
-
 
 @dataclass
 class DatasetArguments(CustomDatasetArguments):
@@ -131,6 +118,16 @@ class DatasetArguments(CustomDatasetArguments):
     Using `HfArgumentParser` we can turn this class into argparse
     arguments to be able to specify them on the command line
     """
+
+    deprecated_arguments: ClassVar[dict[str, DeprecatedArgument]] = {
+        "min_tokens_per_module": DeprecatedArgument("It has no effect."),
+        "quantization_aware_calibration": DeprecatedArgument(
+            "It has no effect.", default=True
+        ),
+        "use_eager_attention": DeprecatedArgument(
+            "Attention should be selected by transformers config"
+        ),
+    }
 
     dataset: str | Dataset | DatasetDict | DataLoader | None = field(
         default=None,
@@ -206,15 +203,6 @@ class DatasetArguments(CustomDatasetArguments):
             "help": "Whether to pad all samples to `max_seq_length`. If False, "
             "will pad the samples dynamically when batching to the maximum length "
             "in the batch (which can be faster on GPU but will be slower on TPU)."
-        },
-    )
-    min_tokens_per_module: float | None = field(
-        default=None,
-        metadata={
-            "help": (
-                "Deprecated and has no effect. This argument is not read "
-                "anywhere and will be removed in a future release."
-            ),
         },
     )
     moe_calibrate_all_experts: bool = field(
@@ -303,13 +291,6 @@ class DatasetArguments(CustomDatasetArguments):
             "whole calibration, counts against it. Lower it if calibration runs out "
             "of memory, which leaves more headroom for what the memory estimate "
             "misses. Default is 0.9."
-        },
-    )
-    quantization_aware_calibration: bool = field(
-        default=True,
-        metadata={
-            "help": "Deprecated. This argument has no effect and will be removed "
-            "in a future release."
         },
     )
     propagate_error: bool = field(

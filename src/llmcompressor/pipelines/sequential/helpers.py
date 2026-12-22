@@ -1,48 +1,58 @@
 import contextlib
 import enum
 import inspect
+import sys
 from collections import UserDict, deque
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import wraps
 from types import FunctionType, MethodType
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Literal
 
+import psutil
 import torch
+import torch.distributed as dist
 from compressed_tensors.compressors import compress_module
-from compressed_tensors.distributed import is_distributed, replace_module_parallel
+from compressed_tensors.distributed import (
+    get_source_rank,
+    is_distributed,
+    replace_module_parallel,
+)
 from compressed_tensors.offload import disable_onloading
+from compressed_tensors.offload.utils import module_size
 from compressed_tensors.quantization import QuantizationStatus
 from compressed_tensors.quantization.lifecycle.initialize import _is_attention_module
 from compressed_tensors.quantization.utils import is_module_quantized
 from compressed_tensors.utils import patch_attr
+from compressed_tensors.utils.binary_search import (
+    SearchFailureError,
+    max_binary_search,
+)
 from compressed_tensors.utils.match import match_named_modules
+from datasets import IterableDataset as _HfIterableDataset
 from loguru import logger
 from torch.fx import Graph, GraphModule, Node
 from torch.fx.graph import PythonCode
 from torch.fx.proxy import Argument
 from torch.nn import Module
+from torch.utils.data import DataLoader, IterableDataset
 from tqdm import tqdm
-from transformers import PreTrainedModel
+from transformers import PreTrainedConfig, PreTrainedModel
 from transformers.configuration_utils import PretrainedConfig
 from transformers.utils import ModelOutput
 
+from llmcompressor.modeling.restructures.moe.linear_experts import LinearExperts2D
 from llmcompressor.modeling.restructures.moe.linearize import (
     MoELinearizationRestructure,
 )
 from llmcompressor.modifiers.utils.hooks import HooksMixin
-from llmcompressor.pipelines.sequential.grouping import (
-    log_partitions,
-    plan_subgraph_memory,
-)
 from llmcompressor.pipelines.sequential.transformers_helpers import HFTracer
+from llmcompressor.utils.dev import get_main_device
 from llmcompressor.utils.helpers import calibration_forward_context
 
 from .ast_helpers import append_autowrap_source_on_fail, autowrap_forwards
 
 if TYPE_CHECKING:
-    from torch.utils.data import DataLoader
-
-    from llmcompressor.args.dataset_arguments import DatasetArguments
     from llmcompressor.modeling.restructures import RestructureHandler
     from llmcompressor.modifiers import Modifier
 
@@ -50,7 +60,8 @@ __all__ = ["trace_subgraphs", "Subgraph", "handle_sequential_oom"]
 
 # Node.meta key listing modules which ran while HFTracer executed a node on meta
 # tensors. Modules called inside wrapped functions (e.g. `embed_tokens` inside an
-# autowrapped `forward`) never appear as `call_module` nodes, so this is the only
+# autowrapped `forward`) never appear as `call_module` nodes, and parameters read
+# inside wrapped functions never produce `get_attr` nodes, so this is the only
 # record of which subgraph owns them (#3261)
 INVOKED_SUBMODULES_META_KEY = "llmcompressor.invoked_submodules"
 
@@ -76,29 +87,20 @@ class Subgraph:
     ) -> dict[str, Module]:
         """
         Modules keyed by their qualified names, in graph order. Owned modules are
-        `call_module` targets plus modules recorded by the tracer as having run inside
-        a node (see `INVOKED_SUBMODULES_META_KEY`), optionally including their
+        `call_module` targets, modules recorded by the tracer as having run inside
+        a node (see `INVOKED_SUBMODULES_META_KEY`), and modules whose parameters a
+        node reads directly (see `_get_node_roots`), optionally including their
         descendants. Names which do not exist in `model` raise.
         """
         modules: dict[str, Module] = {}
         seen_modules: set[Module] = set()
 
-        targets = [root for node in self.graph.nodes for root in get_node_roots(node)]
-        for target in targets:
-            module = model.get_submodule(target)
-            named_modules = module.named_modules() if recurse else [("", module)]
-
-            for relative_name, submodule in named_modules:
-                if submodule in seen_modules:
+        for node in self.graph.nodes:
+            for name, module in _get_node_roots(model, node, recurse=recurse).items():
+                if module in seen_modules:
                     continue
-
-                qualified_name = target
-                if relative_name:
-                    qualified_name = (
-                        f"{target}.{relative_name}" if target else relative_name
-                    )
-                modules[qualified_name] = submodule
-                seen_modules.add(submodule)
+                modules[name] = module
+                seen_modules.add(module)
 
         return modules
 
@@ -130,44 +132,44 @@ class Subgraph:
         return self._subgraph_module_dict(model, recurse=recurse)
 
 
-def collect_subgraph_modules(
-    model: Module, subgraphs: list[Subgraph], recurse: bool = True
+def _find_modules_outside_subgraphs(
+    model: Module, subgraphs: list[Subgraph]
 ) -> dict[str, Module]:
-    """Return the union of all modules owned by the traced subgraphs."""
-    modules: dict[str, Module] = {}
-    for subgraph in subgraphs:
-        modules.update(subgraph.submodule_dict(model, recurse=recurse))
-    return modules
+    """Return modules which are unowned and not an ancestor of an owned module.
 
-
-def find_modules_outside_subgraphs(
-    model: Module, subgraphs: list[Subgraph], recurse: bool = True
-) -> dict[str, Module]:
-    """Return unowned modules, including the root when its forward is traced through.
-
-    These modules need their direct state materialized outside the subgraph loop.
+    These modules are called by no subgraph node, so their direct state would never be
+    materialized during the calibration loop. Ancestors of owned modules (the root, a
+    `ModuleList`, ...) are excluded even when they carry parameters of their own: their
+    forward is traced through, so their state is referenced in-place by the owning
+    subgraph, and appending them would recurse into and re-own their owned descendants.
     """
-    subgraph_modules = collect_subgraph_modules(model, subgraphs, recurse=recurse)
+    owned_modules = {
+        module
+        for subgraph in subgraphs
+        for module in subgraph.submodule_dict(model, recurse=True).values()
+    }
+    owned_modules |= get_sequential_ancestors(model, owned_modules)
+
     return {
         name: module
         for name, module in model.named_modules()
-        if name not in subgraph_modules
+        if module not in owned_modules
     }
 
 
-def _create_whole_model_subgraph(input_names: set[str]) -> Subgraph:
-    """Build an untraced subgraph for a model with consistent batch input names."""
-
+def _create_whole_model_graph(model: Module) -> Subgraph:
     def _forward_whole_model(model: Module, inputs: dict[str, Any]):
         return model(**inputs)
 
+    # TODO: resolve real names for placeholders
     graph = Graph()
     root = graph.placeholder("self")
     inputs = graph.placeholder("**kwargs")
     output = graph.call_function(_forward_whole_model, args=(root, inputs))
     output.meta[INVOKED_SUBMODULES_META_KEY] = [""]
     graph.output(output)
-    return Subgraph(graph=graph, input_names=input_names, consumed_names=set())
+
+    return GraphModule(model, graph)
 
 
 def compress_subgraph_modules(modules: dict[str, Module]) -> None:
@@ -185,16 +187,6 @@ def compress_subgraph_modules(modules: dict[str, Module]) -> None:
     else:
         for module in tqdm(quantized_modules, desc="Compressing modules"):
             compress_module(module)
-
-
-def find_modules_outside_graph(model: Module, graph: GraphModule) -> dict[str, Module]:
-    """
-    Return modules that no node of a traced graph calls. These are the same modules as
-    `find_modules_outside_subgraphs` returns for any partition of the graph, so they
-    can be found before the graph is partitioned
-    """
-    whole_graph = Subgraph(graph=graph.graph, input_names=set(), consumed_names=set())
-    return find_modules_outside_subgraphs(model, [whole_graph])
 
 
 def validate_subgraphs(
@@ -233,83 +225,82 @@ def validate_subgraphs(
 def _resolve_sequential_targets(
     model: PreTrainedModel, sequential_targets: list[str]
 ) -> set[Module]:
-    """Combine requested targets with attention boundaries and remove nested ones."""
-    orig_targets = {m for _, m in list(match_named_modules(model, sequential_targets))}
+    # resolve as `list[str]`
+    match sequential_targets:
+        case None:
+            sequential_targets = model._no_split_modules
+            if not sequential_targets:
+                logger.warning(
+                    "No `_no_split_modules` attribute was found on model. This will "
+                    "result in the entire model being onloaded. Please specify "
+                    "`sequential_targets`."
+                )
+                sequential_targets = [""]
 
-    # The root owns every module, including attention boundaries.
-    if model in orig_targets:
-        return {model}
+        case str():
+            sequential_targets = [sequential_targets]
 
-    # Add attention modules as targets (we don't want to trace inside attention)
-    attention_targets = {
-        module for _, module in model.named_modules() if _is_attention_module(module)
-    }
-    targets = orig_targets | attention_targets
-
-    target_names = {name: mod for name, mod in model.named_modules() if mod in targets}
-
-    # Keep only the outermost target. The tracer treats it as a leaf, so nested
-    # targets cannot appear as independent call_module nodes in the graph.
-    outer_targets = {
-        target
-        for name, target in target_names.items()
-        if not any(
-            name.startswith(f"{other_name}.")  # if not a child of another
-            for other_name in target_names.keys()
-        )
-    }
-
-    if any(
-        isinstance(module, torch.nn.Linear) for module in orig_targets - outer_targets
-    ):  # detect linear being ignored in favor of another target
-        logger.warning(
-            "Some requested Linear targets are nested inside an outer sequential "
-            "target and will not form separate subgraphs. This commonly happens due to"
-            "attention blocks being added as targets to avoid tracing into them.  "
-            "such Nested Linear modules are still calibrated and quantized as normal.",
-            log_once=True,
-        )
-
-    return outer_targets
+    # resolve as `list[Module]`
+    return {m for _, m in list(match_named_modules(model, sequential_targets))}
 
 
 def trace_subgraphs(
     model: PreTrainedModel,
-    sample_input: dict[str, Any],
+    dataloader: DataLoader,
     sequential_targets: list[str],
     ignore: list[str],
-    targets_per_subgraph: int = 1,
-    eager_attention: bool = False,
-) -> list[Subgraph]:
+    targets_per_subgraph: int | Literal["auto"],
+    batch_size: int | Literal["auto"],
+    modifiers: list["Modifier"],
+    gpu_memory_utilization: float,
+) -> tuple[list[Subgraph], int]:
     """
     Trace a model to produce subgraphs, where each sequential target belongs to exactly
     one subgraph and where executing each subgraph in order is equivalent to executing
     the original model
 
     :param model: model being traced
-    :param sample_input: inputs whose values will change during execution but whose
-        __len__, __bool__, and __contains__ values are assumed constant across batches
+    :param dataloader: dataloader used for batch token counts and tracing
     :param sequential_targets: list of patterns matching sequential targets. Detected
         attention modules are also used as targets when not contained by a requested
         target.
     :param ignore: function and method names to skip during tracing
     :param targets_per_subgraph: number of targets to include per subgraph
-    :param eager_attention: whether to force eager attention while tracing
     :return: a list of Subgraphs in order of execution
     """
-    graph, targets = trace_graph(
-        model, sample_input, sequential_targets, ignore, eager_attention
+    if targets_per_subgraph == "auto" and batch_size == "auto":
+        raise ValueError(
+            'Cannot compute both `targets_per_subgraph="auto"` and '
+            '`batch_size="auto"`. Please fix at least one argument'
+        )
+
+    max_memory = _get_max_memory(gpu_memory_utilization)
+    token_budget = _get_max_tokens(dataloader) if batch_size != "auto" else "auto"
+    sample_input = next(iter(dataloader))
+    if is_distributed():
+        max_memory, token_budget, sample_input = _sync_dataloader_info(
+            max_memory, token_budget, sample_input
+        )
+
+    targets = _resolve_sequential_targets(model, sequential_targets)
+    graph = _trace_graph(model, sample_input, targets, ignore)
+    return _partition_subgraphs(
+        model,
+        graph,
+        targets,
+        targets_per_subgraph,
+        token_budget,
+        modifiers,
+        max_memory,
     )
-    return partition_subgraphs(model, graph, targets, targets_per_subgraph)
 
 
-def trace_graph(
+def _trace_graph(
     model: PreTrainedModel,
     sample_input: dict[str, Any],
-    sequential_targets: list[str],
+    module_targets: set[Module],
     ignore: list[str],
-    eager_attention: bool = False,
-) -> tuple[GraphModule, set[Module]]:
+) -> GraphModule:
     """
     Trace a model into a graph in which each sequential target is a leaf node.
     Tracing is the expensive step, so the returned graph can be partitioned more than
@@ -318,24 +309,22 @@ def trace_graph(
     :param model: model being traced
     :param sample_input: inputs whose values will change during execution but whose
         __len__, __bool__, and __contains__ values are assumed constant across batches
-    :param sequential_targets: list of patterns matching sequential targets. Detected
-        attention modules are also used as targets when not contained by a requested
-        target.
+    :param module_targets: list of modules to treat as targets when tracing. Any module
+        which calls a target will be traced, any module not called by a target or not
+        on a target's hotpath (ex. token embeddings) will not be traced
     :param ignore: function and method names to skip during tracing
-    :param eager_attention: whether to force eager attention while tracing
     :return: the traced graph and the set of sequential target modules
     """
-    targets = _resolve_sequential_targets(model, sequential_targets)
+    if module_targets == {model}:
+        # shortcut: used by basic pipeline; bypass tracing logic
+        graph = _create_whole_model_graph(model)
 
-    if targets == {model}:
-        # FX traces the root's forward directly, without consulting is_leaf_module, so
-        # the root is left untraced and `partition_subgraphs` keeps it as one subgraph
-        whole_model = _create_whole_model_subgraph(set(sample_input))
-        graph = GraphModule(model, whole_model.graph)
-        graph.input_names = whole_model.input_names
-        return graph, targets
+        # subgraph inputs are the dataloader batch keys, not the graph's placeholders
+        graph.input_names = set(sample_input)
 
-    ancestors = get_sequential_ancestors(model, targets)
+        return graph
+
+    ancestors = get_sequential_ancestors(model, module_targets)
 
     # initialize arguments
     tracer = SequentialTracer(ancestors)
@@ -343,12 +332,10 @@ def trace_graph(
 
     with contextlib.ExitStack() as stack:
         # calibration context
-        stack.enter_context(calibration_forward_context(model, eager_attention))
+        stack.enter_context(calibration_forward_context(model))
         stack.enter_context(HooksMixin.disable_hooks())
 
         # flags useful for tracing
-        # Attention uses the model's configured implementation unless
-        # `eager_attention` is enabled.
         stack.enter_context(patch_attr(torch.compiler, "_is_compiling_flag", True))
         stack.enter_context(patch_attr(torch.compiler, "_is_exporting_flag", True))
 
@@ -378,129 +365,364 @@ def trace_graph(
                 ),
             )
 
-    # copy metadata
-    graph.config = model.config
-    graph.class_for_deserialization = model.__class__
-    graph.device = model.device
-
-    # Modules with parameters which are neither ancestors nor owned by a subgraph were
-    # not seen during tracing (e.g. a wrapped function failed to execute on meta).
-    # Every partition of the graph owns the same modules, so this is checked here
-    unowned = [
-        name
-        for name, module in find_modules_outside_graph(model, graph).items()
-        if module not in ancestors and module._parameters
-    ]
-    if unowned:
-        logger.warning(
-            f"Modules {unowned} do not belong to any subgraph and will be kept "
-            "onloaded for the whole calibration",
-            log_once=True,
-        )
-
-    return graph, targets
+    return graph
 
 
-def partition_subgraphs(
-    model: Module,
+def _partition_subgraphs(
+    model: PreTrainedModel,
     graph: GraphModule,
     targets: set[Module],
-    targets_per_subgraph: int | str = 1,
-    dataloader: "DataLoader | None" = None,
-    modifiers: list["Modifier"] | None = None,
-    dataset_args: "DatasetArguments | None" = None,
-) -> list[Subgraph]:
+    targets_per_subgraph: int | Literal["auto"],
+    token_budget: int | Literal["auto"],
+    modifiers: list["Modifier"],
+    max_memory: int,
+) -> tuple[list[Subgraph], int]:
     """
     Partition a traced graph into subgraphs, where each sequential target belongs to
     exactly one subgraph and where executing each subgraph in order is equivalent to
     executing the original model
 
     :param model: model which owns the produced Subgraphs
-    :param graph: graph produced by `trace_graph`
+    :param graph: graph produced by `_trace_graph`
     :param targets: sequential target modules produced by `trace_graph`
     :param targets_per_subgraph: number of targets to include per subgraph, or "auto"
         to group as many consecutive targets as fit in device memory
-    :param dataloader: with "auto", the calibration data
-    :param modifiers: with "auto", the modifiers which will calibrate the subgraphs
-    :param dataset_args: with "auto", the arguments which set the memory budget
-    :return: a list of Subgraphs in order of execution
+    :param token_budget: number of tokens a subgraph processes, or "auto" to choose a
+        batch size which fits in memory
+    :param modifiers: modifiers which will calibrate the subgraphs
+    :param gpu_memory_utilization: bytes of device memory available to use for subgraphs
+    :return: a list of Subgraphs in order of execution and the token budget used
     """
-    if targets == {model}:
-        # the root owns every module, see `trace_graph`
-        return [
-            Subgraph(
-                graph=graph.graph, input_names=graph.input_names, consumed_names=set()
-            )
-        ]
+    assert not (targets_per_subgraph == "auto" and token_budget == "auto")
 
     target_nodes = find_target_nodes(graph, targets)
-    num_target_nodes = len(target_nodes)
-    if num_target_nodes != len(targets):
-        logger.warning(
-            f"Expected {len(targets)} sequential targets in the traced graph, but "
-            f"found {num_target_nodes}. This is likely due to having wrapped code "
-            "which calls sequential targets"
-        )
 
-    node_memory, max_memory = None, None
-    if targets_per_subgraph == "auto":
-        if dataloader is None or modifiers is None or dataset_args is None:
-            raise ValueError(
-                'sequential_targets_per_subgraph="auto" requires the dataloader, '
-                "modifiers and dataset arguments to estimate memory"
+    if targets == {model}:
+        # the root owns every module, see `_trace_graph`; its graph is a single
+        # subgraph whose inputs are the dataloader batch keys
+        partitions = [list(graph.graph.nodes)]
+        subgraphs = [
+            Subgraph(
+                graph=graph.graph,
+                input_names=graph.input_names,
+                consumed_names=set(),
             )
-
-        node_modules = {
-            node: get_node_modules(model, node) for node in graph.graph.nodes
-        }
-        plan = plan_subgraph_memory(
-            model, node_modules, dataloader, modifiers, dataset_args, targets
+        ]
+    else:
+        partitions = _topological_partition(
+            model,
+            graph,
+            target_nodes,
+            targets_per_subgraph,
+            token_budget,
+            max_memory,
+            modifiers,
         )
-        if plan is None:
-            targets_per_subgraph = 1
+        subgraphs = _partition_graph(model, partitions)
+
+    # use memory estimates to select a token budget
+    if token_budget == "auto":
+        token_budget = _get_token_budget(model, partitions, modifiers, max_memory)
+
+    return subgraphs, token_budget
+
+
+def _sync_dataloader_info(
+    max_memory: int, token_budget: int | Literal["auto"], sample_input: dict
+) -> tuple[int | Literal["auto"], dict]:
+    # accelerator backends (ex. nccl) require accelerator tensors; gloo works
+    # with CPU tensors and a rank may not have a dedicated accelerator
+    needs_accelerator = dist.is_initialized() and dist.get_backend() != "gloo"
+    device = get_main_device() if needs_accelerator else torch.device("cpu")
+    _max_memory = torch.tensor(max_memory, device=device)
+    dist.all_reduce(_max_memory, dist.ReduceOp.MIN)
+    max_memory = _max_memory.item()
+
+    if isinstance(token_budget, int):
+        _token_budget = torch.tensor(token_budget, device=device)
+        dist.all_reduce(_token_budget, dist.ReduceOp.MAX)
+        token_budget = _token_budget.item()
+
+    _sample_input = [sample_input]
+    dist.broadcast_object_list(_sample_input, src=get_source_rank())
+    sample_input = _sample_input[0]
+
+    return max_memory, token_budget, sample_input
+
+
+def _get_max_tokens(dataloader: DataLoader) -> int:
+    dataset = getattr(dataloader, "dataset", None)
+    if isinstance(dataset, (IterableDataset, _HfIterableDataset)):
+        logger.warning("Cannot estimate max tokens for streaming dataset")
+        return sys.maxsize
+
+    max_tokens = 0
+    for batch in dataloader:
+        if isinstance(batch, (dict, UserDict, Mapping)):
+            input_ids = batch.get("input_ids", None)
+            if isinstance(input_ids, torch.Tensor):
+                max_tokens = max(max_tokens, input_ids.numel())
+            else:
+                logger.warning(f"Cannot estimate max tokens from keys {batch.keys()}")
+                return sys.maxsize
+
         else:
-            node_memory, max_memory = plan
+            logger.warning(f"Cannot estimate max tokens for batch type {type(batch)}")
+            return sys.maxsize
 
-    # As currently implemented, `topological_partition` generates an extra subgraph at
-    # the beginning which does not contain a target. This adds a little more runtime,
-    # and could be folded into the first subgraph in the future
-    partitions = topological_partition(
-        graph, targets, targets_per_subgraph, node_memory, max_memory
-    )
-    if node_memory is not None:
-        log_partitions(partitions, target_nodes, node_memory, max_memory)
-
-    subgraphs = partition_graph(model, partitions)
-    trace_consumed_names(subgraphs)
-
-    return subgraphs
+    return max_tokens
 
 
-def get_node_roots(node: Node) -> list[str]:
+def _get_max_memory(gpu_memory_utilization: float) -> int:
+    device = get_main_device()
+    if device.type != "cpu":
+        count = torch.accelerator.device_count()
+        if device.index is not None and device.index >= count:
+            # this rank has no dedicated device (ex. gloo-only distributed);
+            # probe the default device rather than raising an invalid ordinal
+            device = torch.device(device.type)
+        memory = torch.accelerator.get_memory_info(device)[1]
+    else:
+        memory = psutil.virtual_memory().total
+
+    return int(memory * gpu_memory_utilization)
+
+
+def _estimate_node_held_memory(
+    model: Module,
+    node: Node,
+    modifiers: list["Modifier"],
+    num_tokens: int,
+    required: bool = False,
+) -> int:
+    with disable_onloading():
+        memory = 0
+        for module_name, module in _get_node_roots(model, node, recurse=True).items():
+            memory += module_size(module, recurse=False)
+            for modifier in modifiers:
+                try:
+                    memory += modifier.estimate_sequential_memory(module, num_tokens)[0]
+                except NotImplementedError:
+                    # estimates are only required when planning subgraph sizes;
+                    # without planning they only feed an advisory OOM warning
+                    if required:
+                        raise
+
+        return memory
+
+
+def _estimate_node_scratch_memory(
+    model: PreTrainedModel,
+    node: Node,
+    modifiers: list["Modifier"],
+    num_tokens: int,
+    required: bool = False,
+) -> int:
+    # fmt: off
+    config = model.config
+
+    with disable_onloading():
+        memory = 0
+        for module_name, module in _get_node_roots(model, node, recurse=True).items():
+            memory += _estimate_module_act_memory(module, num_tokens, config)  # noqa: E501
+            for modifier in modifiers:
+                try:
+                    memory += modifier.estimate_sequential_memory(module, num_tokens)[1]
+                except NotImplementedError:
+                    if required:
+                        raise
+
+        return memory
+
+
+def _estimate_module_act_memory(
+    module: Module, num_tokens: int, config: PretrainedConfig
+) -> int:
+    match module:
+        case Module() if _is_attention_module(module):
+            dtype: torch.dtype = config.dtype or torch.get_default_dtype()
+            num_heads, num_kv_heads, head_dim, attn_impl = _get_attention_config(config)
+
+            # q, k, v activations (ignore others for now)
+            dsize = dtype.itemsize
+            memory = num_tokens * head_dim * (num_heads + 2 * num_kv_heads) * dsize
+
+            if attn_impl == "eager":
+                # only eager attention materializes the score matrix (w/ fp32 upcast)
+                # TODO: better estimates for padding and truncation collators
+                # by passing batch_size and sequence length to this function
+                memory += num_heads * num_tokens * num_tokens * torch.float32.itemsize
+                logger.warning(
+                    f'{config.model_type} uses "eager" attention, which will lead to '
+                    "excessive memory use. Activation memory estimates are expected to "
+                    'be pessimistic for data collators other than "flattening".',
+                    log_once=True,
+                )
+
+            return memory
+
+        case LinearExperts2D():
+            with disable_onloading():
+                itemsize = next(module.parameters()).dtype.itemsize
+
+            width = module.intermediate_size * (2 if module.has_gate else 1)
+            return num_tokens * width * itemsize
+
+        case torch.nn.Linear():
+            with disable_onloading():
+                return num_tokens * module.out_features * module.weight.dtype.itemsize
+
+        case torch.nn.Embedding():
+            with disable_onloading():
+                return num_tokens * module.embedding_dim * module.weight.dtype.itemsize
+
+    return 0
+
+
+def _get_attention_config(
+    config: PretrainedConfig,
+) -> tuple[int, int, int, str | None]:
+    config = config.get_text_config()
+
+    def _getattr(config, attr):
+        # heterogeneous configs raise instead of returning a value for per-layer
+        # attributes; treat those as missing and fall back to another attribute
+        try:
+            return getattr(config, attr, None)
+        except Exception:
+            return None
+
+    num_heads = 1
+    for attr in ("num_attention_heads", "num_heads"):
+        if isinstance((value := _getattr(config, attr)), int):
+            num_heads = value
+
+    num_kv_heads = num_heads
+    for attr in ("num_key_value_heads", "num_kv_heads"):
+        if isinstance((value := _getattr(config, attr)), int):
+            num_kv_heads = value
+
+    head_dim = _getattr(config, "head_dim")
+    if not isinstance(head_dim, int) or head_dim < 1:
+        head_dim = _getattr(config, "hidden_size") or 0
+        head_dim //= max(num_heads, 1)
+
+    return num_heads, num_kv_heads, head_dim, config._attn_implementation
+
+
+def _estimate_residual_stream_memory(model: PreTrainedModel, token_budget: int):
+    max_hidden_size = 0
+    dtype: torch.dtype = model.config.dtype or torch.get_default_dtype()
+    configs: list[PreTrainedConfig] = [model.config]
+
+    while configs:
+        config = configs.pop()
+
+        for attr in ("hidden_size", "moe_latent_size", "hidden_dim"):
+            value = getattr(config, attr, 0)
+            if isinstance(value, int):
+                max_hidden_size = max(max_hidden_size, value)
+
+        for name in getattr(config, "sub_configs", {}):
+            sub_config = getattr(config, name, None)
+            if isinstance(sub_config, PreTrainedConfig):
+                configs.append(sub_config)
+
+    return token_budget * max_hidden_size * dtype.itemsize
+
+
+def _get_token_budget(
+    model: PreTrainedModel,
+    partitions: list[list[Node]],
+    modifiers: list["Modifier"],
+    max_memory: int,
+):
     """
-    :param node: node of a traced graph
-    :return: names of the module a node calls and of the modules recorded as run
-        inside it (see `INVOKED_SUBMODULES_META_KEY`), not including their descendants
+    Solves the dual problem of `_topological_partition`: holds partitions constant and
+    chooses optimal batch size
+
     """
-    roots = [node.target] if node.op == "call_module" else []
-    return roots + list(node.meta.get(INVOKED_SUBMODULES_META_KEY, ()))
+    # fmt: off
+
+    def estimate_memory(token_budget: int) -> int:
+        residual_stream_memory = _estimate_residual_stream_memory(model, token_budget)
+        partitions_memory = 0
+
+        for partition in partitions:
+            partition_held_memory = 0
+            partition_scratch_memory = 0
+
+            for node in partition:
+                node_held_memory = _estimate_node_held_memory(
+                    model, node, modifiers, token_budget, required=True
+                )
+                node_scratch_memory = _estimate_node_scratch_memory(
+                    model, node, modifiers, token_budget, required=True
+                )
+
+                partition_held_memory += node_held_memory
+                partition_scratch_memory = max(partition_scratch_memory, node_scratch_memory)  # noqa: E501
+
+            partition_memory = partition_held_memory + partition_scratch_memory
+            partitions_memory = max(partitions_memory, partition_memory)
+
+        return residual_stream_memory + partitions_memory
+
+    def cond(memory_usage: int) -> bool:
+        return memory_usage < max_memory
+
+    try:
+        token_budget = max_binary_search(estimate_memory, cond, start=1, end=sys.maxsize)[0]  # noqa: E501
+
+    except SearchFailureError as e:
+        raise torch.OutOfMemoryError(
+            "Unable to fit model weights within the available memory budget "
+            f"({max_memory} bytes). Consider choosing a smaller sequential target, "
+            "decreasing `targets_per_subgraph`, or increasing `gpu_memory_utilization`."
+        ) from e
+
+    return token_budget
 
 
-def get_node_modules(model: Module, node: Node) -> list[str]:
-    """
-    Get the modules a node onloads when its subgraph runs: its roots (see
-    `get_node_roots`) and their submodules
+def _get_node_roots(
+    model: torch.nn.Module, node: Node, recurse: bool = True
+) -> dict[str, Module]:
+    """Return modules called or whose parameters are used by this node."""
+    # indirect calls
+    roots = {
+        name: model.get_submodule(name)
+        for name in node.meta.get(INVOKED_SUBMODULES_META_KEY, ())
+    }
 
-    :param model: model which owns the graph
-    :param node: node of the traced graph
-    :return: module names
-    """
-    names = []
-    for root in get_node_roots(node):
-        for relative_name, _ in model.get_submodule(root).named_modules():
-            names.append(f"{root}.{relative_name}" if relative_name else root)
+    # direct calls
+    if node.op == "call_module":
+        roots[node.target] = model.get_submodule(node.target)
 
-    return names
+    # check if a node uses a parameter belonging to a traced (ancestor) module
+    elif node.op == "get_attr" and "." in node.target:
+        name, _, param = node.target.rpartition(".")
+        try:
+            module = model.get_submodule(name)
+            if isinstance(getattr(module, param, None), torch.Tensor):
+                roots[name] = module
+        except AttributeError:
+            return roots
+
+    if recurse:
+        # include descendants of each root, deduplicating modules shared between
+        # roots; the first name encountered wins
+        seen_modules: set[Module] = set()
+        expanded_roots: dict[str, Module] = {}
+        for root, module in roots.items():
+            for name, submodule in module.named_modules(prefix=root):
+                if submodule not in seen_modules:
+                    expanded_roots[name] = submodule
+                    seen_modules.add(submodule)
+        roots = expanded_roots
+
+    # TODO: In the future, we can potentially fold all three of these cases into
+    # `INVOKED_SUBMODULES_META_KEY` only by modifying the `SequentialTracer``
+    return roots
 
 
 class SequentialTracer(HFTracer):
@@ -511,7 +733,8 @@ class SequentialTracer(HFTracer):
 
     Modules which run while a node is executed on meta tensors (e.g. inside wrapped
     functions) are recorded on `node.meta[INVOKED_SUBMODULES_META_KEY]` so that
-    `Subgraph.submodules` can attribute them to a subgraph
+    `Subgraph.submodules` can attribute them to a subgraph. The same applies to
+    modules whose parameters are read while a node executes
 
     :param ancestors: modules which are ancestors of sequential targets
     """
@@ -547,7 +770,7 @@ class SequentialTracer(HFTracer):
 
     def call_module(self, module: Module, forward, args, kwargs):
         """
-        Record `module` if it is being executed on meta tensors by `create_proxy`
+        Record `module` if it is being invoked by `create_proxy` with meta tensors
         (`_disable_call_module` is only set in that window). Names come from
         `submodule_paths` rather than `path_of_module`, which would insert modules
         constructed inside `forward` (e.g. `nn.Softmax`) as new root submodules
@@ -557,6 +780,35 @@ class SequentialTracer(HFTracer):
             if name is not None:
                 self._invoked.append(name)
         return super().call_module(module, forward, args, kwargs)
+
+    def getattr(self, attr: str, attr_val: Any, parameter_proxy_cache: dict[str, Any]):
+        """
+        Record the module owning `attr_val` if it is a parameter being read by
+        `create_proxy` on meta tensors (`_disable_module_getattr` is only set in that
+        window). Mirrors the logic of `call_module`: parameters read inside wrapped
+        functions never produce `get_attr` nodes, so this is the only record of the
+        subgraph which must own their module
+
+        `_parameter_to_name` is built on demand, since `_module_getattr` returns early
+        while disabled and so never builds it itself. Root-level parameters are
+        skipped: naming their module would record `""`, which claims the whole model
+        (see `_create_whole_model_graph`)
+        """
+        ret = super().getattr(attr, attr_val, parameter_proxy_cache)
+        if getattr(self, "_disable_module_getattr", False) and isinstance(
+            attr_val, torch.nn.Parameter
+        ):
+            if self._parameter_to_name is None:
+                self._parameter_to_name = {
+                    parameter: name for name, parameter in self.root.named_parameters()
+                }
+            parameter_name = self._parameter_to_name.get(attr_val)
+            if parameter_name is not None:
+                module_name = parameter_name.rpartition(".")[0]
+                if module_name:
+                    self._invoked.append(module_name)
+
+        return ret
 
     def create_arg(self, a: Any) -> Argument:
         # special extension allows models which depend on config values to be traced
@@ -591,8 +843,9 @@ class SequentialTracer(HFTracer):
             return super().create_arg(a)
 
     def is_leaf_module(self, module: Module, module_qualified_name: str) -> bool:
-        # do not trace non-ancestors; trace sequential ancestors only
-        return module not in self.ancestors
+        # do not trace attention; attention is complicated and unstable
+        # do not trace non-ancestors; only trace enough to separate targets
+        return _is_attention_module(module) or module not in self.ancestors
 
 
 def populate_concrete_args(model: Module, sample_input: dict) -> dict:
@@ -643,18 +896,26 @@ def find_target_nodes(graph: GraphModule, targets: set[Module]) -> set[Node]:
     )
 
 
-def topological_partition(
+def _topological_partition(
+    model: PreTrainedModel,
     graph: GraphModule,
-    targets: set[Module],
-    targets_per_subgraph: int | str = 1,
-    node_memory: dict[Node, int] | None = None,
-    max_memory: int | None = None,
+    target_nodes: set[Node],
+    targets_per_subgraph: int | Literal["auto"],
+    token_budget: int | Literal["auto"],
+    max_memory: int,
+    modifiers: list["Modifier"],
 ) -> list[list[Node]]:
     """
     Partition the graph into partitions such that each `target` belongs to exactly one
     partition and executing each partition depends only on intermediate values produced
     by executing the partitions before it.
 
+    When accounting for memory constraints, assume that each subgraph carries a
+    residual stream and that weight memory is additive, while activation memory
+    is the `max` of the activation memory consumed by submodule calls.
+
+    :param model: model which owns `graph`, used to resolve the modules nodes
+        reference when estimating memory
     :param graph: graph being partitioned
     :param targets: target modules which will be assigned to disjoint partitions
     :param targets_per_subgraph: number of targets to include per subgraph, or "auto"
@@ -666,18 +927,9 @@ def topological_partition(
     :return: list of partitions, where each partition is a list of nodes belonging to
         that partition
     """
+    # fmt: off
     assert graph_is_well_formed(graph.graph)
-    target_nodes = find_target_nodes(graph, targets)
-
-    use_memory = targets_per_subgraph == "auto"
-    if use_memory and (node_memory is None or max_memory is None):
-        raise ValueError(
-            'targets_per_subgraph="auto" requires node_memory and max_memory'
-        )
-    if not use_memory and targets_per_subgraph <= 0:
-        raise ValueError(
-            "targets_per_subgraph is required to be greater than or equal to one"
-        )
+    assert not (targets_per_subgraph == "auto" and token_budget == "auto")
 
     partitions: list[list[Node]] = [[]]
     node_to_partition: dict[Node, int] = {}
@@ -685,9 +937,24 @@ def topological_partition(
         node: sum(1 for inp in node.all_input_nodes if inp.op != "get_attr")
         for node in graph.graph.nodes
     }
+
+    # if using targets_per_subgraph="auto", then place without considering subgraphs
+    if targets_per_subgraph == "auto":
+        use_memory = True
+        targets_per_subgraph = sys.maxsize
+    else:
+        use_memory = False
+
+    # if using batch_size="auto", then place without considering activations
+    if token_budget == "auto":
+        token_budget = 0
+
+    # partition counters
     partition_index = 0  # global counter
     targets_seen = 0  # number of targets encountered so far
-    partition_memory = 0  # memory of the partition being filled, with "auto"
+    partition_held_memory = 0  # weights, additive
+    partition_scratch_memory = 0  # activations, maximal
+    residual_stream_memory = _estimate_residual_stream_memory(model, token_budget)
 
     # start with graph input nodes,
     # but delay the `get_attr` nodes as long as possible
@@ -697,37 +964,56 @@ def topological_partition(
         if remaining_indegrees[node] == 0 and node.op != "get_attr"
     )
     while len(queue) > 0:
-        node = queue.popleft()
+        node: Node = queue.popleft()
 
         is_target = node in target_nodes
-        cost = node_memory.get(node, 0) if use_memory else 0
+        node_held_memory = _estimate_node_held_memory(
+            model, node, modifiers, token_budget, required=use_memory
+        )
+        node_scratch_memory = _estimate_node_scratch_memory(
+            model, node, modifiers, token_budget, required=use_memory
+        )
 
         # put all nodes prior to first target into separate subgraph
         is_head = is_target and partition_index == 0 and len(partitions[0]) > 0
 
-        if use_memory:
-            # finish creating subgraph when this node would not fit in memory, once
-            # the subgraph holds a target. Nodes which onload nothing stay in the
-            # subgraph of the node before them
-            is_complete = (
-                cost > 0 and targets_seen > 0 and partition_memory + cost > max_memory
-            )
-        else:
-            # finish creating subgraph when number of targets has been seen
-            is_complete = is_target and targets_seen >= targets_per_subgraph
+        # finish creating subgraph when number of targets has been seen
+        is_targets_full = is_target and targets_seen >= targets_per_subgraph
 
-        if is_head or is_complete:
+        # or if adding this node would cause the subgraph to not fit in memory
+        _partition_held_memory = partition_held_memory + node_held_memory
+        _partition_scratch_memory = max(partition_scratch_memory, node_scratch_memory)
+        _partition_total_memory = (_partition_held_memory + _partition_scratch_memory + residual_stream_memory)  # noqa: E501
+        is_memory_full = _partition_total_memory > max_memory
+
+        # start new partition if conditions are met
+        if is_head or is_targets_full or (use_memory and is_memory_full):
+            if use_memory and is_memory_full and targets_seen <= 0:
+                logger.warning(
+                    f"The amount of max memory {(max_memory / 1e9):.2f} Gb"
+                    f"is too small and will result in subgraph {partition_index} not "
+                    "containing any sequential targets. Please consider "
+                    "Increasing the amount of available vram"
+                )
+
             partition_index += 1
             partitions.append([])
             targets_seen = 0
-            partition_memory = 0
+            partition_held_memory = 0
+            partition_scratch_memory = 0
+        elif not use_memory and is_memory_full:
+            logger.warning(
+                f"Using targets_per_subgraph={targets_per_subgraph} "
+                "is estimated to result in OOM. Consider using fewer targets "
+                "per subgraph or using a smaller sequential target",
+                log_once=True
+            )
 
         # assign to partition
         partitions[partition_index].append(node)
         node_to_partition[node] = partition_index
-        partition_memory += cost
-
-        # increment after assignment so is_complete fires after the target is placed
+        partition_held_memory = partition_held_memory + node_held_memory
+        partition_scratch_memory = max(partition_scratch_memory, node_scratch_memory)
         if is_target:
             targets_seen += 1
 
@@ -757,19 +1043,19 @@ def topological_partition(
     return partitions
 
 
-def partition_graph(model: Module, partitions: list[list[Node]]) -> list[Subgraph]:
+def _partition_graph(model: Module, partitions: list[list[Node]]) -> list[Subgraph]:
     """
     Convert each partition into a Subgraph. Each Subgraph returns a dictionary mapping
     of output node names to their computed values. Note that the `consumed_names`
     attribute of each Subgraph remains empty, to be later populated by
-    `trace_consumed_names`
+    `_trace_consumed_names`
 
     :param model: model which owns the produced Subgraphs
     :param partitions: list of partitions, where each partition is a list of nodes
         belonging to that partition
     :return: list of subgraphs in order of execution
     """
-    subgraphs = []
+    subgraphs: list[Subgraph] = []
 
     # create subgraphs
     for partition_nodes in partitions:
@@ -815,10 +1101,24 @@ def partition_graph(model: Module, partitions: list[list[Node]]) -> list[Subgrap
 
         assert graph_is_well_formed(graph)
 
+    # populate `consumed_names` for offload memory efficiency
+    _trace_consumed_names(subgraphs)
+
+    # append unowned modules to the first subgraph
+    unowned_modules = list(_find_modules_outside_subgraphs(model, subgraphs))
+    if unowned_modules:
+        assert len(subgraphs) > 0, "Model must have at least one subgraph"
+        logger.warning(
+            f"Found {len(unowned_modules)} module(s) not owned by any subgraph. "
+            "Appending them to subgraph 0 so that their state is materialized"
+        )
+        for name in unowned_modules:
+            subgraphs[0].graph.create_node("call_module", target=name)
+
     return subgraphs
 
 
-def trace_consumed_names(subgraphs: list[Subgraph]):
+def _trace_consumed_names(subgraphs: list[Subgraph]):
     """
     Populate the `consumed_names` attribute of each Subgraph according to when inputs
     are last used in order to vacate the `intermediates` cache and save memory

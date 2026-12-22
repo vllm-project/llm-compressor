@@ -2,6 +2,7 @@ import warnings
 from collections import UserDict
 
 import torch
+from torch.utils.data import DataLoader
 from transformers import Gemma4ForCausalLM, Gemma4TextConfig
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
@@ -63,11 +64,15 @@ def test_sequential_subgraphs_share_kv_states():
         for g in (torch.Generator().manual_seed(1), torch.Generator().manual_seed(2))
     ]
 
-    subgraphs = trace_subgraphs(
+    subgraphs, _ = trace_subgraphs(
         model,
-        batches[0],
-        sequential_targets=["Gemma4TextDecoderLayer"],
+        DataLoader(batches, batch_size=None),
+        ["Gemma4TextDecoderLayer"],
         ignore=DatasetArguments().tracing_ignore,
+        targets_per_subgraph=1,
+        batch_size=1,
+        modifiers=[],
+        gpu_memory_utilization=1,
     )
 
     # run the subgraphs the way the sequential pipeline does: one subgraph at a

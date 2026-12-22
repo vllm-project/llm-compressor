@@ -122,6 +122,9 @@ class QADModifier(Modifier):
 
     # sequential targets containing quantized weights, in model execution order
     _seq_target_names: dict[torch.nn.Module, str] = PrivateAttr(default_factory=dict)
+    # modules whose weights QAD distills: those with quantized weights inside
+    # the sequential targets
+    _trained_modules: set[torch.nn.Module] = PrivateAttr(default_factory=set)
     # sequential target -> cache of captured call arguments, one entry per batch
     _input_caches: dict[torch.nn.Module, IntermediatesCache] = PrivateAttr(
         default_factory=dict
@@ -172,6 +175,11 @@ class QADModifier(Modifier):
             module: name or type(module).__name__
             for name, module in match_named_modules(state.model, seq_target_patterns)
             if _modules_to_quantize(module.modules())
+        }
+        self._trained_modules = {
+            module
+            for seq_target in self._seq_target_names
+            for module in _modules_to_quantize(seq_target.modules())
         }
         return True
 
@@ -577,6 +585,61 @@ class QADModifier(Modifier):
                 )
         finally:
             self._clear_cache()
+
+    def estimate_sequential_memory(
+        self, module: torch.nn.Module, num_tokens: int
+    ) -> tuple[int, int]:
+        """
+        Estimate the calibration batches and best-weight snapshots kept on the
+        offload device until a sequential target is distilled, which leave the
+        accelerator free when that device is the cpu (held), and the memory
+        needed to distill it: fp32 master weights, AdamW moments, gradients,
+        and the fp32 weight copies made while re-observing weights (scratch).
+        Cached keyword arguments such as position embeddings are not counted
+
+        :param module: module belonging to the subgraph being calibrated
+        :param num_tokens: number of calibration tokens, including padding
+        :return: tuple of (held, scratch) bytes
+        """
+        offloaded_to_cpu = torch.device(self.offload_device).type == "cpu"
+
+        if module in self._trained_modules:
+            weight = module.weight
+            # the best-weight snapshot is kept on the offload device
+            held = 0 if offloaded_to_cpu else weight.numel() * weight.dtype.itemsize
+            # an fp32 master weight, the AdamW first and second moments, an
+            # fp32 master gradient, the parameter gradient, and an fp32 copy of
+            # the weight made while re-observing it
+            scratch = weight.numel() * (
+                weight.dtype.itemsize + 5 * torch.float32.itemsize
+            )
+            return held, scratch
+
+        if module in self._seq_target_names:
+            first_linear = next(
+                (
+                    submodule
+                    for submodule in module.modules()
+                    if isinstance(submodule, torch.nn.Linear)
+                ),
+                None,
+            )
+            if first_linear is None:
+                return 0, 0
+
+            # one calibration batch of the target's input and teacher output is
+            # cached, then onloaded again while the distillation forward
+            # recomputes the target's output and the backward pass materializes
+            # gradient buffers comparable to the layer's forward activations
+            batch = (
+                num_tokens
+                * first_linear.in_features
+                * first_linear.weight.dtype.itemsize
+            )
+            held = 0 if offloaded_to_cpu else 2 * batch
+            return held, 8 * batch
+
+        return 0, 0
 
     def on_finalize(self, state: State, **kwargs) -> bool:
         self._clear_cache()
