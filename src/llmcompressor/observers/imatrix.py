@@ -1,4 +1,5 @@
 import math
+from typing import ClassVar
 
 import torch
 from compressed_tensors.quantization import QuantizationStrategy
@@ -59,6 +60,8 @@ class IMatrixMSEObserver(Observer):
         magnitude_normalization (bool): Multiply each error by
             ``sqrt(w**2 + group_absmax**2)``. Defaults to ``True``.
     """
+
+    requires_calibration_data: ClassVar[bool] = True
 
     _act_sync_dict = {
         "_imatrix_sum": dist.ReduceOp.SUM,

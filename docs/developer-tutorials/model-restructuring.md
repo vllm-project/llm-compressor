@@ -8,15 +8,13 @@ replace them and reinitialize their modifiers.
 
 ## Code organization
 
-All restructuring implementations and their tensor residency helpers live in
-`src/llmcompressor/modeling/restructures/`:
+Restructuring implementations live in `src/llmcompressor/modeling/restructures/`:
 
 ```text
 restructures/
 ├── __init__.py       # handler and restructure class exports
 ├── base.py           # ModuleRestructure and direct tensor transfer
 ├── handler.py        # meta conversion and pending source ownership
-├── offload.py        # staging, onloading/conversion, and offloading
 ├── decompression.py  # compressed checkpoint → calibration weights
 ├── offset_norm.py    # native offset norm ↔ calibration norm
 └── moe/
@@ -33,7 +31,7 @@ restructures/
 | --- | --- |
 | `RestructureHandler` | Convert registered model state to meta, own the pending target-to-source mapping, and run ordered restructures. |
 | `ModuleRestructure` implementations | Change the meta structure, repeat the conversion on selected real sources, and optionally restore native modules. |
-| `offload.py` | Stage source caches, onload weights, invoke source conversions, initialize new qparams, and offload calibrated modules. |
+| `pipelines/sequential/offload.py` | Stage source caches, onload weights, invoke source conversions, initialize new qparams, and offload calibrated modules. |
 | Pipelines | Select the modules for each calibration step and order calibration, restoration, and offloading. |
 
 Import the classes from the package:
@@ -43,7 +41,7 @@ from llmcompressor.modeling.restructures import (
     ModuleRestructure,
     RestructureHandler,
 )
-from llmcompressor.modeling.restructures.offload import (
+from llmcompressor.pipelines.sequential.offload import (
     onload_and_restructure_modules,
     subgraph_offload_modules,
     subgraph_stage_modules,
@@ -89,8 +87,10 @@ weight values belong in source conversion.
 
 ## Sequential lifecycle
 
-The following pseudocode omits activation caching, error propagation, and recipe
-details, but preserves the lifecycle order:
+The following pseudocode uses synchronous `subgraph_offload_modules` and omits activation
+caching, error propagation, and recipe details, but preserves the lifecycle order.
+The sequential pipeline submits final offloads through its writer, flushes before
+`calibration_end()`, and closes after offloading persistent modules.
 
 ```python
 # Oneshot preparation: configure source caches before making meta placeholders.
@@ -118,18 +118,19 @@ for subgraph in subgraphs:
     propagate_if_requested(subgraph)
     compress_if_requested(modules)
     handler.restore_modules(modules)
-    subgraph_offload_modules(modules, offload_settings)
+    subgraph_offload_modules(modules, offload_settings, async_offload=False)
 
-handler.restore_modules(persistent)
-subgraph_offload_modules(persistent, persistent_offload)
 calibration_end()
+compress_if_requested(persistent)
+handler.restore_modules(persistent)
+subgraph_offload_modules(persistent, persistent_offload, async_offload=False)
 ```
 
 Persistent modules supply state outside traced subgraphs, such as direct root
 parameters and buffers. They are materialized before partitioning so the automatic
 planner can account for their memory. A whole-model subgraph can own the root
-itself. Staging may overlap with calibration of a different subgraph; overlapping
-live modules or source holders disable that prefetch.
+itself. Staging may overlap with calibration of a different subgraph. Sequential
+prefetch assumes subgraphs do not reuse live modules or source holders.
 
 ### Materializing one subgraph
 
@@ -235,8 +236,9 @@ Existing coverage is in `tests/llmcompressor/modeling/test_module_restructure.py
 
 The internal modules formerly at `modeling.module_restructure`,
 `modeling.decompression`, `modeling.offset_norm`, `modeling.moe`, and
-`pipelines.sequential.{restructure,offload}` now live in this package. Use
-`modeling.restructures.base`, `.decompression`, `.offset_norm`, `.moe`, and
-`.offload`, or import `RestructureHandler` from `modeling.restructures`.
+`pipelines.sequential.restructure` now live in this package. Use
+`modeling.restructures.base`, `.decompression`, `.offset_norm`, and `.moe`, or
+import `RestructureHandler` from `modeling.restructures`. The offloading helpers
+live in `pipelines.sequential.offload`.
 The existing `llmcompressor.modeling` exports, including `patch_moe_mappings` and
 `repack_moe`, remain available.

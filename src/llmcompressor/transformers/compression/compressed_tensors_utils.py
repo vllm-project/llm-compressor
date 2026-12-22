@@ -130,9 +130,8 @@ def modify_save_pretrained(model: PreTrainedModel):
             :param save_directory: output directory to save model to
             :param quantization_format: optional compression format override. If none
                 is provided, the compression format will be inferred from the model
-            :param save_compressed: whether or not to compress the model. If true,
-                weights will be compressed. Otherwise, weights will remain in full
-                precision in the "FROZEN" state.
+            :param save_compressed: save packed weights, repacking if a forward has
+                decompressed them. If False, export dense, dequantized weights.
             :param kwargs: additional kwargs to pass on to model.save_pretrained
             """
 
@@ -143,14 +142,19 @@ def modify_save_pretrained(model: PreTrainedModel):
             if has_mtp_in_checkpoint(model) and not hasattr(model, "mtp"):
                 source_mtp = validate_mtp_copy_source(model)
 
-            # without this, quantization format will be inferred from the model
-            if not save_compressed and quantization_format is None:
-                quantization_format = CompressionFormat.dense.value
-
             # Use `ModelCompressor` to construct a quantization config
-            compressor = ModelCompressor.from_pretrained_model(
-                model, quantization_format=quantization_format
-            )
+            compressor = ModelCompressor.from_pretrained_model(model)
+            if not save_compressed or quantization_format is not None:
+                # Decode using the original formats before applying an override.
+                compressor.decompress_model(model)
+                for module in model.modules():
+                    # CT retains this packing metadata after unpacking.
+                    if hasattr(module, "weight_shape"):
+                        del module.weight_shape
+                if save_compressed:
+                    compressor = ModelCompressor.from_pretrained_model(
+                        model, quantization_format=quantization_format
+                    )
 
             # Add expert sparsity to quantization config
             if hasattr(model, "_moe_sparsity_config"):
@@ -158,10 +162,13 @@ def modify_save_pretrained(model: PreTrainedModel):
                     model, compressor.quantization_config
                 )
 
-            # TODO: remove use of `ModelCompressor` and instead rely on
-            # modifiers and pipelines to perform layerwise compression
             if save_compressed:
+                # Stacked recipes can add unpacked modules to a model that already
+                # has a decompression hook. Let CT skip packed modules individually.
                 compressor.compress_model(model, skip_compressed=True)
+            else:
+                if compressor.quantization_config is not None:
+                    compressor.quantization_config.format = CompressionFormat.dense
 
             # Re-tie input and output embeddings before offload conversion so a
             # shared table is written once. Offloading splits a tied weight into

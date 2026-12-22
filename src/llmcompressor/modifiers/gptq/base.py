@@ -1,5 +1,5 @@
 import contextlib
-from typing import Literal
+from typing import ClassVar, Literal
 
 import torch
 from compressed_tensors.distributed import greedy_bin_packing, wait_for_comms
@@ -158,6 +158,10 @@ class GPTQModifier(Modifier, QuantizationMixin):
 
     requires_calibration_data: bool = True
 
+    # Parameters produced by this GPTQ implementation. Specialized schemes may
+    # override this when they produce a different set of qparams.
+    _q_param_names: ClassVar[list[str]] = _GPTQ_Q_PARAMS
+
     # gptq modifier arguments
     block_size: int = 128
     dampening_frac: float | None = 0.01
@@ -167,9 +171,7 @@ class GPTQModifier(Modifier, QuantizationMixin):
     # private variables
     _module_names: dict[torch.nn.Module, str] = PrivateAttr(default_factory=dict)
     _hessians: dict[torch.nn.Module, torch.Tensor] = PrivateAttr(default_factory=dict)
-    _num_samples: dict[torch.nn.Module, torch.Tensor] = PrivateAttr(
-        default_factory=dict
-    )
+    _num_tokens: dict[torch.nn.Module, torch.Tensor] = PrivateAttr(default_factory=dict)
     _num_compressed_modules: int = PrivateAttr(default=0)
     _rtn_fallback_module_names: list[str] = PrivateAttr(default_factory=list)
 
@@ -338,19 +340,19 @@ class GPTQModifier(Modifier, QuantizationMixin):
         inp = args[0]
 
         # Initialize hessian if not present
-        if module not in self._num_samples:
+        if module not in self._num_tokens:
             self._hessians[module] = make_empty_hessian(
                 module, device=get_execution_device(module)
             )
-            self._num_samples[module] = torch.zeros(
+            self._num_tokens[module] = torch.zeros(
                 tuple(), device=get_execution_device(module)
             )
 
-        self._hessians[module], self._num_samples[module] = accumulate_hessian(
+        self._hessians[module], self._num_tokens[module] = accumulate_hessian(
             inp,
             module,
             self._hessians[module],
-            self._num_samples[module],
+            self._num_tokens[module],
             mask=get_current_loss_mask(),
         )
 
@@ -360,7 +362,7 @@ class GPTQModifier(Modifier, QuantizationMixin):
         """
         ### Not Distributed
         if not is_distributed():
-            self.compress_module_list(list(self._num_samples.keys()))
+            self.compress_module_list(list(self._num_tokens.keys()))
             return
 
         ### Distributed
@@ -380,7 +382,7 @@ class GPTQModifier(Modifier, QuantizationMixin):
         self.compress_module_list(rank_to_modules[rank])
 
         # broadcast compressed modules to each rank
-        broadcast_qparams_and_cleanup(module_list, module_to_rank, _GPTQ_Q_PARAMS)
+        broadcast_qparams_and_cleanup(module_list, module_to_rank, self._q_param_names)
 
     def compress_module_list(self, module_list):
         for batch in assign_batches(
@@ -406,7 +408,7 @@ class GPTQModifier(Modifier, QuantizationMixin):
                     batch,
                     batch_qparams,
                     self._hessians,
-                    self._num_samples,
+                    self._num_tokens,
                 )
 
                 comp_loggers = [
@@ -454,7 +456,7 @@ class GPTQModifier(Modifier, QuantizationMixin):
             )
             pending_comms.append(
                 dist.reduce(
-                    self._num_samples[module],
+                    self._num_tokens[module],
                     op=dist.ReduceOp.SUM,
                     dst=target_rank,
                     async_op=True,
@@ -462,7 +464,7 @@ class GPTQModifier(Modifier, QuantizationMixin):
             )
             if rank != target_rank:
                 self._hessians.pop(module, None)
-                self._num_samples.pop(module, None)
+                self._num_tokens.pop(module, None)
         wait_for_comms(pending_comms)
 
     def _log_rtn_fallback_summary(self):
@@ -499,14 +501,14 @@ class GPTQModifier(Modifier, QuantizationMixin):
 
         self._log_rtn_fallback_summary()
 
-        if len(self._num_samples) > 0:
-            raise ValueError(f"Failed to compress {len(self._num_samples)} modules")
+        if len(self._num_tokens) > 0:
+            raise ValueError(f"Failed to compress {len(self._num_tokens)} modules")
 
         # Release module references after lazy transforms may have repacked their
         # targets into a different module tree.
         self._module_names.clear()
         self._hessians = dict()
-        self._num_samples = dict()
+        self._num_tokens = dict()
         self._num_compressed_modules = 0
         self._rtn_fallback_module_names = []
 

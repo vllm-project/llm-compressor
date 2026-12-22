@@ -25,7 +25,7 @@ from transformers import LlamaConfig, LlamaForCausalLM, Qwen3MoeConfig
 from transformers.models.gemma2.modeling_gemma2 import Gemma2RMSNorm
 from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
 
-import llmcompressor.modeling.restructures.offload as offload
+import llmcompressor.pipelines.sequential.offload as offload
 import llmcompressor.pipelines.sequential.pipeline as sequential
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import create_session
@@ -130,14 +130,24 @@ def _calibrate(model, handler, recipe, *, recompress=False):
     with create_session() as session:
         session.initialize(model=model, recipe=recipe, start=-1)
         sequential.SequentialPipeline()(
-            model, DataLoader(_samples(), batch_size=None), args, handler
+            model,
+            DataLoader(_samples(), batch_size=None),
+            args,
+            handler,
         )
         session.finalize()
     assert not handler.mapping
 
 
 @pytest.mark.parametrize("offload_device", ["cpu", "disk"])
-@pytest.mark.parametrize("shared_kind", ["parameter", "buffer", "transform"])
+@pytest.mark.parametrize(
+    "shared_kind",
+    [
+        "parameter",
+        "buffer",
+        "transform",
+    ],
+)
 def test_shared_state_survives_sequential_offload(
     tmp_path, offload_device, shared_kind
 ):
@@ -309,9 +319,8 @@ def _assert_models_equal(model, reference):
 
 
 @pytest.mark.parametrize("offload_device", ["cpu", "disk"])
-@pytest.mark.parametrize(
-    "modifier_cls,recompress", [(QuantizationModifier, True), (GPTQModifier, False)]
-)
+@pytest.mark.parametrize("modifier_cls", [QuantizationModifier, GPTQModifier])
+@pytest.mark.parametrize("recompress", [False, True])
 def test_all_restructures_with_real_sequential_prefetch(
     tmp_path, monkeypatch, offload_device, modifier_cls, recompress
 ):
@@ -358,7 +367,7 @@ def test_all_restructures_with_real_sequential_prefetch(
             overlapped.append(True)
         return onload(modules, restructure_handler, device)
 
-    def offload_current(modules, kwargs):
+    def offload_current(modules, kwargs, **writer_kwargs):
         for layer in model.model.layers:
             if layer in modules.values():
                 assert any(layer in epoch for epoch in calibration._epochs)
@@ -372,7 +381,7 @@ def test_all_restructures_with_real_sequential_prefetch(
                         == QuantizationStatus.COMPRESSED
                     )
                 restored_layers.append(layer)
-        return offload_modules(modules, kwargs)
+        return offload_modules(modules, kwargs, **writer_kwargs)
 
     monkeypatch.setattr(offload, "stage_module_offload", stage_source)
     monkeypatch.setattr(sequential, "onload_and_restructure_modules", onload_current)
@@ -446,6 +455,7 @@ def test_independent_reuses_handler_without_replaying_restructures(
         sequential_targets=[type(model.model.layers[0]).__name__],
         sequential_targets_per_subgraph=1,
         propagate_error=True,
+        layerwise_compression=False,
     )
     with create_session() as session:
         session.initialize(
@@ -465,14 +475,15 @@ def test_independent_reuses_handler_without_replaying_restructures(
 
 
 @pytest.mark.multi_gpu
+@pytest.mark.parametrize("recompress", [False, True])
 @requires_gpu(2)
 @torchrun(world_size=2, init_dist=True)
-def test_all_restructures_distributed(tmp_path):
+def test_all_restructures_distributed(tmp_path, recompress):
     try:
         model = _compressed_moe()
-        reference = _eager_reference(model, GPTQModifier)
+        reference = _eager_reference(model, GPTQModifier, recompress=recompress)
         handler = _prepare(model, "cpu", tmp_path, decompress=True)
-        _calibrate(model, handler, _recipe(GPTQModifier))
+        _calibrate(model, handler, _recipe(GPTQModifier), recompress=recompress)
         _assert_models_equal(model, reference)
         values = torch.cat(
             [tensor.flatten().float() for tensor in model.state_dict().values()]

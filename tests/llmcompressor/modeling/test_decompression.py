@@ -9,6 +9,7 @@ from compressed_tensors.quantization import (
     QuantizationScheme,
     QuantizationStatus,
     initialize_module_for_quantization,
+    preset_name_to_scheme,
 )
 from torch.utils.data import DataLoader
 from transformers import AutoModelForCausalLM, LlamaConfig, Qwen3MoeConfig
@@ -20,11 +21,11 @@ from llmcompressor.modeling.restructures import RestructureHandler
 from llmcompressor.modeling.restructures.decompression import DecompressionRestructure
 from llmcompressor.modeling.restructures.moe.linear_experts import LinearExperts2D
 from llmcompressor.modeling.restructures.moe.linearize import linearize_moe
-from llmcompressor.modeling.restructures.offload import (
-    onload_and_restructure_modules,
-)
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.quantization import QuantizationModifier
+from llmcompressor.pipelines.sequential.offload import (
+    onload_and_restructure_modules,
+)
 from llmcompressor.utils.helpers import DisableQuantization
 
 
@@ -66,6 +67,64 @@ def test_disabled_decompression_preserves_checkpoint_state(already_decompressed)
     assert all(
         model[1].get_parameter(name) is tensor for name, tensor in parameters.items()
     )
+
+
+@pytest.mark.parametrize("offload_device", ["cpu", "disk"])
+@pytest.mark.parametrize("already_decompressed", [False, True])
+def test_mxfp4_decompression_discards_checkpoint_qparams(
+    tmp_path, offload_device, already_decompressed
+):
+    model = torch.nn.Sequential(
+        torch.nn.Linear(64, 8, bias=False), torch.nn.Linear(64, 8, bias=False)
+    )
+    weights = []
+    for layer in model:
+        initialize_module_for_quantization(
+            layer, preset_name_to_scheme("MXFP4A16", targets=["Linear"])
+        )
+        with torch.no_grad():
+            layer.weight_scale.fill_(0.0625)
+        layer.quantization_status = QuantizationStatus.FROZEN
+        compress_module(layer)
+        reference = copy.deepcopy(layer)
+        decompress_module(reference, leave_decompressed=False)
+        weights.append(reference.weight.detach().clone())
+        if already_decompressed:
+            decompress_module(layer)
+    for layer in model:
+        offload_module(
+            layer,
+            onload_device="cpu",
+            offload_device=offload_device,
+            **({"offload_dir": tmp_path} if offload_device == "disk" else {}),
+        )
+    handler = RestructureHandler(model, layerwise_decompression=True)
+    handler.convert_model_to_meta()
+    handler.apply_restructuring()
+    scheme = preset_name_to_scheme("NVFP4", targets=["0"])
+    initialize_module_for_quantization(model[0], scheme)
+    qparams = {
+        name: tensor for name, tensor in model[0].named_parameters() if name != "weight"
+    }
+
+    onload_and_restructure_modules(
+        dict(model.named_modules()), handler, torch.device("cpu")
+    )
+
+    for layer, expected in zip(model, weights):
+        torch.testing.assert_close(layer.weight, expected, rtol=0, atol=0)
+    assert model[0].quantization_scheme is scheme
+    assert model[0].quantization_status == QuantizationStatus.INITIALIZED
+    assert model[0].weight_scale.shape == (8, 4)
+    for name, placeholder in qparams.items():
+        assert model[0].get_parameter(name) is placeholder
+        torch.testing.assert_close(
+            placeholder.float(),
+            torch.full_like(placeholder.float(), 1 if name.endswith("_scale") else 0),
+        )
+    assert not hasattr(model[1], "quantization_scheme")
+    assert not hasattr(model[1], "quantization_status")
+    assert not hasattr(model[1], "weight_scale")
 
 
 @pytest.mark.parametrize("remaining_compressed_module", [False, True])
@@ -158,16 +217,16 @@ def test_decompression_preserves_new_recipe_state(
 
 
 @pytest.mark.parametrize(
-    "modifier_class,pipeline,recompress",
+    "modifier_class,pipeline",
     [
-        (QuantizationModifier, "basic", False),
-        (QuantizationModifier, "datafree", False),
-        (QuantizationModifier, "sequential", True),
-        (GPTQModifier, "sequential", True),
+        (QuantizationModifier, "basic"),
+        (QuantizationModifier, "datafree"),
+        (QuantizationModifier, "sequential"),
+        (GPTQModifier, "sequential"),
     ],
 )
 def test_oneshot_recalibrates_packed_inputs_with_decompression_enabled(
-    tmp_path, modifier_class, pipeline, recompress
+    tmp_path, modifier_class, pipeline
 ):
     config = LlamaConfig(
         vocab_size=32,
@@ -211,7 +270,7 @@ def test_oneshot_recalibrates_packed_inputs_with_decompression_enabled(
             pipeline=pipeline,
             sequential_targets=["LlamaDecoderLayer"],
             layerwise_decompression=True,
-            layerwise_compression=recompress,
+            layerwise_compression=True,
         )
         assert all(not tensor.is_meta for tensor in candidate.state_dict().values())
     torch.testing.assert_close(

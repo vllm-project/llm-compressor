@@ -5,11 +5,12 @@ from compressed_tensors.offload.cache import OffloadCache
 from torch.utils.data.dataloader import DataLoader
 
 from llmcompressor.core.session_functions import LifecycleCallbacks
-from llmcompressor.modeling.restructures.offload import (
+from llmcompressor.pipelines.registry import CalibrationPipeline
+from llmcompressor.pipelines.sequential.helpers import compress_subgraph_modules
+from llmcompressor.pipelines.sequential.offload import (
     onload_and_restructure_modules,
     subgraph_offload_modules,
 )
-from llmcompressor.pipelines.registry import CalibrationPipeline
 from llmcompressor.utils.dev import get_main_device
 
 if TYPE_CHECKING:
@@ -27,6 +28,8 @@ class DataFreePipeline(CalibrationPipeline):
         dataloader: Optional[DataLoader],
         dataset_args: "DatasetArguments",
         restructure_handler: "RestructureHandler",
+        *,
+        restore: bool = True,
     ):
         """
         A pipeline for data-free calibration
@@ -35,31 +38,40 @@ class DataFreePipeline(CalibrationPipeline):
         :param dataloader: loads data for calibration
         :param dataset_args: dataset arguments relevant to pipelines
         :param restructure_handler: handler prepared before modifier initialization
+        :param restore: restore temporary module conversions after calibration
         """
         # some ops are still performed on the model by modifiers
         # we want those ops to occur on the GPU
         onload_device = get_main_device()
 
-        # Materialize through the regular onload path. Callbacks can then stream
-        # real weights from their offload caches instead of holding them all on GPU.
-        modules = dict(model.named_modules())
-        offload_kwargs = onload_and_restructure_modules(
-            modules, restructure_handler, onload_device
-        )
-        subgraph_offload_modules(modules, offload_kwargs)
+        # Prepare real offloaded weights before callbacks. Materialize and offload
+        # one module at a time so the whole model never accumulates on the GPU.
+        offload_kwargs = {}
+        for name, module in model.named_modules():
+            modules = {name: module}
+            offload_kwargs.update(
+                onload_and_restructure_modules(
+                    modules, restructure_handler, onload_device
+                )
+            )
+            subgraph_offload_modules(modules, offload_kwargs)
 
         LifecycleCallbacks.calibration_start()
         LifecycleCallbacks.sequential_epoch_end(dict(model.named_modules()))
         LifecycleCallbacks.calibration_end()
 
-        # Restore temporary conversions, then offload the restored modules again.
         modules = dict(model.named_modules())
-        restructure_handler.restore_modules(modules)
-        subgraph_offload_modules(
-            {
-                name: module
-                for name, module in modules.items()
-                if not isinstance(module._parameters, OffloadCache)
-            },
-            offload_kwargs,
-        )
+        if dataset_args.layerwise_compression:
+            compress_subgraph_modules(modules)
+
+        if restore:
+            # Restore temporary conversions, then offload the restored modules again.
+            restructure_handler.restore_modules(modules)
+            subgraph_offload_modules(
+                {
+                    name: module
+                    for name, module in modules.items()
+                    if not isinstance(module._parameters, OffloadCache)
+                },
+                offload_kwargs,
+            )
