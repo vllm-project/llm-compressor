@@ -57,7 +57,6 @@ oneshot(
     pipeline="sequential",
     sequential_targets=["GlmMoeDsaAttention", "GlmMoeDsaMoE"],
     layerwise_decompression=True,
-    layerwise_compression=True,
 )
 
 model.generation_config.top_p = None
