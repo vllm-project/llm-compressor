@@ -430,13 +430,16 @@ def _partition_subgraphs(
 def _sync_dataloader_info(
     max_memory: int, token_budget: int | Literal["auto"], sample_input: dict
 ) -> tuple[int | Literal["auto"], dict]:
-    _max_memory = torch.tensor(max_memory, device=get_main_device())
+    # accelerator backends (ex. nccl) require accelerator tensors; gloo works
+    # with CPU tensors and a rank may not have a dedicated accelerator
+    needs_accelerator = dist.is_initialized() and dist.get_backend() != "gloo"
+    device = get_main_device() if needs_accelerator else torch.device("cpu")
+    _max_memory = torch.tensor(max_memory, device=device)
     dist.all_reduce(_max_memory, dist.ReduceOp.MIN)
     max_memory = _max_memory.item()
 
     if isinstance(token_budget, int):
-        # the process group may require accelerator tensors, ex. nccl
-        _token_budget = torch.tensor(token_budget, device=get_main_device())
+        _token_budget = torch.tensor(token_budget, device=device)
         dist.all_reduce(_token_budget, dist.ReduceOp.MAX)
         token_budget = _token_budget.item()
 
@@ -473,6 +476,11 @@ def _get_max_tokens(dataloader: DataLoader) -> int:
 def _get_max_memory(gpu_memory_utilization: float) -> int:
     device = get_main_device()
     if device.type != "cpu":
+        count = torch.accelerator.device_count()
+        if device.index is not None and device.index >= count:
+            # this rank has no dedicated device (ex. gloo-only distributed);
+            # probe the default device rather than raising an invalid ordinal
+            device = torch.device(device.type)
         memory = torch.accelerator.get_memory_info(device)[1]
     else:
         memory = psutil.virtual_memory().total
@@ -558,19 +566,28 @@ def _get_attention_config(
 ) -> tuple[int, int, int, str | None]:
     config = config.get_text_config()
 
+    def _getattr(config, attr):
+        # heterogeneous configs raise instead of returning a value for per-layer
+        # attributes; treat those as missing and fall back to another attribute
+        try:
+            return getattr(config, attr, None)
+        except Exception:
+            return None
+
     num_heads = 1
     for attr in ("num_attention_heads", "num_heads"):
-        if isinstance((value := getattr(config, attr, None)), int):
+        if isinstance((value := _getattr(config, attr)), int):
             num_heads = value
 
     num_kv_heads = num_heads
     for attr in ("num_key_value_heads", "num_kv_heads"):
-        if isinstance((value := getattr(config, attr, None)), int):
+        if isinstance((value := _getattr(config, attr)), int):
             num_kv_heads = value
 
-    head_dim = getattr(config, "head_dim", None)
+    head_dim = _getattr(config, "head_dim")
     if not isinstance(head_dim, int) or head_dim < 1:
-        head_dim = getattr(config, "hidden_size", 0) // max(num_heads, 1)
+        head_dim = _getattr(config, "hidden_size") or 0
+        head_dim //= max(num_heads, 1)
 
     return num_heads, num_kv_heads, head_dim, config._attn_implementation
 
