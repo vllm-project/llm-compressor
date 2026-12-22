@@ -13,6 +13,7 @@ from tqdm import tqdm
 from transformers import PreTrainedModel
 
 from llmcompressor.core import LifecycleCallbacks, active_session
+from llmcompressor.datasets.utils import TokenBudgetSampler
 from llmcompressor.modeling.restructures import RestructureHandler
 from llmcompressor.modeling.restructures.offload import (
     _submit_subgraph_staging,
@@ -122,6 +123,15 @@ class SequentialPipeline(CalibrationPipeline):
         if not on_meta:
             restructure_handler.convert_model_to_meta()
 
+        # dataloaders which pack samples into a token budget (ex. when flattening)
+        # use the largest token budget which fits in memory, unless the number of
+        # targets per subgraph is chosen from memory instead
+        batch_sampler = getattr(dataloader, "batch_sampler", None)
+        packing = isinstance(batch_sampler, TokenBudgetSampler)
+        batch_size = dataset_args.batch_size
+        if packing and dataset_args.sequential_targets_per_subgraph != "auto":
+            batch_size = "auto"
+
         # trace subgraphs
         subgraphs, token_budget = trace_subgraphs(
             model,
@@ -129,15 +139,29 @@ class SequentialPipeline(CalibrationPipeline):
             sequential_targets=dataset_args.sequential_targets,
             ignore=dataset_args.tracing_ignore,
             targets_per_subgraph=dataset_args.sequential_targets_per_subgraph,
-            batch_size=dataset_args.batch_size,
+            batch_size=batch_size,
             modifiers=session.lifecycle.recipe.modifiers,
             gpu_memory_utilization=dataset_args.gpu_memory_utilization,
         )
         num_subgraphs = len(subgraphs)
         validate_subgraphs(model, subgraphs, restructure_handler)
 
-        # FUTURE: in the next PR, use `token_budget` to modify dataloader & sampler
-        # if token_budget < dataset_args.max_seq_length: error
+        # pack batches into the planned token budget. This must happen before the
+        # intermediates cache iterates the dataloader
+        if packing:
+            batch_sampler.token_budget = token_budget
+            attn_implementation = getattr(model.config, "_attn_implementation", None)
+            if attn_implementation in ("sdpa", "eager"):
+                _logger.warning(
+                    f"Flattened batches with `{attn_implementation}` attention "
+                    "materialize a [tokens, tokens] attention mask which is not "
+                    "accounted for by memory estimates. Consider loading the model "
+                    "with a flash attention implementation"
+                )
+            _logger.info(
+                f"Packing calibration samples into {len(dataloader)} batches of at "
+                f"most {token_budget} tokens"
+            )
 
         # prepare intermediates cache
         activations = IntermediatesCache.from_dataloader(

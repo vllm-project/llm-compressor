@@ -103,7 +103,11 @@ class CustomDatasetArguments(DVCDatasetArguments, DeprecatedArgumentsMixin):
             "help": (
                 "The function to use to form a batch from the dataset. Can also "
                 "specify 'truncation' or 'padding' to truncate or pad non-uniform "
-                "sequence lengths in a batch. Defaults to 'truncation'."
+                "sequence lengths in a batch, or 'flattening' to concatenate samples "
+                "into a single sequence without truncation or padding. When "
+                "flattening, `batch_size` is ignored and the sequential pipeline "
+                "packs as many samples per batch as fit in memory. Defaults to "
+                "'truncation'."
             )
         },
     )
