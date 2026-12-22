@@ -497,10 +497,14 @@ def test_get_token_budget_fits_memory_left_after_weights(monkeypatch):
 
 def test_sync_dataloader_info_agrees_on_smallest_token_budget(monkeypatch):
     sample_input = {"input_ids": torch.zeros(1, 4, dtype=torch.long)}
+    ops = []
 
     def all_reduce(tensor, op):
-        assert op == helpers.dist.ReduceOp.MIN
-        tensor.fill_(900)  # the other rank counted fewer tokens
+        ops.append(op)
+        if op == helpers.dist.ReduceOp.MIN:
+            tensor.fill_(900)  # the other rank has less free memory
+        else:
+            tensor.fill_(1200)  # the other rank counted more tokens
 
     monkeypatch.setattr(helpers, "is_distributed", lambda: True)
     monkeypatch.setattr(helpers, "get_source_rank", lambda: 0)
@@ -511,11 +515,18 @@ def test_sync_dataloader_info_agrees_on_smallest_token_budget(monkeypatch):
         lambda obj_list, src: obj_list.__setitem__(0, sample_input),
     )
 
-    token_budget, synced_sample = _sync_dataloader_info(1000, {"other": 1})
-    # the smallest budget is used, and the sample used for tracing comes from the
-    # source rank
-    assert token_budget == 900
+    max_memory, token_budget, synced_sample = _sync_dataloader_info(
+        1000, 800, {"other": 1}
+    )
+    # the smallest max memory is used, and the sample used for tracing comes from
+    # the source rank
+    assert max_memory == 900
+    assert token_budget == 1200
     assert synced_sample is sample_input
+    assert ops == [
+        helpers.dist.ReduceOp.MIN,
+        helpers.dist.ReduceOp.MAX,
+    ]
 
 
 def test_sync_dataloader_info_skips_auto_token_budget(monkeypatch):
@@ -529,10 +540,12 @@ def test_sync_dataloader_info_skips_auto_token_budget(monkeypatch):
         lambda obj_list, src: calls.append("broadcast"),
     )
 
-    # with batch_size="auto" only the sample is shared; the budget is chosen after
-    token_budget, _ = _sync_dataloader_info("auto", {"input_ids": None})
+    # with token_budget="auto" only the sample is shared; the budget is chosen after
+    max_memory, token_budget, _ = _sync_dataloader_info(
+        1000, "auto", {"input_ids": None}
+    )
     assert token_budget == "auto"
-    assert calls == ["broadcast"]
+    assert calls == ["min", "broadcast"]
 
 
 # --- dataset arguments ---

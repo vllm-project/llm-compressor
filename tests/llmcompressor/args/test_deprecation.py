@@ -267,6 +267,7 @@ def test_dataset_arguments_declare_deprecated_fields():
         "remove_columns",
         "min_tokens_per_module",
         "quantization_aware_calibration",
+        "use_eager_attention",
     }
 
 
