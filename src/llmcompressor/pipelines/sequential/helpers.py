@@ -228,7 +228,15 @@ def _resolve_sequential_targets(
     # resolve as `list[str]`
     match sequential_targets:
         case None:
-            sequential_targets = model._no_split_modules or ""
+            sequential_targets = model._no_split_modules
+            if not sequential_targets:
+                logger.warning(
+                    "No `_no_split_modules` attribute was found on model. This will "
+                    "result in the entire model being onloaded. Please specify "
+                    "`sequential_targets`."
+                )
+                sequential_targets = [""]
+
         case str():
             sequential_targets = [sequential_targets]
 
