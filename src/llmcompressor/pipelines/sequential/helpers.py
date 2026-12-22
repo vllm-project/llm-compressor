@@ -291,7 +291,7 @@ def trace_subgraphs(
         targets_per_subgraph,
         token_budget,
         modifiers,
-        gpu_memory_utilization,
+        max_memory,
     )
 
 
