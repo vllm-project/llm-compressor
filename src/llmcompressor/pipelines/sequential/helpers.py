@@ -265,6 +265,16 @@ def trace_subgraphs(
             '`batch_size="auto"`. Please fix at least one argument'
         )
 
+    # memory planning profiles module forwards on meta tensors, which requires
+    # the weights to be on the meta device as well. the sequential pipeline
+    # guarantees this by converting the model before planning
+    with disable_onloading():
+        assert all(
+            tensor.device.type == "meta"
+            for tensor in model.state_dict().values()
+            if isinstance(tensor, torch.Tensor)
+        ), "Models must be traced and memory profiled on the meta device"
+
     max_memory = memory._get_max_memory(gpu_memory_utilization)
     token_budget = _get_max_tokens(dataloader) if batch_size != "auto" else "auto"
     sample_input = next(iter(dataloader))

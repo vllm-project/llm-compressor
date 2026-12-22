@@ -70,6 +70,9 @@ def trace(
             trust_remote_code=trust_remote_code,
             use_kernels=False,
         )
+    # tracing and memory planning run on the meta device, like the sequential
+    # pipeline; weights are irrelevant to tracing, so drop them
+    model.to_empty(device="meta")
     if modality == "text":
         processor = AutoTokenizer.from_pretrained(
             model_id, trust_remote_code=trust_remote_code

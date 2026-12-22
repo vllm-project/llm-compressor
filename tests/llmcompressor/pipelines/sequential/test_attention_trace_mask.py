@@ -76,6 +76,12 @@ def test_t5_attention_modules_use_shared_attention_detector():
 
 
 def _trace_and_run_attention(model, sample_input):
+    # trace on the meta device, then restore the weights on the same object:
+    # autowrapped functions bind the trace-time model, so subgraph execution
+    # must run against it
+    state_dict = {name: value.clone() for name, value in model.state_dict().items()}
+    device = next(iter(state_dict.values())).device
+    model.to_empty(device="meta")
     subgraphs, _ = trace_subgraphs(
         model,
         DataLoader([sample_input], batch_size=None),
@@ -86,6 +92,9 @@ def _trace_and_run_attention(model, sample_input):
         modifiers=[],
         gpu_memory_utilization=1,
     )
+
+    model.to_empty(device=device)
+    model.load_state_dict(state_dict)
 
     attention_name = next(
         name

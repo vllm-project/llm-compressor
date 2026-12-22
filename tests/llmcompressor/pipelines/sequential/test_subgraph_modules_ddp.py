@@ -30,7 +30,7 @@ def test_subgraph_module_order_matches_across_ranks():
             num_key_value_heads=2,
             tie_word_embeddings=True,
         )
-        model = LlamaForCausalLM(config)
+        model = LlamaForCausalLM(config).to_empty(device="meta")
         sample_input = {
             "input_ids": torch.zeros(1, 8, dtype=torch.long),
             "attention_mask": torch.ones(1, 8, dtype=torch.long),

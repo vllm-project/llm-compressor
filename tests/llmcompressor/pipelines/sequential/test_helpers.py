@@ -1,3 +1,4 @@
+import copy
 import math
 import sys
 from types import SimpleNamespace
@@ -396,7 +397,9 @@ def test_topological_partition_memory_cuts_before_costly_non_targets():
 
 def test_partition_subgraphs_auto_groups_whole_targets(monkeypatch):
     with skip_weights_download():
-        model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen3-0.6B")
+        model = AutoModelForCausalLM.from_pretrained(
+            "Qwen/Qwen3-0.6B", device_map="meta"
+        )
 
     targets = _resolve_sequential_targets(model, ["Qwen3DecoderLayer"])
     graph = _trace_graph(
@@ -446,7 +449,9 @@ def test_trace_subgraphs(targets_per_subgraph):
     target = "Qwen3DecoderLayer"
 
     with skip_weights_download():
-        model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen3-0.6B")
+        model = AutoModelForCausalLM.from_pretrained(
+            "Qwen/Qwen3-0.6B", device_map="meta"
+        )
 
     subgraphs, _ = trace_subgraphs(
         model,
@@ -746,10 +751,12 @@ def test_whole_model_target_is_one_untraced_subgraph(targets_per_subgraph):
     model = torch.nn.Sequential(
         torch.nn.Linear(4, 4), torch.nn.ReLU(), torch.nn.Linear(4, 2)
     )
+    # trace on the meta device, execute against the real weights
+    meta_model = copy.deepcopy(model).to_empty(device="meta")
     sample_input = {"input": torch.ones(1, 4)}
 
     subgraphs, _ = trace_subgraphs(
-        model,
+        meta_model,
         DataLoader([sample_input], batch_size=None),
         [""],
         ignore=[],

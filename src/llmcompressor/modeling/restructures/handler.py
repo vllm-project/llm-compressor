@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 
 import torch
-from compressed_tensors.offload.module import remove_module_offload
+from compressed_tensors.offload.module import OffloadCache, remove_module_offload
 from torch.nn import Module, Parameter
 
 from llmcompressor.modeling.restructures.decompression import DecompressionRestructure
@@ -46,6 +46,19 @@ class RestructureHandler:
         its children still refer to live modules. Shared real tensor identities
         remain on the sources, while target placeholders can be independent.
         """
+        # already delayed: delaying again would stack meta placeholders on top
+        # of the existing sources, losing the real weights entirely. This makes
+        # `convert_model_to_meta` idempotent, so pipelines can call it before
+        # tracing even when the model is already on the meta device. Offload
+        # wrappers are not skipped: delaying also unwraps them
+        tensors = list(module._parameters.values()) + list(module._buffers.values())
+        wrapped = isinstance(module._parameters, OffloadCache) or isinstance(
+            module._buffers, OffloadCache
+        )
+        if not wrapped and all(
+            tensor.device.type == "meta" for tensor in tensors if tensor is not None
+        ):
+            return module
 
         def to_meta(tensor, parameter=False):
             empty = torch.empty_like(tensor, device="meta")

@@ -93,6 +93,11 @@ def test_trace_subgraphs_auto_batch_memory_estimates(model_stub, monkeypatch):
     model.to(device).eval()
     model.config.use_cache = False
 
+    # tracing and memory profiling run on the meta device; snapshot the weights
+    # so they can be restored on the same object afterwards (subgraph execution
+    # must run against the model the tracer bound)
+    state_dict = {name: value.clone() for name, value in model.state_dict().items()}
+
     target = type(model.model.layers[0]).__name__
     trace_batch = {
         "input_ids": torch.ones((1, 8), dtype=torch.int64, device=device),
@@ -107,6 +112,7 @@ def test_trace_subgraphs_auto_batch_memory_estimates(model_stub, monkeypatch):
     max_memory = weights_bytes + ACTIVATION_BUDGET
     monkeypatch.setattr(memory, "_get_max_memory", lambda _: max_memory)
 
+    model.to_empty(device="meta")
     subgraphs, token_budget = trace_subgraphs(
         model,
         DataLoader([trace_batch], batch_size=None),
@@ -123,6 +129,15 @@ def test_trace_subgraphs_auto_batch_memory_estimates(model_stub, monkeypatch):
     # measure at the auto budget when it is small enough to run, else cap
     num_tokens = min(token_budget, MAX_MEASURED_TOKENS)
     residual_stream_bytes = _estimate_residual_stream_memory(model, num_tokens)
+
+    # estimates profile module forwards on meta tensors, so compute them all
+    # before the weights are restored
+    subgraph_estimates = [
+        _estimate_subgraph_memory(model, subgraph, num_tokens) for subgraph in subgraphs
+    ]
+
+    model.to_empty(device=device)
+    model.load_state_dict(state_dict)
 
     batch = {
         "input_ids": torch.randint(
@@ -148,9 +163,7 @@ def test_trace_subgraphs_auto_batch_memory_estimates(model_stub, monkeypatch):
                 if name in namespace
             }
 
-            held_est, scratch_est = _estimate_subgraph_memory(
-                model, subgraph, num_tokens
-            )
+            held_est, scratch_est = subgraph_estimates[index]
 
             profiler = TensorProfiler()
             # pre-register weight storages so the peak counts activations only;

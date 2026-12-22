@@ -64,6 +64,10 @@ def test_sequential_subgraphs_share_kv_states():
         for g in (torch.Generator().manual_seed(1), torch.Generator().manual_seed(2))
     ]
 
+    # trace on the meta device, then restore the weights on the same object:
+    # subgraph execution must run against the model the tracer bound
+    state_dict = {name: value.clone() for name, value in model.state_dict().items()}
+    model.to_empty(device="meta")
     subgraphs, _ = trace_subgraphs(
         model,
         DataLoader(batches, batch_size=None),
@@ -74,6 +78,8 @@ def test_sequential_subgraphs_share_kv_states():
         modifiers=[],
         gpu_memory_utilization=1,
     )
+    model.to_empty(device="cpu")
+    model.load_state_dict(state_dict)
 
     # run the subgraphs the way the sequential pipeline does: one subgraph at a
     # time over every batch, passing values between subgraphs through the cache

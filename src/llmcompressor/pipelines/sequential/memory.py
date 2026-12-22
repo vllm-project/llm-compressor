@@ -14,10 +14,13 @@ Subgraph grouping (`sequential_targets_per_subgraph="auto"`) and batch size
   meta tensors fall back to analytic estimates (`_estimate_module_act_memory`)
 - **residual stream** memory (`_estimate_residual_stream_memory`): the
   intermediates which survive from subgraph to subgraph
+
+Profiling executes the model's own forwards with meta activations, so the
+model must be on the meta device. The sequential pipeline converts it before
+planning, and `trace_subgraphs` asserts this.
 """
 
 import contextlib
-import copy
 import inspect
 import io
 import sys
@@ -112,43 +115,9 @@ def _estimate_node_held_memory(
 # profiles are keyed by module shape rather than module identity, so identical
 # modules (ex. every decoder layer of a model) are profiled only once. Keyed
 # weakly by model so the cache does not outlive it
-_META_MODELS: "weakref.WeakKeyDictionary[Module, Module]" = weakref.WeakKeyDictionary()
-_MODULE_NAMES: "weakref.WeakKeyDictionary[Module, dict[Module, str]]" = (
-    weakref.WeakKeyDictionary()
-)
 _MODULE_PROFILES: "weakref.WeakKeyDictionary[Module, dict[tuple, int]]" = (
     weakref.WeakKeyDictionary()
 )
-
-
-def _get_meta_model(model: Module) -> Module:
-    """
-    A structurally identical model whose parameters and buffers live on the
-    meta device, used to profile memory usage without allocating real memory.
-
-    The sequential pipeline converts the model to meta before planning, in which
-    case the model itself is returned. Otherwise a copy is created, which briefly
-    doubles weight memory in exchange for leaving the real model untouched
-    """
-    parameters = list(model.parameters())
-    if not parameters or all(
-        parameter.device.type == "meta" for parameter in parameters
-    ):
-        return model
-
-    if model not in _META_MODELS:
-        meta_model = copy.deepcopy(model)
-        meta_model.to_empty(device="meta")
-        _META_MODELS[model] = meta_model
-
-    return _META_MODELS[model]
-
-
-def _get_module_names(model: Module) -> dict[Module, str]:
-    """Mapping from module to its qualified name, cached per model"""
-    if model not in _MODULE_NAMES:
-        _MODULE_NAMES[model] = {m: name for name, m in model.named_modules()}
-    return _MODULE_NAMES[model]
 
 
 @contextlib.contextmanager
@@ -317,14 +286,10 @@ def _run_module_profile(model: Module, module: Module, num_tokens: int) -> int |
     Execute a single module forward pass on meta tensors under a `TensorProfiler`
     and return its peak activation bytes, or None if the execution failed
     """
-    name = _get_module_names(model).get(module)
-    if name is None:
-        return None
-
-    meta_model = _get_meta_model(model)
-    meta_module = meta_model.get_submodule(name)
+    # the model must be on the meta device (asserted by `trace_subgraphs`);
+    # modules profiled here belong to it directly
     try:
-        inputs = _meta_module_inputs(meta_module, num_tokens, model.config)
+        inputs = _meta_module_inputs(module, num_tokens, model.config)
     except Exception:
         # ex. a [1, tokens, hidden] tensor of this size cannot be constructed
         return None
@@ -335,9 +300,9 @@ def _run_module_profile(model: Module, module: Module, num_tokens: int) -> int |
     # pre-register weight storages with the profiler, so tensors which ops
     # expose from weights (ex. the `weight.t()` view feeding an `mm`) are not
     # counted; the profile measures activations only
-    for parameter in meta_model.parameters():
+    for parameter in model.parameters():
         profiler._tracked.add(parameter.untyped_storage()._cdata)
-    for buffer in meta_model.buffers():
+    for buffer in model.buffers():
         profiler._tracked.add(buffer.untyped_storage()._cdata)
 
     with (
@@ -346,7 +311,7 @@ def _run_module_profile(model: Module, module: Module, num_tokens: int) -> int |
         # profile the plain forwards, matching how subgraphs are both traced
         # and executed; this also prevents inline observers from accumulating
         # statistics from meta tensors into real calibration state
-        DisableQuantization(meta_model),
+        DisableQuantization(model),
         torch.no_grad(),
         _stubbed_sdpa(),
     ):
@@ -354,7 +319,7 @@ def _run_module_profile(model: Module, module: Module, num_tokens: int) -> int |
         # warning below is the only notification we want
         with contextlib.redirect_stderr(io.StringIO()):
             with profiler:
-                meta_module(**inputs)
+                module(**inputs)
 
     if profiler.exception is not None:
         logger.warning(

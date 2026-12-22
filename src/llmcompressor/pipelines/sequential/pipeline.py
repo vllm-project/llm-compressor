@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Iterator
 
 import torch
+from compressed_tensors.offload import disable_onloading
 from loguru import logger
 from torch.utils.data.dataloader import DataLoader
 from tqdm import tqdm
@@ -107,6 +108,19 @@ class SequentialPipeline(CalibrationPipeline):
         # start modifiers before tracing, so that the state they attach (ex. fused
         # observer groups) is visible when subgraph ownership is validated
         LifecycleCallbacks.calibration_start()
+
+        # tracing and memory profiling run on the meta device. the independent
+        # pipeline restores real weights between modifier passes, so convert the
+        # model again before tracing; when it is already on the meta device
+        # (the usual case), this is a no-op
+        with disable_onloading():
+            on_meta = all(
+                tensor.device.type == "meta"
+                for tensor in model.state_dict().values()
+                if isinstance(tensor, torch.Tensor)
+            )
+        if not on_meta:
+            restructure_handler.convert_model_to_meta()
 
         # trace subgraphs
         subgraphs, token_budget = trace_subgraphs(

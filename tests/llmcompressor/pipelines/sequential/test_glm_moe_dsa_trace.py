@@ -39,9 +39,9 @@ TINY_CONFIG_KWARGS = dict(
 @pytest.fixture
 def tiny_glm_moe_dsa():
     config = GlmMoeDsaConfig(**TINY_CONFIG_KWARGS)
-    with skip_weights_initialize():
+    with torch.device("meta"), skip_weights_initialize():
         model = GlmMoeDsaForCausalLM(config)
-    linearize_moe(model)
+        linearize_moe(model)
     return model
 
 
