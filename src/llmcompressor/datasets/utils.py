@@ -457,16 +457,32 @@ class DataCollatorWithFlattening(HFDataCollatorWithFlattening):
     """
     Concatenate every sample of a batch into a single sequence of shape
     `[1, total_tokens]` without padding or truncation. Sequence boundaries are
-    communicated to the model through `position_ids`, which restart at every sample.
+    communicated to the model through `position_ids`, which restart at every
+    sample, and through `cu_seq_lens_q` and `cu_seq_lens_k`, the cumulative sample
+    lengths. Linear attention layers (ex. Gated DeltaNet) rely on the latter to
+    avoid carrying state across samples.
 
     Extends `transformers.DataCollatorWithFlattening` to also flatten `loss_mask`,
-    which is used for masked calibration (see `use_loss_mask`). Pair with
-    `TokenBudgetSampler` to control the number of tokens in each batch
+    which is used for masked calibration (see `use_loss_mask`). The python-int
+    `max_length_q` and `max_length_k` flash attention kwargs are not returned,
+    since they would be traced as constants; flash attention infers them from
+    `position_ids`. Pair with `TokenBudgetSampler` to control the number of tokens
+    in each batch
+
+    :param return_flash_attn_kwargs: whether to return `cu_seq_lens_q` and
+        `cu_seq_lens_k`. Defaults to True
     """
+
+    def __init__(self, *args, return_flash_attn_kwargs: bool = True, **kwargs):
+        super().__init__(
+            *args, return_flash_attn_kwargs=return_flash_attn_kwargs, **kwargs
+        )
 
     def __call__(self, features, return_tensors=None, separator_id=None):
         features = [feature for feature in features if len(feature["input_ids"]) > 0]
         batch = super().__call__(features, return_tensors, separator_id)
+        batch.pop("max_length_q", None)
+        batch.pop("max_length_k", None)
 
         if len(features) > 0 and all("loss_mask" in feature for feature in features):
             loss_mask = []

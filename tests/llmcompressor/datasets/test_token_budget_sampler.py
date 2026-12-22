@@ -128,6 +128,9 @@ def test_collator_flattens_loss_mask():
     assert batch["input_ids"].tolist() == [[1, 2, 3, 4, 5]]
     assert batch["position_ids"].tolist() == [[0, 1, 2, 0, 1]]
     assert batch["loss_mask"].tolist() == [[0, 1, 1, 1, 0]]
+    assert batch["cu_seq_lens_q"].tolist() == [0, 3, 5]
+    assert batch["cu_seq_lens_k"].tolist() == [0, 3, 5]
+    assert "max_length_q" not in batch and "max_length_k" not in batch
     assert "attention_mask" not in batch
 
 
