@@ -489,20 +489,34 @@ def _get_max_memory(gpu_memory_utilization: float) -> int:
 
 
 def _estimate_node_held_memory(
-    model: Module, node: Node, modifiers: list["Modifier"], num_tokens: int
+    model: Module,
+    node: Node,
+    modifiers: list["Modifier"],
+    num_tokens: int,
+    required: bool = False,
 ) -> int:
     with disable_onloading():
         memory = 0
         for module_name, module in _get_node_roots(model, node, recurse=True).items():
             memory += module_size(module, recurse=False)
             for modifier in modifiers:
-                memory += modifier.estimate_sequential_memory(module, num_tokens)[0]
+                try:
+                    memory += modifier.estimate_sequential_memory(module, num_tokens)[0]
+                except NotImplementedError:
+                    # estimates are only required when planning subgraph sizes;
+                    # without planning they only feed an advisory OOM warning
+                    if required:
+                        raise
 
         return memory
 
 
 def _estimate_node_scratch_memory(
-    model: PreTrainedModel, node: Node, modifiers: list["Modifier"], num_tokens: int
+    model: PreTrainedModel,
+    node: Node,
+    modifiers: list["Modifier"],
+    num_tokens: int,
+    required: bool = False,
 ) -> int:
     # fmt: off
     config = model.config
@@ -512,7 +526,11 @@ def _estimate_node_scratch_memory(
         for module_name, module in _get_node_roots(model, node, recurse=True).items():
             memory += _estimate_module_act_memory(module, num_tokens, config)  # noqa: E501
             for modifier in modifiers:
-                memory += modifier.estimate_sequential_memory(module, num_tokens)[1]
+                try:
+                    memory += modifier.estimate_sequential_memory(module, num_tokens)[1]
+                except NotImplementedError:
+                    if required:
+                        raise
 
         return memory
 
@@ -635,8 +653,12 @@ def _get_token_budget(
             partition_scratch_memory = 0
 
             for node in partition:
-                node_held_memory = _estimate_node_held_memory(model, node, modifiers, token_budget)  # noqa: E501
-                node_scratch_memory = _estimate_node_scratch_memory(model, node, modifiers, token_budget)  # noqa: E501
+                node_held_memory = _estimate_node_held_memory(
+                    model, node, modifiers, token_budget, required=True
+                )
+                node_scratch_memory = _estimate_node_scratch_memory(
+                    model, node, modifiers, token_budget, required=True
+                )
 
                 partition_held_memory += node_held_memory
                 partition_scratch_memory = max(partition_scratch_memory, node_scratch_memory)  # noqa: E501
@@ -945,8 +967,12 @@ def _topological_partition(
         node: Node = queue.popleft()
 
         is_target = node in target_nodes
-        node_held_memory = _estimate_node_held_memory(model, node, modifiers, token_budget)  # noqa: E501
-        node_scratch_memory = _estimate_node_scratch_memory(model, node, modifiers, token_budget)  # noqa: E501
+        node_held_memory = _estimate_node_held_memory(
+            model, node, modifiers, token_budget, required=use_memory
+        )
+        node_scratch_memory = _estimate_node_scratch_memory(
+            model, node, modifiers, token_budget, required=use_memory
+        )
 
         # put all nodes prior to first target into separate subgraph
         is_head = is_target and partition_index == 0 and len(partitions[0]) > 0

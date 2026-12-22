@@ -96,12 +96,14 @@ def _partition_by_memory(
     monkeypatch.setattr(
         helpers,
         "_estimate_node_held_memory",
-        lambda model, node, modifiers, num_tokens: node_memory.get(node.name, 0),
+        lambda model, node, modifiers, num_tokens, required=False: node_memory.get(
+            node.name, 0
+        ),
     )
     monkeypatch.setattr(
         helpers,
         "_estimate_node_scratch_memory",
-        lambda model, node, modifiers, num_tokens: 0,
+        lambda model, node, modifiers, num_tokens, required=False: 0,
     )
     partitions = _topological_partition(
         model,
@@ -194,12 +196,14 @@ def test_partition_by_memory_never_splits_more_than_one_target_each(monkeypatch)
     monkeypatch.setattr(
         helpers,
         "_estimate_node_held_memory",
-        lambda model, node, modifiers, num_tokens: node_memory.get(node.name, 0),
+        lambda model, node, modifiers, num_tokens, required=False: node_memory.get(
+            node.name, 0
+        ),
     )
     monkeypatch.setattr(
         helpers,
         "_estimate_node_scratch_memory",
-        lambda model, node, modifiers, num_tokens: 0,
+        lambda model, node, modifiers, num_tokens, required=False: 0,
     )
     partitions = _topological_partition(
         model,
@@ -473,10 +477,14 @@ def test_get_token_budget_fits_memory_left_after_weights(monkeypatch):
     # every partition holds 10 bytes per node plus a byte per token, and the
     # residual stream costs 2 bytes per token
     monkeypatch.setattr(
-        helpers, "_estimate_node_held_memory", lambda model, node, m, t: 10 + t
+        helpers,
+        "_estimate_node_held_memory",
+        lambda model, node, m, t, required=False: 10 + t,
     )
     monkeypatch.setattr(
-        helpers, "_estimate_node_scratch_memory", lambda model, node, m, t: 0
+        helpers,
+        "_estimate_node_scratch_memory",
+        lambda model, node, m, t, required=False: 0,
     )
     monkeypatch.setattr(
         helpers, "_estimate_residual_stream_memory", lambda model, t: 2 * t
@@ -735,12 +743,14 @@ def test_oneshot_auto_matches_fixed_grouping(tmp_path, monkeypatch, recipe):
     monkeypatch.setattr(
         helpers,
         "_estimate_node_held_memory",
-        lambda model, node, modifiers, num_tokens: int(
+        lambda model, node, modifiers, num_tokens, required=False: int(
             node.op == "call_module" and node.target.startswith("model.layers.")
         ),
     )
     monkeypatch.setattr(
-        helpers, "_estimate_node_scratch_memory", lambda model, node, m, t: 0
+        helpers,
+        "_estimate_node_scratch_memory",
+        lambda model, node, m, t, required=False: 0,
     )
     monkeypatch.setattr(helpers, "_estimate_residual_stream_memory", lambda model, t: 0)
     monkeypatch.setattr(helpers, "_get_max_memory", lambda utilization: 2)

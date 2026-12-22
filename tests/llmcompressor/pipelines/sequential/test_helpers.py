@@ -410,7 +410,9 @@ def test_partition_subgraphs_auto_groups_whole_targets(monkeypatch):
     monkeypatch.setattr(
         helpers,
         "_estimate_node_held_memory",
-        lambda model, node, modifiers, num_tokens: int(node in target_nodes),
+        lambda model, node, modifiers, num_tokens, required=False: int(
+            node in target_nodes
+        ),
     )
 
     def partition(targets_per_subgraph):
