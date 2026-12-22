@@ -474,6 +474,28 @@ def _estimate_module_scratch(
         covered.update(module.modules())
         return _estimate_module_act_memory(module, num_tokens, config)
 
+    if isinstance(module, LinearExperts2D) and module.num_experts > 0:
+        # experts execute one at a time and release their intermediates, so the
+        # peak is the largest single expert rather than the sum over experts.
+        # Each expert sees at most every token (exactly every token when
+        # calibrating all experts), plus the `[tokens, hidden]` output
+        # accumulator and the gathered expert inputs
+        covered.update(module.modules())
+        # children also include shared modules (ex. `act_fn`); only index experts
+        experts = (module[index] for index in range(module.num_experts))
+        distinct = {_module_signature(expert): expert for expert in experts}
+        expert_scratch = max(
+            _estimate_module_scratch(
+                model, expert, num_tokens, config, output_embeddings, set()
+            )
+            for expert in distinct.values()
+        )
+        text_config = config.get_text_config()
+        with disable_onloading():
+            itemsize = next(module.parameters()).dtype.itemsize
+        accumulator = 2 * num_tokens * text_config.hidden_size * itemsize
+        return expert_scratch + accumulator
+
     # profile the module directly, containers of attention included: the sdpa
     # stub makes attention cheap to execute on meta tensors, and profiling the
     # container is more accurate than the sum of its parts, whose peaks do not
