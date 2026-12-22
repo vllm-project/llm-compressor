@@ -342,7 +342,6 @@ def _trace_graph(
         assert isinstance(type(model).forward, FunctionType)
 
         # avoid device movement during tracing
-        # @Roderick-Wu this can likely be removed now that models are on meta
         stack.enter_context(disable_onloading())
 
         with append_autowrap_source_on_fail():
@@ -516,7 +515,15 @@ def _estimate_module_act_memory(
 
             if attn_impl == "eager":
                 # only eager attention materializes the score matrix (w/ fp32 upcast)
+                # TODO: better estimates for padding and truncation collators
+                # by passing batch_size and sequence length to this function
                 memory += num_heads * num_tokens * num_tokens * torch.float32.itemsize
+                logger.warning(
+                    f'{config.model_type} uses "eager" attention, which will lead to '
+                    "excessive memory use. Activation memory estimates are expected to "
+                    'be pessimistic for data collators other than "flattening".',
+                    log_once=True,
+                )
 
             return memory
 
