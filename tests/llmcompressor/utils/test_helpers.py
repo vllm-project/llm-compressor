@@ -8,7 +8,8 @@ from transformers import (
 )
 
 from llmcompressor.modeling.restructures import RestructureHandler
-from llmcompressor.modeling.restructures.offload import (
+from llmcompressor.pipelines.sequential.async_writer import AsyncWriter
+from llmcompressor.pipelines.sequential.offload import (
     onload_and_restructure_modules,
     subgraph_offload_modules,
     subgraph_stage_modules,
@@ -160,7 +161,7 @@ def test_disable_lm_head_survives_subgraph_onload(stage):
     handler = RestructureHandler(model)
     hidden_states = torch.zeros(1, 4, model.config.hidden_size)
 
-    with disable_lm_head(model):
+    with disable_lm_head(model), AsyncWriter() as async_writer:
         if stage:
             subgraph_stage_modules(modules, handler)
         offload_kwargs = onload_and_restructure_modules(
@@ -168,7 +169,7 @@ def test_disable_lm_head_survives_subgraph_onload(stage):
         )
         assert model.lm_head(hidden_states).device == torch.device("meta")
 
-        subgraph_offload_modules(modules, offload_kwargs)
+        subgraph_offload_modules(modules, offload_kwargs, async_writer)
         assert model.lm_head(hidden_states).device == torch.device("meta")
 
     assert model.lm_head(hidden_states).device == torch.device("cpu")
