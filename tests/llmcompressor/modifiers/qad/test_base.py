@@ -678,3 +678,40 @@ def test_joint_training_reduces_reconstruction_error_with_fixed_scales(dtype):
     for name, value in before.items():
         assert not torch.equal(model.get_parameter(name), value)
     qad.on_finalize(state)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "offload_device",
+    [torch.device("cpu"), torch.device("cuda")],
+    ids=["cpu-offload", "gpu-offload"],
+)
+def test_estimate_sequential_memory(offload_device):
+    """Trained modules are charged the optimizer state their distillation
+    allocates, and sequential targets the calibration batches they cache,
+    which stay off the accelerator when the offload device is the cpu."""
+    model, _, _, _, _, qad = _prepare(offload_device=offload_device)
+    offloaded_to_cpu = offload_device.type == "cpu"
+
+    tokens = 16
+    linear = model.seq_target.left  # Linear(32, 32), float32 like the model
+    weight_bytes = linear.weight.numel() * linear.weight.dtype.itemsize
+
+    # an fp32 master weight, the AdamW first and second moments, an fp32
+    # master gradient, the parameter gradient, and an fp32 re-observation copy
+    scratch = weight_bytes + linear.weight.numel() * 5 * torch.float32.itemsize
+    # the best-weight snapshot is kept on the offload device
+    held = 0 if offloaded_to_cpu else weight_bytes
+    assert qad.estimate_sequential_memory(linear, tokens) == (held, scratch)
+
+    # the target's input and teacher output are cached per batch; the
+    # distillation forward and backward work on the onloaded batches
+    batch = tokens * linear.in_features * linear.weight.dtype.itemsize
+    held = 0 if offloaded_to_cpu else 2 * batch
+    assert qad.estimate_sequential_memory(model.seq_target, tokens) == (
+        held,
+        8 * batch,
+    )
+
+    # modules QAD does not touch
+    assert qad.estimate_sequential_memory(torch.nn.Linear(8, 8), tokens) == (0, 0)

@@ -42,6 +42,9 @@ class _NoOpModifier(Modifier):
     def on_initialize(self, state, **kwargs):
         return True
 
+    def estimate_sequential_memory(self, module, num_tokens):
+        return 0, 0
+
 
 @pytest.mark.parametrize("pipeline", ["datafree", "basic"])
 @pytest.mark.parametrize(

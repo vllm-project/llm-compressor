@@ -42,13 +42,13 @@ def test_preprocessing_func_warns_when_parsed_as_oneshot_argument():
 
 
 @pytest.mark.unit
-def test_min_tokens_per_module_warns_without_changing_value():
+def test_min_tokens_per_module_warns_and_is_dropped():
     with pytest.warns(
         FutureWarning, match="`min_tokens_per_module` is deprecated"
     ) as caught:
         dataset_args = DatasetArguments(min_tokens_per_module=0.2)
 
-    assert dataset_args.min_tokens_per_module == 0.2
+    assert not hasattr(dataset_args, "min_tokens_per_module")
     assert caught[0].filename == __file__
 
 

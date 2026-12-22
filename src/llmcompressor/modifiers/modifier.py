@@ -314,7 +314,9 @@ class Modifier(ModifierInterface, HooksMixin):
 
         :param module: module belonging to the subgraph being calibrated
         :param num_tokens: number of calibration tokens, including padding
-        :return: (held, scratch) bytes, or None if unknown. Held memory is kept until
-            the subgraph is compressed, scratch only while the module is compressed
+        :return: (held, scratch) bytes. Held memory is kept until the subgraph
+            is compressed, scratch only while the module is compressed
         """
-        return (0, 0)
+        raise NotImplementedError(
+            "Modifier must implement (held, scratch) memory estimates"
+        )

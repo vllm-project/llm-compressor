@@ -628,6 +628,9 @@ class _RecordCalibration(Modifier):
     def on_sequential_epoch_end(self, state, event, modules, **kwargs):
         self._epochs.append(set(modules.values()))
 
+    def estimate_sequential_memory(self, module, num_tokens):
+        return 0, 0
+
 
 def _run_oneshot(tmp_path, recipe, targets_per_subgraph="auto"):
     """

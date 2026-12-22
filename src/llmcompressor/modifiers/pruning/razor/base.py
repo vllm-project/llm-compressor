@@ -16,6 +16,7 @@ from compressed_tensors.distributed import (
     is_distributed,
     wait_for_comms,
 )
+from compressed_tensors.offload import disable_onloading
 from loguru import logger
 from pydantic import PrivateAttr
 from torch import distributed as dist
@@ -655,3 +656,48 @@ class RazorPruningModifier(ExpertPruningModifierBase):
         self._expert_outputs.clear()
         self._refill_slots.clear()
         return ret
+
+    def _estimate_batch_scratch(
+        self, module: torch.nn.Module, moe_name: str, num_tokens: int
+    ) -> int:
+        """
+        Estimate the full expert outputs recorded for every (token, expert)
+        evaluation -- one extra zero-weight slot when the refill criterion
+        routes the promoted expert through the block's forward -- and the fp32
+        router scores, consensus, and refill outputs computed from them
+
+        :param module: the MoE layer module the buffers are recorded for
+        :param moe_name: name of the MoE layer
+        :param num_tokens: number of calibration tokens, including padding
+        :return: scratch bytes
+        """
+        config = self._moe_config
+        calibrate_all = get_calibrate_all_experts_flag()
+        # the refill criterion appends the promoted expert as one extra
+        # slot, unless every expert already ran on every token
+        slots = self._experts_run_per_token() + (
+            1
+            if (
+                self.criterion == "refill"
+                and not calibrate_all
+                and config.num_experts > config.num_experts_per_tok
+            )
+            else 0
+        )
+        with disable_onloading():
+            parameter = next(module.parameters(), None)
+        itemsize = (
+            parameter.dtype.itemsize
+            if parameter is not None
+            else self.precision.itemsize
+        )
+
+        outputs = num_tokens * slots * config.hidden_dim * itemsize
+        # the router logits and scores cover every expert, and the consensus
+        # and refill outputs cover the hidden dimension
+        fp32 = (
+            num_tokens
+            * (2 * config.num_experts + 2 * config.hidden_dim)
+            * self.precision.itemsize
+        )
+        return outputs + fp32

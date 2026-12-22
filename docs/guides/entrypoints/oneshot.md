@@ -90,7 +90,6 @@ The `oneshot` entrypoint runs three phases:
 | `preprocessing_num_workers` | `int \| None` | `None` | Number of workers for dataset preprocessing |
 | `dataloader_num_workers` | `int` | `0` | Number of workers for the DataLoader. Set to 2+ for faster loading if RAM allows |
 | `moe_calibrate_all_experts` | `bool` | `True` | Route all tokens through all experts during calibration. Required for accurate MoE quantization |
-| `min_tokens_per_module` | `float \| None` | `None` | Deprecated and has no effect. Will be removed in a future release |
 
 For custom calibration data, apply formatting and tokenization with `Dataset.map()`
 before calling `oneshot(dataset=processed_dataset, ...)`. The
@@ -104,8 +103,6 @@ shows how to migrate from `preprocessing_func`.
 | `pipeline` | `str \| None` | `"independent"` | Calibration pipeline to use. See [Calibration Pipelines](#calibration-pipelines) |
 | `sequential_targets` | `list[str] \| None` | `None` | Layer targets for the sequential pipeline (typically a single decoder layer class). Defaults to `no_split_modules` from the HF model definition |
 | `sequential_offload_device` | `str` | `"cpu"` | Device to offload intermediate activations between sequential layers. Use `"cuda:1"` if a second GPU is available |
-| `quantization_aware_calibration` | `bool` | `True` | Apply quantization during the calibration forward pass in the sequential pipeline |
-| `layerwise_compression` | `bool` | `True` | Pack weights during calibration. Set `False` to defer packing until saving, or to avoid packing when exporting dense weights |
 | `stage_weights_in_pinned_memory` | `bool` | `False` | Stage offloaded module tensors in pinned CPU memory before onloading them |
 
 ### Miscellaneous Arguments

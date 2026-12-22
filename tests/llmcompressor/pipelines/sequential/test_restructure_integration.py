@@ -63,6 +63,9 @@ class _RecordCalibration(Modifier):
             with torch.no_grad():
                 self._update_shared()
 
+    def estimate_sequential_memory(self, module, num_tokens):
+        return 0, 0
+
 
 def _tiny_model(moe=False):
     torch.manual_seed(42)

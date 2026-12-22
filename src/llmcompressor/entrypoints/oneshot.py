@@ -469,7 +469,6 @@ def oneshot(
     overwrite_cache: bool = False,
     preprocessing_num_workers: int | None = None,
     dataloader_num_workers: int = 0,
-    min_tokens_per_module: float | None = None,
     moe_calibrate_all_experts: bool = True,
     lazy_linearization: bool = True,
     pipeline: str | None = "independent",
@@ -490,7 +489,6 @@ def oneshot(
     ],
     sequential_targets: list[str] | None = None,
     sequential_offload_device: str = "cpu",
-    quantization_aware_calibration: bool = True,
     stage_weights_in_pinned_memory: bool = False,
     layerwise_decompression: bool = False,
     log_sequential_error: bool = False,
@@ -564,8 +562,6 @@ def oneshot(
         is 0 (safe for low CPU/GPU memory). Set to 2 or more for faster calibration if
         you have sufficient RAM. Custom data collators may not work with
         multiprocessing.
-    :param min_tokens_per_module: Deprecated and has no effect. Will be removed in
-        a future release.
     :param moe_calibrate_all_experts: Whether to calibrate all experts during MoE
         model calibration. When True, all experts will see all tokens during
         calibration, ensuring proper quantization statistics. When False, only
@@ -585,8 +581,6 @@ def oneshot(
     :param sequential_offload_device: Device used to offload intermediate activations
         between sequential layers. It is recommended to use `cuda:1` if using more
         than one gpu. Default is cpu.
-    :param quantization_aware_calibration: Deprecated. This argument has no effect
-        and will be removed in a future release.
     :param stage_weights_in_pinned_memory: When using the sequential pipeline, stage
         offloaded module tensors in pinned CPU memory before onloading them to the
         execution device. Default False.

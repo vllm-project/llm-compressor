@@ -289,3 +289,17 @@ class REAPPruningModifier(ExpertPruningModifierBase):
         ret = super().on_finalize(state, **kwargs)
         self._expert_norms.clear()
         return ret
+
+    def _estimate_batch_scratch(
+        self, module: torch.nn.Module, moe_name: str, num_tokens: int
+    ) -> int:
+        """
+        Estimate the per-batch expert-norm buffers recorded for every (token,
+        expert) evaluation
+
+        :param module: the MoE layer module the buffers are recorded for
+        :param moe_name: name of the MoE layer
+        :param num_tokens: number of calibration tokens, including padding
+        :return: scratch bytes
+        """
+        return self._estimate_norms_scratch(num_tokens)

@@ -307,10 +307,10 @@ def test_estimate_sequential_memory_quantization_modifier():
     assert modifier.estimate_sequential_memory(model[1], 64) == (0, 0)  # not quantized
 
 
-def test_estimate_sequential_memory_defaults_to_zero():
+def test_estimate_sequential_memory_requires_implementation():
     linear = torch.nn.Linear(256, 128)
 
-    # modifiers which don't override the estimate report no memory, whether or not
+    # modifiers which don't override the estimate must say so, whether or not
     # they require calibration data
     class CalibrationModifier(Modifier):
         requires_calibration_data: bool = True
@@ -322,5 +322,8 @@ def test_estimate_sequential_memory_defaults_to_zero():
         def on_initialize(self, state, **kwargs):
             return True
 
-    assert CalibrationModifier().estimate_sequential_memory(linear, 64) == (0, 0)
-    assert DataFreeModifier().estimate_sequential_memory(linear, 64) == (0, 0)
+    with pytest.raises(NotImplementedError):
+        CalibrationModifier().estimate_sequential_memory(linear, 64)
+
+    with pytest.raises(NotImplementedError):
+        DataFreeModifier().estimate_sequential_memory(linear, 64)
