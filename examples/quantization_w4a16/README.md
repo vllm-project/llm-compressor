@@ -24,6 +24,53 @@ python3 llama3_example.py
 
 The resulting model `Meta-Llama-3-8B-Instruct-W4A16-G128` is ready to be loaded into vLLM.
 
+## Optional: calibrate Qwen3 normalization scales with NormSub
+
+The [offline example](qwen3_normsub.py) runs GPTQ W4A16 (group size 128) on
+a local, **unquantized dense Qwen3** checkpoint. It writes the learned scales
+back to existing RMSNorm weights before saving a standard compressed-tensors
+checkpoint. No new inference operators, model class or sidecar are needed.
+
+Run from this directory with a local tokenizer and one unpadded calibration
+sample per line of UTF-8 text. Use a different output directory for each run.
+
+```bash
+python qwen3_normsub.py --model ./Qwen3-0.6B --data ./calibration.txt \
+    --samples 128 --max-length 512 --mode post --steps 200 \
+    --output ./Qwen3-W4A16-Post
+```
+
+| Mode | GPTQ passes | Calibration |
+| --- | ---: | --- |
+| `baseline` | 1 | GPTQ alone, for comparison |
+| `post` (default) | 1 | Fit scales on the fixed GPTQ student |
+| `pre` | 2 | Fit a GPTQ proxy, transfer only scales to a fresh copy of the original model, then rerun GPTQ |
+| `full` | 2 | Pre followed by Post with a fresh optimizer |
+
+Each phase takes `--steps` updates. The example cycles through the same
+tokenized rows in file order, one row per update. Full continues with the
+next row in Post. Each GPTQ pass sees all rows. Keep evaluation data separate.
+
+The loss is mean next-token cross entropy plus mean KL from the frozen
+teacher to the student (temperature 1). AdamW updates FP32 copies of the
+two residual RMSNorm scales per block and the final RMSNorm scale. Q/K
+norms, linear weights and quantization parameters are not optimized.
+
+**Memory:** this is a single-device example. Both the original teacher
+and the student with floating-point, dequantized GPTQ weights must fit,
+along with logits and activations for backpropagation. Packing is deferred
+to `save_pretrained(save_compressed=True)`. Reduce sequence length or model
+size if needed. The exported checkpoint does not contain the teacher.
+
+On a compatible vLLM installation and accelerator, try:
+
+```bash
+vllm serve ./Qwen3-W4A16-Post
+```
+
+This is an offline calibration example, not a vLLM runtime extension.
+Support for the model and W4A16 format depends on the serving backend.
+
 ## Code Walkthough
 
 Now, we will step though the code in the example. There are four steps:
