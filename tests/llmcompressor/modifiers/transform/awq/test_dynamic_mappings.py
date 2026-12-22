@@ -592,8 +592,6 @@ class TestBuildHybridAttentionMappings:
     def test_qwen3_5_mtp_layer_is_not_balanced_without_smooth_layer(self):
         """Full attention balance patterns are scoped to the decoder indices so
         an MTP head's self_attn projections cannot form an incomplete match set."""
-        from compressed_tensors.utils.match import match_modules_set
-
         model = _make_hybrid_model(num_layers=8)
         mtp_layer = torch.nn.ModuleDict(
             {
@@ -611,21 +609,20 @@ class TestBuildHybridAttentionMappings:
 
         mappings = build_hybrid_attention_mappings(model)
         full_mapping = mappings[0]
-        assert "3|7" in full_mapping.smooth_layer
-        for pattern in full_mapping.balance_layers:
-            assert "3|7" in pattern
-
-        matched_names = []
-        for group in match_modules_set(
-            model, (full_mapping.smooth_layer, *full_mapping.balance_layers)
-        ):
-            for modules in group:
-                for module in modules:
-                    for name, candidate in model.named_modules():
-                        if candidate is module:
-                            matched_names.append(name)
-        assert matched_names
-        assert not any("mtp" in name for name in matched_names)
+        groups = list(
+            match_modules_set(
+                model, (full_mapping.smooth_layer, *full_mapping.balance_layers)
+            )
+        )
+        module_to_name = {module: name for name, module in model.named_modules()}
+        assert len(groups) == 2
+        for index, group in zip((3, 7), groups):
+            assert [[module_to_name[m] for m in target] for target in group] == [
+                [f"model.layers.{index}.input_layernorm"],
+                [f"model.layers.{index}.self_attn.q_proj"],
+                [f"model.layers.{index}.self_attn.k_proj"],
+                [f"model.layers.{index}.self_attn.v_proj"],
+            ]
 
     def test_layer_indices_scale_with_model_size(self):
         """Verify dynamic indices work for different layer counts."""
