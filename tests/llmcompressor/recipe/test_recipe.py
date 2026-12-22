@@ -71,6 +71,55 @@ def test_serialization_of_default_quantization_type():
     assert reloaded.kv_cache_scheme.type == "int"
 
 
+def test_serialization_keeps_explicit_gptq_actorder_none():
+    # https://github.com/vllm-project/llm-compressor/issues/3369 point 1:
+    # an explicitly set actorder=None must survive a recipe.yaml round trip
+    # instead of falling back to the "static" default
+    modifier = GPTQModifier(
+        targets="Linear", scheme="W4A16", ignore=["lm_head"], actorder=None
+    )
+    serialized_recipe = Recipe.from_modifiers(modifier).yaml()
+    assert "actorder: null" in serialized_recipe
+
+    reloaded = Recipe.create_instance(serialized_recipe).modifiers[0]
+    assert reloaded.actorder is None
+    assert (
+        reloaded.resolve_quantization_config().config_groups["group_0"].weights.actorder
+        is None
+    )
+
+
+def test_serialization_keeps_config_groups_actorder_weight():
+    # https://github.com/vllm-project/llm-compressor/issues/3369 point 2:
+    # the Sentinel("static") default must not be written out as the plain
+    # string "static", or a config_groups actorder="weight" no longer
+    # resolves after reload
+    weights = {
+        "num_bits": 4,
+        "type": "int",
+        "symmetric": True,
+        "strategy": "group",
+        "group_size": 128,
+        "actorder": "weight",
+    }
+    modifier = GPTQModifier(
+        ignore=["lm_head"],
+        config_groups={"group_0": {"targets": ["Linear"], "weights": weights}},
+    )
+    expected = (
+        modifier.resolve_quantization_config().config_groups["group_0"].weights.actorder
+    )
+    serialized_recipe = Recipe.from_modifiers(modifier).yaml()
+    assert "actorder: static" not in serialized_recipe
+
+    reloaded = Recipe.create_instance(serialized_recipe).modifiers[0]
+    assert isinstance(reloaded.actorder, Sentinel)
+    assert (
+        reloaded.resolve_quantization_config().config_groups["group_0"].weights.actorder
+        == expected
+    )
+
+
 @pytest.mark.parametrize(
     "offload_device", [None, torch.device("cpu")], ids=["default", "cpu"]
 )
