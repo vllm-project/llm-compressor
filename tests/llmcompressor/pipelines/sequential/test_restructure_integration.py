@@ -332,13 +332,13 @@ def test_all_restructures_with_real_sequential_prefetch(
     assert all(tensor.is_meta for tensor in model.parameters())
     for restructure in handler.restructures:
         assert any(
-            restructure in entry.restructures for entry in handler.mapping.values()
+            restructure in entry["restructures"] for entry in handler.mapping.values()
         )
     assert all(
         isinstance(layer.mlp.experts, LinearExperts2D) for layer in model.model.layers
     )
     next_experts = model.model.layers[1].mlp.experts
-    next_source = handler.mapping[next_experts].source
+    next_source = handler.mapping[next_experts]["source"]
     entered, release = threading.Event(), threading.Event()
     stage_threads = []
     overlapped = []
@@ -427,7 +427,7 @@ def test_independent_reuses_handler_without_replaying_restructures(
     calibration._update_shared = update_norms
     expected = {
         type(restructure): sum(
-            restructure in entry.restructures for entry in handler.mapping.values()
+            restructure in entry["restructures"] for entry in handler.mapping.values()
         )
         for restructure in handler.restructures
     }

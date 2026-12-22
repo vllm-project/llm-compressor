@@ -25,7 +25,6 @@ from compressed_tensors.registry import RegistryMixin, standardize_lookup_name
 
 from llmcompressor.modeling.restructures.base import (
     ModuleRestructure,
-    RestructureEntry,
     replace_module_references,
     transfer_module_state,
 )
@@ -119,7 +118,7 @@ class OffsetNormRestructure(ModuleRestructure):
     def restructure_targets(
         self,
         model: torch.nn.Module,
-        mapping: dict[torch.nn.Module, RestructureEntry],
+        mapping: dict[torch.nn.Module, dict],
     ) -> torch.nn.Module:
         targets = get_norm_calibration_targets(model)
         for _, original, class_name in targets:
@@ -127,24 +126,25 @@ class OffsetNormRestructure(ModuleRestructure):
                 class_name, original=original
             )
             entry = mapping.pop(original)
-            entry.register(self)
+            entry["restructures"].append(self)
             mapping[target] = entry
             model = replace_module_references(model, original, target)
         return model
 
     def restructure_and_transfer_sources(
         self,
-        targets: dict[torch.nn.Module, RestructureEntry],
+        targets: dict[torch.nn.Module, dict],
     ) -> None:
         for target, entry in targets.items():
             # onload
-            source = entry.take_source()
+            source = entry["source"]
             # create real source CalibrationOffsetNorm module from source weights
             converted = type(target)(original=source)
             transfer_module_state(target, converted)
             # A shallow-copied holder can have a forward bound to the old meta norm.
             source.forward = source.forward.__func__.__get__(source)
             self._original_modules[target] = source
+            del entry["source"]
 
     def restore(self, model, modules):
         for target in modules.values():

@@ -19,7 +19,6 @@ from transformers.monkey_patching import clear_patch_mapping, register_patch_map
 
 from llmcompressor.modeling.restructures.base import (
     ModuleRestructure,
-    RestructureEntry,
     replace_module_references,
     transfer_module_state,
 )
@@ -184,13 +183,13 @@ class MoELinearizationRestructure(ModuleRestructure):
     def restructure_targets(
         self,
         model: torch.nn.Module,
-        mapping: dict[torch.nn.Module, RestructureEntry],
+        mapping: dict[torch.nn.Module, dict],
     ) -> torch.nn.Module:
         self._config = getattr(model, "config", None)
         for _, module in get_non_linearized_moes(model):
             target = self._linearize(module, self._config)
             entry = mapping[module]
-            entry.register(self)
+            entry["restructures"].append(self)
             # Linearization consumes the entire original experts tree.
             for old in module.modules():
                 mapping.pop(old, None)
@@ -200,16 +199,17 @@ class MoELinearizationRestructure(ModuleRestructure):
 
     def restructure_and_transfer_sources(
         self,
-        targets: dict[torch.nn.Module, RestructureEntry],
+        targets: dict[torch.nn.Module, dict],
     ) -> None:
         for target, entry in targets.items():
-            source = entry.take_source()
+            source = entry["source"]
             converted = self._linearize(source, self._config)
             for name, module in converted.named_modules():
                 transfer_module_state(target.get_submodule(name), module)
             for child in source.modules():
                 child._parameters.clear()
                 child._buffers.clear()
+            del entry["source"]
 
     @staticmethod
     def _linearize(source, config):

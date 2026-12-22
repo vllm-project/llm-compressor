@@ -54,7 +54,7 @@ def test_disabled_decompression_preserves_checkpoint_state(already_decompressed)
         decompress_module(model[1], leave_decompressed=True)
     handler = RestructureHandler(model)
     handler.convert_model_to_meta()
-    source = handler.mapping[model[1]].source
+    source = handler.mapping[model[1]]["source"]
     scheme = model[1].quantization_scheme
     parameters = dict(model[1].named_parameters())
 
@@ -340,9 +340,9 @@ def test_linearization_clears_decompressed_source_state(tmp_path, offload_device
     assert isinstance(target, LinearExperts2D)
     assert original not in handler.mapping
     entry = handler.mapping[target]
-    source = entry.source
-    assert entry.restructures == [handler.restructures[0]]
-    assert entry.source is not None
+    source = entry["source"]
+    assert entry["restructures"] == [handler.restructures[0]]
+    assert "source" in entry
     assert "gate_up_proj" in source._parameters
     assert source.quantization_status == QuantizationStatus.DECOMPRESSED
 

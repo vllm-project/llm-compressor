@@ -208,7 +208,7 @@ def validate_subgraphs(
         for module, entry in restructure_handler.mapping.items()
         if any(
             isinstance(restructure, MoELinearizationRestructure)
-            for restructure in entry.restructures
+            for restructure in entry["restructures"]
         )
     ]
     moe_owners = {
