@@ -3,9 +3,54 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
 
 import torch
 from torch.nn import Module
+
+__all__ = [
+    "ModuleRestructure",
+    "RestructureEntry",
+    "replace_module_references",
+    "transfer_module_state",
+]
+
+
+@dataclass(eq=False)
+class RestructureEntry:
+    """Pending source and ordered restructures for one live meta target.
+
+    ``source`` is the retained source holder, or ``None`` once a restructure
+    releases it with :meth:`take_source`. ``restructures`` records the
+    registered operations in meta-conversion order; source conversion runs
+    them in the same order.
+    """
+
+    source: Module | None
+    restructures: list[ModuleRestructure] = field(default_factory=list)
+
+    def register(self, restructure: ModuleRestructure) -> None:
+        """Register an operation for source conversion, in order."""
+        self.restructures.append(restructure)
+
+    def require_source(self) -> Module:
+        """Return the pending source holder.
+
+        Raises:
+            RuntimeError: if the source was already released by a restructure.
+        """
+        if self.source is None:
+            raise RuntimeError(
+                "restructure entry has no pending source; it may have been "
+                "released by an earlier source conversion"
+            )
+        return self.source
+
+    def take_source(self) -> Module:
+        """Return the pending source holder and release it from the entry."""
+        source = self.require_source()
+        self.source = None
+        return source
 
 
 class ModuleRestructure(ABC):
@@ -21,30 +66,28 @@ class ModuleRestructure(ABC):
     def restructure_targets(
         self,
         model: Module,
-        mapping: dict[Module, dict],
+        mapping: dict[Module, RestructureEntry],
     ) -> Module:
         """Restructure the meta model and return its possibly replaced root.
 
-        ``mapping`` is the handler's shared target-to-source dictionary. Register
-        this operation in an entry's ``restructures`` list. A replacement must
-        move its entry to the new target and update any child entries it replaces.
+        ``mapping`` is the handler's internal target-to-entry dictionary.
+        Register this operation on an affected entry with ``entry.register(self)``.
+        A replacement must move its entry to the new target and update any
+        child entries it replaces.
         """
 
     @abstractmethod
     def restructure_and_transfer_sources(
         self,
-        targets: dict[Module, dict],
-        device: torch.device,
-        offload_kwargs: dict[str, dict],
+        targets: dict[Module, RestructureEntry],
     ) -> None:
-        """Restructure onloaded sources and transfer state to initialized targets.
+        """Restructure onloaded sources and transfer state into live targets.
 
-        ``targets`` contains only pending entries registered for this operation.
-        Modify their sources, then transfer direct tensor state into the existing
-        live targets, preserving modifier hooks and target module identities.
-        Delete each entry's ``source`` after transfer; temporary restructures own
-        any sources they retain for restoration. ``offload_kwargs`` carries cache
-        settings keyed by FQN, including settings for newly generated children.
+        ``targets`` contains only the pending entries registered for this
+        operation. Modify their sources, then transfer direct tensor state into
+        the existing live targets, preserving modifier hooks and target module
+        identities. Release each source with ``entry.take_source()``; temporary
+        restructures own any sources they retain for restoration.
         """
 
     def restore(

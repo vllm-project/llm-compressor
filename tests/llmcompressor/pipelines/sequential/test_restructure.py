@@ -326,7 +326,7 @@ def test_source_caches_materialize_without_executing_source_forward(
     handler = RestructureHandler(model)
     handler.convert_model_to_meta()
     handler.apply_restructuring()
-    source = handler.mapping[model[0]]["source"]
+    source = handler.mapping[model[0]].source
     assert source._parameters is cache
     assert cache.onload_device == device
     assert str(cache.offload_device) == offload_device
@@ -397,7 +397,7 @@ def test_onload_reuses_shared_source_cache_entries(
     for module in model:
         initialize_module_for_quantization(module, scheme)
     assert model[0].weight_scale is not model[1].weight_scale
-    cache_cls = type(handler.mapping[model[0]]["source"]._parameters)
+    cache_cls = type(handler.mapping[model[0]].source._parameters)
     onload = cache_cls.onload
     reads = []
 
@@ -437,16 +437,16 @@ def test_onload_releases_sources_except_norms_owned_by_restore(kind):
     handler.apply_restructuring()
     target = model[0]
     entry = handler.mapping[target]
-    source_ref = ref(entry["source"])
+    source_ref = ref(entry.source)
     onload_and_restructure_modules({"0": target}, handler, torch.device("cpu"))
     del layer
     # Bound forwards can form cycles; verify collection after the onload call
     # releases its local references, even while this test retains the entry.
     gc.collect()
-    assert "source" not in entry
+    assert entry.source is None
     assert target not in handler.mapping
     if kind == "offset_norm":
-        restructure = entry["restructures"][-1]
+        restructure = entry.restructures[-1]
         assert restructure.original_modules[target] is source_ref()
         assert not source_ref().weight.is_meta
         handler.restore_modules({"0": target})
@@ -464,8 +464,8 @@ def test_restore_only_updates_supplied_modules_and_their_aliases():
     handler.convert_model_to_meta()
     handler.apply_restructuring()
     first, second = model
-    first_source = handler.mapping[first]["source"]
-    second_source = handler.mapping[second]["source"]
+    first_source = handler.mapping[first].source
+    second_source = handler.mapping[second].source
     onload_and_restructure_modules(
         dict(model.named_modules()), handler, torch.device("cpu")
     )
@@ -544,7 +544,7 @@ def test_persistent_container_leaves_future_subgraph_sources_offloaded(
     handler = RestructureHandler(model)
     handler.convert_model_to_meta()
     handler.apply_restructuring()
-    source = handler.mapping[model[0]]["source"]
+    source = handler.mapping[model[0]].source
     cache = source._parameters
 
     # Tracing can inline a container, leaving it outside its children's graphs.
@@ -627,10 +627,10 @@ def test_norm_restore_updates_same_mapping_before_offload(
     target = model.norm
     assert model.alias is target
     entry = handler.mapping[target]
-    source = entry["source"]
+    source = entry.source
     modules = {"norm": target}
     offload_kwargs = onload_and_restructure_modules(modules, handler, device)
-    assert "source" not in entry
+    assert entry.source is None
     assert original_norm.weight.is_meta
     with torch.no_grad():
         target.weight.add_(2)

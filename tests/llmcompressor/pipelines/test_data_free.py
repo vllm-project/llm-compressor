@@ -99,7 +99,7 @@ def test_datafree_restores_norm_after_calibration_before_offload(
     handler = RestructureHandler(model)
     handler.convert_model_to_meta()
     handler.apply_restructuring()
-    source = handler.mapping[model[0]]["source"]
+    source = handler.mapping[model[0]].source
     calibration_end = LifecycleCallbacks.calibration_end
     calls = []
 
@@ -149,7 +149,7 @@ def test_datafree_offloads_each_module_before_materializing_next(
     handler = RestructureHandler(model)
     handler.convert_model_to_meta()
     handler.apply_restructuring()
-    cache_cls = type(handler.mapping[model[0]]["source"]._parameters)
+    cache_cls = type(handler.mapping[model[0]].source._parameters)
     onload = cache_cls.onload
     reads = []
     preparing = True

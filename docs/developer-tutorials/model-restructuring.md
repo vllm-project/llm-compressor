@@ -39,6 +39,7 @@ Import the classes from the package:
 ```python
 from llmcompressor.modeling.restructures import (
     ModuleRestructure,
+    RestructureEntry,
     RestructureHandler,
 )
 from llmcompressor.pipelines.sequential.offload import (
@@ -57,19 +58,25 @@ Ordinary Python attributes, including unregistered tensor attributes, stay as th
 were. This is not a second executable model: source children still point to live
 children, and source forward methods are not used.
 
-The handler owns one pending entry per live target:
+The handler owns one pending `RestructureEntry` per live target:
 
 ```python
-handler.mapping[target] = {
-    "source": source_holder,
-    "restructures": [],  # ordered operations registered during meta restructuring
-}
+entry = handler.mapping[target]
+entry.source        # retained source holder (`None` once released)
+entry.restructures  # ordered operations registered during meta restructuring
 ```
+
+`handler.mapping` is a read-only view; restructures receive the handler's
+internal dictionary and mutate it directly. Entries are released with
+`entry.take_source()` and are removed from the handler once their subgraph
+materializes.
 
 `apply_restructuring()` then invokes each operation's `restructure_targets()`.
 An operation may change a module in place or replace it. Replacements update the
 model and the shared mapping; MoE conversion also accounts for its generated
 children. No restructuring metadata is attached to live modules.
+`apply_restructuring()` and `restore_modules()` return the (possibly replaced)
+model root.
 
 The current order is:
 
@@ -97,8 +104,7 @@ The sequential pipeline submits final offloads through its writer, flushes befor
 set_onload_device(model, onload_device)
 handler = RestructureHandler(model, layerwise_decompression=enabled)
 handler.convert_model_to_meta()
-handler.apply_restructuring()
-model = handler.model
+model = handler.apply_restructuring()
 initialize_modifiers(model)
 
 # Trace the calibration structure, keeping registered state on meta.
@@ -155,7 +161,7 @@ objects. It leaves already-real target state and state absent from the source
 alone, checks compatible shapes, and empties the source state dictionaries.
 
 Permanent conversions release their source after transfer. Offset-norm conversion
-keeps the original native norm in its own `original_modules` mapping until restore;
+keeps the original native norm behind its read-only `original_modules` view until restore;
 it is no longer pending in the handler. Restoration converts the calibrated weight
 back to the native representation, replaces module references, and updates the
 caller's module dictionary so the following offload sees the restored modules.
@@ -180,8 +186,8 @@ Implement these contracts:
 
 | Method | Contract |
 | --- | --- |
-| `restructure_targets(model, mapping)` | Operate on meta tensors, register affected entries, update replacement references and mappings, and return the model. |
-| `restructure_and_transfer_sources(targets, device, offload_kwargs)` | Convert onloaded source values, transfer into existing targets, and remove consumed `source` entries. Update offload settings if generating children. |
+| `restructure_targets(model, mapping)` | Operate on meta tensors, register affected entries with `entry.register(self)`, update replacement references and mappings, and return the model. |
+| `restructure_and_transfer_sources(targets)` | Convert onloaded source values, transfer into existing targets, and release each source with `entry.take_source()`. |
 | `restore(model, modules)` | Optional; undo temporary conversions only for supplied modules, update both model and dictionary references, and return the model. The default is a no-op. |
 
 For a conversion that preserves each module's children and edits its direct
@@ -195,15 +201,15 @@ class ExampleRestructure(ModuleRestructure):
     def restructure_targets(self, model, mapping):
         for module in model.modules():
             if matches(module):
-                mapping[module]["restructures"].append(self)
+                mapping[module].register(self)
                 convert(module)  # must also work on meta
         return model
 
-    def restructure_and_transfer_sources(self, targets, device, offload_kwargs):
+    def restructure_and_transfer_sources(self, targets):
         for target, entry in targets.items():
-            convert(entry["source"])
-            transfer_module_state(target, entry["source"])
-            del entry["source"]
+            source = entry.take_source()
+            convert(source)
+            transfer_module_state(target, source)
 ```
 
 This is a template, not a composable transformation engine: the current source

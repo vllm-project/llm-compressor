@@ -323,7 +323,7 @@ class Oneshot:
             layerwise_decompression=self.dataset_args.layerwise_decompression,
         )
         restructure_handler.convert_model_to_meta()
-        restructure_handler.apply_restructuring()
+        self.model = restructure_handler.apply_restructuring()
 
         # (Helen INFERENG-661): validate recipe modifiers before initialization
         # Apply calibration contexts for the entire calibration process

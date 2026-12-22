@@ -7,6 +7,7 @@ from torch.nn import Embedding, Linear, Module, Parameter
 
 from llmcompressor.modeling.restructures.base import (
     ModuleRestructure,
+    RestructureEntry,
     transfer_module_state,
 )
 
@@ -17,7 +18,7 @@ class DecompressionRestructure(ModuleRestructure):
     def restructure_targets(
         self,
         model: Module,
-        mapping: dict[Module, dict],
+        mapping: dict[Module, RestructureEntry],
     ) -> Module:
         for module in model.modules():
             if getattr(module, "quantization_status", None) not in (
@@ -25,16 +26,19 @@ class DecompressionRestructure(ModuleRestructure):
                 QuantizationStatus.DECOMPRESSED,
             ):
                 continue
-            mapping[module]["restructures"].append(self)
+            mapping[module].register(self)
             self._decompress(module)
         return model
 
-    def restructure_and_transfer_sources(self, targets, device, offload_kwargs):
+    def restructure_and_transfer_sources(
+        self,
+        targets: dict[Module, RestructureEntry],
+    ) -> None:
         """Decompress sources, transfer their weights, and release them."""
         for target, entry in targets.items():
-            self._decompress(entry["source"])
-            transfer_module_state(target, entry["source"])
-            del entry["source"]
+            source = entry.take_source()
+            self._decompress(source)
+            transfer_module_state(target, source)
 
     @staticmethod
     def _decompress(module: Module) -> None:

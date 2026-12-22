@@ -47,7 +47,7 @@ def _source_modules(
     sources = {}
     for name, module in modules.items():
         entry = restructure_handler.mapping.get(module)
-        sources[name] = entry["source"] if entry is not None else module
+        sources[name] = entry.require_source() if entry is not None else module
     return sources
 
 
@@ -152,17 +152,16 @@ def onload_and_restructure_modules(
         selected = {
             target: entry
             for target, entry in pending.items()
-            if restructure in entry["restructures"]
+            if restructure in entry.restructures
         }
-        restructure.restructure_and_transfer_sources(selected, device, offload_kwargs)
+        restructure.restructure_and_transfer_sources(selected)
 
     # 3. Transfer unchanged modules and remove all pending entries from the handler.
     for target, entry in pending.items():
         # Unchanged modules have no restructure hook to transfer their weights.
-        if not entry["restructures"]:
-            transfer_module_state(target, entry["source"])
-            del entry["source"]
-        del restructure_handler.mapping[target]
+        if not entry.restructures:
+            transfer_module_state(target, entry.take_source())
+        restructure_handler.pop_entry(target)
 
     # 4. qparams are initialized as meta and don't exist on source modules,
     # make these real

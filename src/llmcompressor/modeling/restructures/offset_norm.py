@@ -17,12 +17,15 @@ Key components:
 """
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
+from types import MappingProxyType
 
 import torch
 from compressed_tensors.registry import RegistryMixin, standardize_lookup_name
 
 from llmcompressor.modeling.restructures.base import (
     ModuleRestructure,
+    RestructureEntry,
     replace_module_references,
     transfer_module_state,
 )
@@ -41,8 +44,6 @@ class NormCalibrationModule(ABC, torch.nn.Module, RegistryMixin):
     Calibration modules replace original norm modules during the calibration
     phase so that modifiers see standard ``output * weight`` semantics.
     """
-
-    is_permanent: bool = False
 
     @abstractmethod
     def restore(self, original: torch.nn.Module) -> torch.nn.Module:
@@ -82,8 +83,6 @@ class CalibrationOffsetNorm(NormCalibrationModule):
     On restore: ``original.weight = self.weight - 1``
     """
 
-    is_permanent = False
-
     def __init__(self, original: torch.nn.Module):
         super().__init__()
         self.eps = original.eps
@@ -109,13 +108,18 @@ class OffsetNormRestructure(ModuleRestructure):
     """Own offset-norm conversion, materialization, and restoration."""
 
     def __init__(self):
-        # Own native sources until calibration finishes and they can be restored.
-        self.original_modules: dict[NormCalibrationModule, torch.nn.Module] = {}
+        # Retain native sources until calibration finishes and they can be restored.
+        self._original_modules: dict[NormCalibrationModule, torch.nn.Module] = {}
+
+    @property
+    def original_modules(self) -> Mapping[NormCalibrationModule, torch.nn.Module]:
+        """Read-only view of the native sources retained until restore."""
+        return MappingProxyType(self._original_modules)
 
     def restructure_targets(
         self,
         model: torch.nn.Module,
-        mapping: dict[torch.nn.Module, dict],
+        mapping: dict[torch.nn.Module, RestructureEntry],
     ) -> torch.nn.Module:
         targets = get_norm_calibration_targets(model)
         for _, original, class_name in targets:
@@ -123,27 +127,29 @@ class OffsetNormRestructure(ModuleRestructure):
                 class_name, original=original
             )
             entry = mapping.pop(original)
-            entry["restructures"].append(self)
+            entry.register(self)
             mapping[target] = entry
             model = replace_module_references(model, original, target)
         return model
 
-    def restructure_and_transfer_sources(self, targets, device, offload_kwargs):
+    def restructure_and_transfer_sources(
+        self,
+        targets: dict[torch.nn.Module, RestructureEntry],
+    ) -> None:
         for target, entry in targets.items():
             # onload
-            source = entry["source"]
+            source = entry.take_source()
             # create real source CalibrationOffsetNorm module from source weights
             converted = type(target)(original=source)
             transfer_module_state(target, converted)
             # A shallow-copied holder can have a forward bound to the old meta norm.
             source.forward = source.forward.__func__.__get__(source)
-            self.original_modules[target] = source
-            del entry["source"]
+            self._original_modules[target] = source
 
     def restore(self, model, modules):
         for target in modules.values():
-            if target in self.original_modules:
-                original = self.original_modules.pop(target)
+            if target in self._original_modules:
+                original = self._original_modules.pop(target)
                 model = replace_module_references(
                     model, target, target.restore(original)
                 )
