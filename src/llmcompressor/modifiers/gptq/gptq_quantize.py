@@ -25,6 +25,9 @@ from llmcompressor.modifiers.gptq.helpers import (
     factorize_hessian,
     get_triton_gptq_config,
 )
+from llmcompressor.utils.triton_utils import (
+    round_fp32_to_fp8_e4m3_without_native_cast,
+)
 
 __all__ = [
     "quantize_weight",
@@ -459,15 +462,10 @@ if HAS_TRITON:
                 )
                 rounded = tl.where(clamped < 0.0, -magnitude, magnitude)
             else:
-                # Ampere does not expose the native E4M3FN (``float8e4nv``) conversion
-                # in Triton, but it does expose E4B15.  The formats have the same sign,
-                # exponent, and mantissa widths and differ only by eight in exponent
-                # bias, so scaling by 2**-8 before the cast and 2**8 afterwards gives
-                # the E4M3FN rounding operation without requiring Hopper instructions.
+                # Ampere does not expose the native E4M3FN (``float8e4nv``)
+                # conversion in Triton, so round to E4M3FN without it.
                 if USE_FP8_E4B15:
-                    rounded = (clamped * 0.00390625).to(tl.float8e4b15).to(
-                        tl.float32
-                    ) * 256.0
+                    rounded = round_fp32_to_fp8_e4m3_without_native_cast(clamped)
                 else:
                     rounded = clamped.to(tl.float8e4nv).to(tl.float32)
 
