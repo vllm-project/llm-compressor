@@ -275,6 +275,8 @@ def trace_subgraphs(
             if isinstance(tensor, torch.Tensor)
         ), "Models must be traced and memory profiled on the meta device"
 
+    # module storages change when the model is converted to meta again
+    memory._clear_caches()
     max_memory = memory._get_max_memory(gpu_memory_utilization)
     token_budget = _get_max_tokens(dataloader) if batch_size != "auto" else "auto"
     sample_input = next(iter(dataloader))

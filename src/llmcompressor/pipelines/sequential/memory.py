@@ -88,7 +88,7 @@ def _estimate_node_held_memory(
     with disable_onloading():
         memory = 0
         for module_name, module in _get_node_roots(model, node, recurse=True).items():
-            memory += module_size(module, recurse=False)
+            memory += _cached_module_size(module)
             for modifier in modifiers:
                 try:
                     memory += modifier.estimate_sequential_memory(module, num_tokens)[0]
@@ -118,6 +118,48 @@ def _estimate_node_held_memory(
 _MODULE_PROFILES: "weakref.WeakKeyDictionary[Module, dict[tuple, int]]" = (
     weakref.WeakKeyDictionary()
 )
+
+# token-independent facts about modules, computed once per planning pass rather
+# than at every step of the token budget search (each step estimates every node,
+# and walking the parameters of large modules, ex. decoder layers with hundreds
+# of linearized experts, dominates planning time). Cleared by `_clear_caches`
+# whenever planning begins, since converting a model to the meta device again
+# (ex. between independent pipeline passes) replaces its storages
+_WEIGHT_STORAGES: "weakref.WeakKeyDictionary[Module, set[int]]" = (
+    weakref.WeakKeyDictionary()
+)
+_MODULE_SIGNATURES: "weakref.WeakKeyDictionary[Module, tuple]" = (
+    weakref.WeakKeyDictionary()
+)
+_MODULE_SIZES: "weakref.WeakKeyDictionary[Module, int]" = weakref.WeakKeyDictionary()
+
+
+def _clear_caches():
+    """Clear the token-independent module caches, see `_WEIGHT_STORAGES`"""
+    _WEIGHT_STORAGES.clear()
+    _MODULE_SIGNATURES.clear()
+    _MODULE_SIZES.clear()
+
+
+def _cached_module_size(module: Module) -> int:
+    """Bytes of a module's direct parameters and buffers, cached per module"""
+    size = _MODULE_SIZES.get(module)
+    if size is None:
+        size = _MODULE_SIZES[module] = module_size(module, recurse=False)
+    return size
+
+
+def _module_signature(module: Module) -> tuple:
+    """Shapes of a module's parameters and buffers, cached per module"""
+    signature = _MODULE_SIGNATURES.get(module)
+    if signature is None:
+        with disable_onloading():
+            signature = (
+                tuple(tuple(param.shape) for param in module.parameters()),
+                tuple(tuple(buffer.shape) for buffer in module.buffers()),
+            )
+        _MODULE_SIGNATURES[module] = signature
+    return signature
 
 
 @contextlib.contextmanager
@@ -291,25 +333,45 @@ def _profile_module_scratch(
     else:
         ref_tokens = num_tokens
 
-    with disable_onloading():
-        signature = (
-            tuple(tuple(param.shape) for param in module.parameters()),
-            tuple(tuple(buffer.shape) for buffer in module.buffers()),
-        )
-    signature += (str(model.config.dtype), attn_impl)
+    signature = _module_signature(module) + (str(model.config.dtype), attn_impl)
     cache_key = (type(module), ref_tokens, *signature)
 
+    # failures are cached as well: a module which cannot execute on meta tensors
+    # fails identically at every token count, and retrying it on every estimate
+    # dominates planning time for models with many such modules
     profiles = _MODULE_PROFILES.setdefault(model, {})
+    failure_key = (type(module), None, *signature)
+    if failure_key in profiles:
+        return None
     if cache_key in profiles:
         peak = profiles[cache_key]
     else:
-        profiled = _run_module_profile(model, module, ref_tokens)
-        if profiled is None:
+        peak = _run_module_profile(model, module, ref_tokens)
+        if peak is None:
+            profiles[failure_key] = None
             return None
-        peak = profiled
         profiles[cache_key] = peak
 
     return int(peak * num_tokens / ref_tokens)
+
+
+def _get_weight_storages(model: Module) -> set[int]:
+    """
+    Storage ids of every parameter and buffer of the model, cached per model.
+    Profiling runs once per module and token count, and walking every parameter of
+    a large model (ex. thousands of linearized experts) for each profile would
+    otherwise dominate planning time. The weights do not change between profiles,
+    since the model stays on the meta device while planning
+    """
+    storages = _WEIGHT_STORAGES.get(model)
+    if storages is None:
+        with disable_onloading():
+            storages = {
+                tensor.untyped_storage()._cdata
+                for tensor in (*model.parameters(), *model.buffers())
+            }
+        _WEIGHT_STORAGES[model] = storages
+    return storages
 
 
 def _run_module_profile(model: Module, module: Module, num_tokens: int) -> int | None:
@@ -331,18 +393,16 @@ def _run_module_profile(model: Module, module: Module, num_tokens: int) -> int |
     # pre-register weight storages with the profiler, so tensors which ops
     # expose from weights (ex. the `weight.t()` view feeding an `mm`) are not
     # counted; the profile measures activations only
-    for parameter in model.parameters():
-        profiler._tracked.add(parameter.untyped_storage()._cdata)
-    for buffer in model.buffers():
-        profiler._tracked.add(buffer.untyped_storage()._cdata)
+    profiler._tracked.update(_get_weight_storages(model))
 
     with (
         disable_onloading(),
         HooksMixin.disable_hooks(),
         # profile the plain forwards, matching how subgraphs are both traced
         # and executed; this also prevents inline observers from accumulating
-        # statistics from meta tensors into real calibration state
-        DisableQuantization(model),
+        # statistics from meta tensors into real calibration state. Only the
+        # profiled module executes, so only its quantization is disabled
+        DisableQuantization(module),
         torch.no_grad(),
         _stubbed_sdpa(),
         _blocked_triton_launches(),
