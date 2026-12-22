@@ -152,7 +152,14 @@ def test_trace_subgraphs_auto_batch_memory_estimates(model_stub, monkeypatch):
                 model, subgraph, num_tokens
             )
 
-            with TensorProfiler() as profiler:
+            profiler = TensorProfiler()
+            # pre-register weight storages so the peak counts activations only;
+            # subgraph weights are accounted for separately below
+            for parameter in model.parameters():
+                profiler._tracked.add(parameter.untyped_storage()._cdata)
+            for buffer in model.buffers():
+                profiler._tracked.add(buffer.untyped_storage()._cdata)
+            with profiler:
                 outputs = subgraph.forward(model, **inputs)
             assert profiler.exception is None
 

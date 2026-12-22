@@ -41,7 +41,10 @@ from llmcompressor.modeling.restructures.moe.linearize import (
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.pipelines.sequential.transformers_helpers import HFTracer
 from llmcompressor.utils.dev import get_main_device
-from llmcompressor.utils.helpers import calibration_forward_context
+from llmcompressor.utils.helpers import (
+    DisableQuantization,
+    calibration_forward_context,
+)
 
 from . import memory
 from .ast_helpers import append_autowrap_source_on_fail, autowrap_forwards
@@ -322,6 +325,8 @@ def _trace_graph(
         # calibration context
         stack.enter_context(calibration_forward_context(model))
         stack.enter_context(HooksMixin.disable_hooks())
+        # trace the plain forwards, matching how subgraphs are executed
+        stack.enter_context(DisableQuantization(model))
 
         # flags useful for tracing
         stack.enter_context(patch_attr(torch.compiler, "_is_compiling_flag", True))

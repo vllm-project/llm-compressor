@@ -31,7 +31,6 @@ from compressed_tensors.entrypoints.convert.memory import TensorProfiler
 from compressed_tensors.offload import disable_onloading
 from compressed_tensors.offload.utils import module_size
 from compressed_tensors.quantization.lifecycle.initialize import _is_attention_module
-from compressed_tensors.quantization.utils import is_module_quantized
 from compressed_tensors.utils.binary_search import (
     SearchFailureError,
     max_binary_search,
@@ -46,6 +45,7 @@ from llmcompressor.modeling.restructures.moe.linear_experts import LinearExperts
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.observers.base import Observer
 from llmcompressor.utils.dev import get_main_device
+from llmcompressor.utils.helpers import DisableQuantization
 from llmcompressor.utils.transformers import get_embeddings
 
 if TYPE_CHECKING:
@@ -312,28 +312,6 @@ def _profile_module_scratch(
     return int(peak * num_tokens / ref_tokens)
 
 
-@contextlib.contextmanager
-def _plain_forwards(model: Module):
-    """
-    Disable on-the-fly quantization/dequantization in quantized modules.
-
-    Profiling executes real forwards of the model being planned, which may carry
-    attached observers (calibration starts before subgraphs are planned). Inline
-    QDQ would both accumulate statistics from meta tensors into real calibration
-    state and measure fake-quant temporaries which modifier
-    `estimate_sequential_memory` estimates are responsible for instead
-    """
-    quantized = [m for m in model.modules() if is_module_quantized(m)]
-    restore = [(m, getattr(m, "quantization_enabled", True)) for m in quantized]
-    try:
-        for m in quantized:
-            m.quantization_enabled = False
-        yield
-    finally:
-        for m, enabled in restore:
-            m.quantization_enabled = enabled
-
-
 def _run_module_profile(model: Module, module: Module, num_tokens: int) -> int | None:
     """
     Execute a single module forward pass on meta tensors under a `TensorProfiler`
@@ -354,10 +332,21 @@ def _run_module_profile(model: Module, module: Module, num_tokens: int) -> int |
         return None
 
     profiler = TensorProfiler(catch_exception=True)
+    # pre-register weight storages with the profiler, so tensors which ops
+    # expose from weights (ex. the `weight.t()` view feeding an `mm`) are not
+    # counted; the profile measures activations only
+    for parameter in meta_model.parameters():
+        profiler._tracked.add(parameter.untyped_storage()._cdata)
+    for buffer in meta_model.buffers():
+        profiler._tracked.add(buffer.untyped_storage()._cdata)
+
     with (
         disable_onloading(),
         HooksMixin.disable_hooks(),
-        _plain_forwards(meta_model),
+        # profile the plain forwards, matching how subgraphs are both traced
+        # and executed; this also prevents inline observers from accumulating
+        # statistics from meta tensors into real calibration state
+        DisableQuantization(meta_model),
         torch.no_grad(),
         _stubbed_sdpa(),
     ):
