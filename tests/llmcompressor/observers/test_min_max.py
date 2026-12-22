@@ -84,3 +84,50 @@ def test_min_max_observer_value_update():
         else:
             assert abs(curr_max - 2.2600) < delta
             assert abs(curr_min - (-0.2900)) < delta
+
+
+@pytest.mark.parametrize("observer", ["minmax", "mse"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("first,rest", [(8.0, 10.0), (20.0, 15.0)])
+def test_moving_average_low_precision(observer, dtype, first, rest):
+    """The moving average must not depend on the precision of the activations"""
+    # a single candidate range, so that both observers average the same values
+    observer_kwargs = {"maxshrink": 0.02, "grid": 50} if observer == "mse" else {}
+
+    def get_scale(dtype):
+        args = QuantizationArgs(
+            num_bits=8,
+            type="float",
+            strategy="tensor",
+            observer=observer,
+            observer_kwargs=observer_kwargs,
+        )
+        obs = Observer.load_from_registry(observer, base_name="input", args=args)
+        for value in [first] + [rest] * 300:
+            obs(torch.tensor([[value, -value / 2]], dtype=dtype))
+        return obs.get_qparams()["scale"]
+
+    scale = get_scale(dtype)
+    assert scale.dtype == dtype
+    torch.testing.assert_close(
+        scale.double(),
+        get_scale(torch.float64),
+        rtol=2 * torch.finfo(dtype).eps,
+        atol=0.0,
+    )
+
+
+@pytest.mark.parametrize("base_name", ["input", "weight"])
+def test_moving_average_statistics_dtype(base_name):
+    """
+    Activation statistics are fp32 from the first observation, since DDP ranks reduce
+    them together and may not observe the same number of batches. Weights are only
+    observed once and never averaged.
+    """
+    args = QuantizationArgs(num_bits=8, strategy="tensor", observer="minmax")
+    observer = Observer.load_from_registry("minmax", base_name=base_name, args=args)
+    observer(torch.randn(4, 8, dtype=torch.bfloat16))
+
+    expected = torch.bfloat16 if base_name == "weight" else torch.float32
+    assert observer.min_vals.dtype == observer.max_vals.dtype == expected
+    assert observer.get_qparams()["scale"].dtype == torch.bfloat16

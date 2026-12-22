@@ -137,6 +137,7 @@ class MovingAverageMSEObserver(Observer):
             magnitude_normalization=self.magnitude_normalization,
             grid_type=self.grid_type,
         )
+        min_vals, max_vals = self.promote_statistics(min_vals, max_vals)
 
         if hasattr(self, "min_vals") and self.avg_constant != 1.0:
             min_vals = lerp(self.min_vals, min_vals, self.avg_constant)

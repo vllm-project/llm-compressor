@@ -52,6 +52,9 @@ class Observer(InternalModule, RegistryMixin):
     # Attribute names that constitute this observer's statistics
     _stats_attrs: list[str] = ["min_vals", "max_vals"]
 
+    # Dtype of the observed values, if statistics are accumulated in a wider dtype
+    _observed_dtype: torch.dtype | None = None
+
     def __init__(
         self,
         base_name: str,
@@ -89,6 +92,24 @@ class Observer(InternalModule, RegistryMixin):
         """
         raise NotImplementedError()
 
+    def promote_statistics(
+        self, min_vals: torch.Tensor, max_vals: torch.Tensor
+    ) -> MinMaxTuple:
+        """
+        Convert statistics to at least fp32, for observers which average them over many
+        observations. In bf16, an update weighted by a small ``averaging_constant`` is
+        usually less than half the spacing between values and would be rounded away.
+
+        ``get_statistics`` converts them back to the observed dtype. Weights are only
+        observed once, so their statistics are returned unchanged.
+        """
+        if self.is_weight_obs or not min_vals.is_floating_point():
+            return min_vals, max_vals
+
+        self._observed_dtype = min_vals.dtype
+        dtype = torch.promote_types(min_vals.dtype, torch.float32)
+        return min_vals.to(dtype), max_vals.to(dtype)
+
     def get_global_scale(self) -> Optional[torch.Tensor]:
         """
         Compute global_scale from this observer and all fused observers.
@@ -125,9 +146,11 @@ class Observer(InternalModule, RegistryMixin):
 
         global_scale = self.get_global_scale()
 
+        statistics = self.get_statistics()
+
         scale, zero_point = calculate_qparams(
-            min_vals=self.min_vals,
-            max_vals=self.max_vals,
+            min_vals=statistics["min_vals"],
+            max_vals=statistics["max_vals"],
             quantization_args=self.args,
             global_scale=global_scale,
         )
@@ -192,14 +215,17 @@ class Observer(InternalModule, RegistryMixin):
 
     def get_statistics(self) -> dict[str, torch.Tensor]:
         """
-        Return this observer's current statistics.
+        Return this observer's current statistics, in the dtype of the observed values.
 
         :return: dict mapping each stats attr name to its tensor
         """
         assert (
             self.has_statistics
         ), "No statistics available. Call observer(value) first."
-        return {attr: getattr(self, attr) for attr in self._stats_attrs}
+        statistics = {attr: getattr(self, attr) for attr in self._stats_attrs}
+        if self._observed_dtype is not None:
+            statistics = {k: v.to(self._observed_dtype) for k, v in statistics.items()}
+        return statistics
 
     def attach(self, module: torch.nn.Module) -> None:
         """
