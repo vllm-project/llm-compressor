@@ -146,6 +146,37 @@ def _stubbed_sdpa():
         F.scaled_dot_product_attention = real
 
 
+@contextlib.contextmanager
+def _blocked_triton_launches():
+    """
+    While profiling on meta tensors, raise instead of launching triton kernels.
+
+    Triton reads the data pointers of its tensor arguments, which are null for
+    meta tensors, so a launch (ex. the `fla` kernels used by Gated DeltaNet linear
+    attention) dereferences invalid addresses and corrupts the CUDA context for
+    the remainder of the process. Raising fails the profile instead, so the
+    module falls back to analytic estimates
+    """
+    try:
+        from triton.runtime.jit import JITFunction
+    except ImportError:
+        yield
+        return
+
+    real = JITFunction.run
+
+    def blocked(self, *args, **kwargs):
+        raise RuntimeError(
+            f"Cannot launch triton kernel `{self.fn.__name__}` on meta tensors"
+        )
+
+    JITFunction.run = blocked
+    try:
+        yield
+    finally:
+        JITFunction.run = real
+
+
 def _meta_module_inputs(
     module: Module, num_tokens: int, config: PretrainedConfig
 ) -> dict[str, Any] | None:
@@ -314,6 +345,7 @@ def _run_module_profile(model: Module, module: Module, num_tokens: int) -> int |
         DisableQuantization(model),
         torch.no_grad(),
         _stubbed_sdpa(),
+        _blocked_triton_launches(),
     ):
         # `catch_exception=True` prints caught tracebacks to stderr; the
         # warning below is the only notification we want
