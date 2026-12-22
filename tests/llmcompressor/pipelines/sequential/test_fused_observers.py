@@ -3,11 +3,11 @@ import torch
 from torch.utils.data import DataLoader
 from transformers import AutoModelForCausalLM, LlamaConfig
 
+import llmcompressor.pipelines.sequential.memory as memory
 from llmcompressor import oneshot
 from llmcompressor.core import LifecycleCallbacks
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.quantization import QuantizationModifier
-from llmcompressor.pipelines.sequential import helpers
 
 
 @pytest.fixture
@@ -41,7 +41,7 @@ def test_split_fused_group_raises_before_calibration(
     if targets_per_subgraph == "auto":
         # a budget without room for two targets groups one target per subgraph,
         # like `sequential_targets_per_subgraph=1`
-        monkeypatch.setattr(helpers, "_get_max_memory", lambda utilization: 0)
+        monkeypatch.setattr(memory, "_get_max_memory", lambda utilization: 0)
     epochs = []
     monkeypatch.setattr(LifecycleCallbacks, "sequential_epoch_end", epochs.append)
 

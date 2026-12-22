@@ -31,10 +31,10 @@ from llmcompressor.modifiers import Modifier
 from llmcompressor.observers.base import Observer
 from llmcompressor.pipelines.data_free import DataFreePipeline
 from llmcompressor.pipelines.sequential.helpers import (
-    _get_max_memory,
     _partition_subgraphs,
     validate_subgraphs,
 )
+from llmcompressor.pipelines.sequential.memory import _get_max_memory
 from llmcompressor.utils.dev import get_main_device
 
 

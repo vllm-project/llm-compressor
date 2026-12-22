@@ -22,15 +22,16 @@ from loguru import logger
 from torch.utils.data import DataLoader
 from transformers import AutoModelForCausalLM
 
-import llmcompressor.pipelines.sequential.helpers as helpers
+import llmcompressor.pipelines.sequential.memory as memory
 from llmcompressor.args.dataset_arguments import DatasetArguments
-from llmcompressor.pipelines.sequential.helpers import (
+from llmcompressor.pipelines.sequential.helpers import trace_subgraphs
+from llmcompressor.pipelines.sequential.memory import (
     _estimate_node_held_memory,
     _estimate_node_scratch_memory,
     _estimate_residual_stream_memory,
-    trace_subgraphs,
 )
 from llmcompressor.utils.dev import skip_weights_download
+from llmcompressor.utils.helpers import calibration_forward_context
 from tests.testing_utils import requires_gpu
 
 MODEL_STUBS = [
@@ -48,9 +49,11 @@ MAX_MEASURED_TOKENS = 4096
 # `batch_size="auto"` resolves to a small token budget
 ACTIVATION_BUDGET = 256 * 1024**2
 
-# tolerance on the ratio of estimated to measured subgraph memory; the planner
-# only needs an order-of-magnitude estimate to make grouping decisions
-MAX_ERROR_FACTOR = 4.0
+# tolerance on the ratio of estimated to measured subgraph memory. estimates
+# come from meta-tensor profiling of each module (see
+# `pipelines/sequential/memory.py`), which matches real allocation peaks
+# closely; the slack allows for kernel workspace real devices allocate
+MAX_ERROR_FACTOR = 1.5
 
 
 def _estimate_subgraph_memory(model, subgraph, num_tokens: int) -> tuple[int, int]:
@@ -102,7 +105,7 @@ def test_trace_subgraphs_auto_batch_memory_estimates(model_stub, monkeypatch):
         b.numel() * b.element_size() for b in model.buffers()
     )
     max_memory = weights_bytes + ACTIVATION_BUDGET
-    monkeypatch.setattr(helpers, "_get_max_memory", lambda _: max_memory)
+    monkeypatch.setattr(memory, "_get_max_memory", lambda _: max_memory)
 
     subgraphs, token_budget = trace_subgraphs(
         model,
@@ -129,45 +132,55 @@ def test_trace_subgraphs_auto_batch_memory_estimates(model_stub, monkeypatch):
     }
 
     # run each subgraph in order under a TensorProfiler, mirroring the
-    # pipeline: subgraph outputs are cached and consumed intermediates deleted
+    # pipeline: subgraph outputs are cached and consumed intermediates deleted,
+    # and the same calibration context applies (in particular `disable_lm_head`,
+    # whose meta outputs the estimates also assume are never materialized)
     namespace = dict(batch)
     estimates = []
     measured = []
-    for index, subgraph in enumerate(subgraphs):
-        # `**kwargs` placeholders (ex. `_kwargs`) have defaults in the compiled
-        # forward and are not part of the batch, so omit names we do not have
-        inputs = {
-            name: namespace[name] for name in subgraph.input_names if name in namespace
-        }
+    with calibration_forward_context(model):
+        for index, subgraph in enumerate(subgraphs):
+            # `**kwargs` placeholders (ex. `_kwargs`) have defaults in the compiled
+            # forward and are not part of the batch, so omit names we do not have
+            inputs = {
+                name: namespace[name]
+                for name in subgraph.input_names
+                if name in namespace
+            }
 
-        held_est, scratch_est = _estimate_subgraph_memory(model, subgraph, num_tokens)
+            held_est, scratch_est = _estimate_subgraph_memory(
+                model, subgraph, num_tokens
+            )
 
-        with TensorProfiler() as profiler:
-            outputs = subgraph.forward(model, **inputs)
-        assert profiler.exception is None
+            with TensorProfiler() as profiler:
+                outputs = subgraph.forward(model, **inputs)
+            assert profiler.exception is None
 
-        namespace.update(outputs if isinstance(outputs, dict) else {"output": outputs})
-        for name in subgraph.consumed_names:
-            namespace.pop(name, None)
+            namespace.update(
+                outputs if isinstance(outputs, dict) else {"output": outputs}
+            )
+            for name in subgraph.consumed_names:
+                namespace.pop(name, None)
 
-        # the profiler only tracks tensors allocated while it is active, so
-        # subgraph weights (allocated at load time) are counted separately
-        weights_bytes_actual = _subgraph_weights_bytes(model, subgraph)
-        peak_bytes = profiler.memory_peak.get(torch.device("cuda:0"), 0)
+            # the profiler only tracks tensors allocated while it is active, so
+            # subgraph weights (allocated at load time) are counted separately
+            weights_bytes_actual = _subgraph_weights_bytes(model, subgraph)
+            peak_bytes = profiler.memory_peak.get(torch.device("cuda:0"), 0)
 
-        estimated_bytes = held_est + scratch_est + residual_stream_bytes
-        measured_bytes = weights_bytes_actual + peak_bytes
-        estimates.append(estimated_bytes)
-        measured.append(measured_bytes)
+            estimated_bytes = held_est + scratch_est + residual_stream_bytes
+            measured_bytes = weights_bytes_actual + peak_bytes
+            estimates.append(estimated_bytes)
+            measured.append(measured_bytes)
 
-        logger.info(
-            f"subgraph {index + 1}/{len(subgraphs)} at {num_tokens} tokens: "
-            f"estimated {estimated_bytes / 1e6:.1f} MB "
-            f"(held {held_est / 1e6:.1f} + scratch {scratch_est / 1e6:.1f} "
-            f"+ residual {residual_stream_bytes / 1e6:.1f}) vs "
-            f"measured {measured_bytes / 1e6:.1f} MB "
-            f"(weights {weights_bytes_actual / 1e6:.1f} + peak {peak_bytes / 1e6:.1f})"
-        )
+            logger.info(
+                f"subgraph {index + 1}/{len(subgraphs)} at {num_tokens} tokens: "
+                f"estimated {estimated_bytes / 1e6:.1f} MB "
+                f"(held {held_est / 1e6:.1f} + scratch {scratch_est / 1e6:.1f} "
+                f"+ residual {residual_stream_bytes / 1e6:.1f}) vs "
+                f"measured {measured_bytes / 1e6:.1f} MB "
+                f"(weights {weights_bytes_actual / 1e6:.1f} "
+                f"+ peak {peak_bytes / 1e6:.1f})"
+            )
 
     assert len(estimates) > 0
 

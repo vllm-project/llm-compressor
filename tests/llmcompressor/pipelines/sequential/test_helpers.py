@@ -10,7 +10,7 @@ from torch.utils.data import DataLoader
 from transformers import AutoModelForCausalLM, WhisperForConditionalGeneration
 from transformers.modeling_outputs import MoeModelOutputWithPast
 
-import llmcompressor.pipelines.sequential.helpers as helpers
+import llmcompressor.pipelines.sequential.memory as memory
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.pipelines.sequential.ast_helpers import autowrap_forward
 from llmcompressor.pipelines.sequential.helpers import (
@@ -408,7 +408,7 @@ def test_partition_subgraphs_auto_groups_whole_targets(monkeypatch):
     # a plan in which only targets hold memory, with room for seven decoder
     # layers per subgraph
     monkeypatch.setattr(
-        helpers,
+        memory,
         "_estimate_node_held_memory",
         lambda model, node, modifiers, num_tokens, required=False: int(
             node in target_nodes

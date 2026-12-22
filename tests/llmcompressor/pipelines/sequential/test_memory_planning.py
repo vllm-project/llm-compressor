@@ -30,6 +30,7 @@ from transformers import (
 )
 
 import llmcompressor.pipelines.sequential.helpers as helpers
+import llmcompressor.pipelines.sequential.memory as memory
 from llmcompressor import oneshot
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import active_session
@@ -40,16 +41,18 @@ from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.modifiers.transform.awq import AWQModifier
 from llmcompressor.modifiers.transform.smoothquant import SmoothQuantModifier
 from llmcompressor.pipelines.sequential.helpers import (
+    _get_max_tokens,
+    _sync_dataloader_info,
+    _topological_partition,
+    find_target_nodes,
+)
+from llmcompressor.pipelines.sequential.memory import (
     _estimate_module_act_memory,
     _estimate_node_held_memory,
     _estimate_node_scratch_memory,
     _estimate_residual_stream_memory,
     _get_max_memory,
-    _get_max_tokens,
     _get_token_budget,
-    _sync_dataloader_info,
-    _topological_partition,
-    find_target_nodes,
 )
 from llmcompressor.pipelines.sequential.pipeline import SequentialPipeline
 from tests.testing_utils import requires_gpu
@@ -94,14 +97,14 @@ def _partition_by_memory(
     target_nodes = find_target_nodes(graph_module, targets)
 
     monkeypatch.setattr(
-        helpers,
+        memory,
         "_estimate_node_held_memory",
         lambda model, node, modifiers, num_tokens, required=False: node_memory.get(
             node.name, 0
         ),
     )
     monkeypatch.setattr(
-        helpers,
+        memory,
         "_estimate_node_scratch_memory",
         lambda model, node, modifiers, num_tokens, required=False: 0,
     )
@@ -194,14 +197,14 @@ def test_partition_by_memory_never_splits_more_than_one_target_each(monkeypatch)
     # it, so each norm joins the partition of the target before it rather than
     # starting a partition of its own
     monkeypatch.setattr(
-        helpers,
+        memory,
         "_estimate_node_held_memory",
         lambda model, node, modifiers, num_tokens, required=False: node_memory.get(
             node.name, 0
         ),
     )
     monkeypatch.setattr(
-        helpers,
+        memory,
         "_estimate_node_scratch_memory",
         lambda model, node, modifiers, num_tokens, required=False: 0,
     )
@@ -441,7 +444,7 @@ def test_get_max_tokens_falls_back_for_unknown_batches(batch):
 
 def test_get_max_memory_on_accelerator(monkeypatch):
     GiB = 1024**3
-    monkeypatch.setattr(helpers, "get_main_device", lambda: torch.device("cuda"))
+    monkeypatch.setattr(memory, "get_main_device", lambda: torch.device("cuda"))
     monkeypatch.setattr(
         torch.accelerator, "get_memory_info", lambda device: (30 * GiB, 40 * GiB)
     )
@@ -452,7 +455,7 @@ def test_get_max_memory_on_accelerator(monkeypatch):
 
 def test_get_max_memory_on_cpu(monkeypatch):
     GiB = 1024**3
-    monkeypatch.setattr(helpers, "get_main_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(memory, "get_main_device", lambda: torch.device("cpu"))
     monkeypatch.setattr(
         psutil, "virtual_memory", lambda: SimpleNamespace(total=20 * GiB)
     )
@@ -477,17 +480,17 @@ def test_get_token_budget_fits_memory_left_after_weights(monkeypatch):
     # every partition holds 10 bytes per node plus a byte per token, and the
     # residual stream costs 2 bytes per token
     monkeypatch.setattr(
-        helpers,
+        memory,
         "_estimate_node_held_memory",
         lambda model, node, m, t, required=False: 10 + t,
     )
     monkeypatch.setattr(
-        helpers,
+        memory,
         "_estimate_node_scratch_memory",
         lambda model, node, m, t, required=False: 0,
     )
     monkeypatch.setattr(
-        helpers, "_estimate_residual_stream_memory", lambda model, t: 2 * t
+        memory, "_estimate_residual_stream_memory", lambda model, t: 2 * t
     )
 
     def budget(max_memory: int) -> int:
@@ -741,19 +744,19 @@ def test_oneshot_auto_matches_fixed_grouping(tmp_path, monkeypatch, recipe):
     """
     # only decoder layers hold memory, one byte each, with no scratch or residual
     monkeypatch.setattr(
-        helpers,
+        memory,
         "_estimate_node_held_memory",
         lambda model, node, modifiers, num_tokens, required=False: int(
             node.op == "call_module" and node.target.startswith("model.layers.")
         ),
     )
     monkeypatch.setattr(
-        helpers,
+        memory,
         "_estimate_node_scratch_memory",
         lambda model, node, m, t, required=False: 0,
     )
-    monkeypatch.setattr(helpers, "_estimate_residual_stream_memory", lambda model, t: 0)
-    monkeypatch.setattr(helpers, "_get_max_memory", lambda utilization: 2)
+    monkeypatch.setattr(memory, "_estimate_residual_stream_memory", lambda model, t: 0)
+    monkeypatch.setattr(memory, "_get_max_memory", lambda utilization: 2)
 
     auto_weights, auto_groups = _run_oneshot(tmp_path / "auto", recipe())
     fixed_weights, fixed_groups = _run_oneshot(tmp_path / "fixed", recipe(), 2)

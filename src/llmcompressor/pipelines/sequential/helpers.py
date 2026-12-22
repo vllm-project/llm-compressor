@@ -9,7 +9,6 @@ from functools import wraps
 from types import FunctionType, MethodType
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
-import psutil
 import torch
 import torch.distributed as dist
 from compressed_tensors.compressors import compress_module
@@ -19,15 +18,10 @@ from compressed_tensors.distributed import (
     replace_module_parallel,
 )
 from compressed_tensors.offload import disable_onloading
-from compressed_tensors.offload.utils import module_size
 from compressed_tensors.quantization import QuantizationStatus
 from compressed_tensors.quantization.lifecycle.initialize import _is_attention_module
 from compressed_tensors.quantization.utils import is_module_quantized
 from compressed_tensors.utils import patch_attr
-from compressed_tensors.utils.binary_search import (
-    SearchFailureError,
-    max_binary_search,
-)
 from compressed_tensors.utils.match import match_named_modules
 from datasets import IterableDataset as _HfIterableDataset
 from loguru import logger
@@ -37,11 +31,10 @@ from torch.fx.proxy import Argument
 from torch.nn import Module
 from torch.utils.data import DataLoader, IterableDataset
 from tqdm import tqdm
-from transformers import PreTrainedConfig, PreTrainedModel
+from transformers import PreTrainedModel
 from transformers.configuration_utils import PretrainedConfig
 from transformers.utils import ModelOutput
 
-from llmcompressor.modeling.restructures.moe.linear_experts import LinearExperts2D
 from llmcompressor.modeling.restructures.moe.linearize import (
     MoELinearizationRestructure,
 )
@@ -50,20 +43,15 @@ from llmcompressor.pipelines.sequential.transformers_helpers import HFTracer
 from llmcompressor.utils.dev import get_main_device
 from llmcompressor.utils.helpers import calibration_forward_context
 
+from . import memory
 from .ast_helpers import append_autowrap_source_on_fail, autowrap_forwards
+from .memory import INVOKED_SUBMODULES_META_KEY, _get_node_roots
 
 if TYPE_CHECKING:
     from llmcompressor.modeling.restructures import RestructureHandler
     from llmcompressor.modifiers import Modifier
 
 __all__ = ["trace_subgraphs", "Subgraph", "handle_sequential_oom"]
-
-# Node.meta key listing modules which ran while HFTracer executed a node on meta
-# tensors. Modules called inside wrapped functions (e.g. `embed_tokens` inside an
-# autowrapped `forward`) never appear as `call_module` nodes, and parameters read
-# inside wrapped functions never produce `get_attr` nodes, so this is the only
-# record of which subgraph owns them (#3261)
-INVOKED_SUBMODULES_META_KEY = "llmcompressor.invoked_submodules"
 
 
 @dataclass
@@ -274,7 +262,7 @@ def trace_subgraphs(
             '`batch_size="auto"`. Please fix at least one argument'
         )
 
-    max_memory = _get_max_memory(gpu_memory_utilization)
+    max_memory = memory._get_max_memory(gpu_memory_utilization)
     token_budget = _get_max_tokens(dataloader) if batch_size != "auto" else "auto"
     sample_input = next(iter(dataloader))
     if is_distributed():
@@ -422,7 +410,9 @@ def _partition_subgraphs(
 
     # use memory estimates to select a token budget
     if token_budget == "auto":
-        token_budget = _get_token_budget(model, partitions, modifiers, max_memory)
+        token_budget = memory._get_token_budget(
+            model, partitions, modifiers, max_memory
+        )
 
     return subgraphs, token_budget
 
@@ -471,258 +461,6 @@ def _get_max_tokens(dataloader: DataLoader) -> int:
             return sys.maxsize
 
     return max_tokens
-
-
-def _get_max_memory(gpu_memory_utilization: float) -> int:
-    device = get_main_device()
-    if device.type != "cpu":
-        count = torch.accelerator.device_count()
-        if device.index is not None and device.index >= count:
-            # this rank has no dedicated device (ex. gloo-only distributed);
-            # probe the default device rather than raising an invalid ordinal
-            device = torch.device(device.type)
-        memory = torch.accelerator.get_memory_info(device)[1]
-    else:
-        memory = psutil.virtual_memory().total
-
-    return int(memory * gpu_memory_utilization)
-
-
-def _estimate_node_held_memory(
-    model: Module,
-    node: Node,
-    modifiers: list["Modifier"],
-    num_tokens: int,
-    required: bool = False,
-) -> int:
-    with disable_onloading():
-        memory = 0
-        for module_name, module in _get_node_roots(model, node, recurse=True).items():
-            memory += module_size(module, recurse=False)
-            for modifier in modifiers:
-                try:
-                    memory += modifier.estimate_sequential_memory(module, num_tokens)[0]
-                except NotImplementedError:
-                    # estimates are only required when planning subgraph sizes;
-                    # without planning they only feed an advisory OOM warning
-                    if required:
-                        raise
-
-        return memory
-
-
-def _estimate_node_scratch_memory(
-    model: PreTrainedModel,
-    node: Node,
-    modifiers: list["Modifier"],
-    num_tokens: int,
-    required: bool = False,
-) -> int:
-    # fmt: off
-    config = model.config
-
-    with disable_onloading():
-        memory = 0
-        for module_name, module in _get_node_roots(model, node, recurse=True).items():
-            memory += _estimate_module_act_memory(module, num_tokens, config)  # noqa: E501
-            for modifier in modifiers:
-                try:
-                    memory += modifier.estimate_sequential_memory(module, num_tokens)[1]
-                except NotImplementedError:
-                    if required:
-                        raise
-
-        return memory
-
-
-def _estimate_module_act_memory(
-    module: Module, num_tokens: int, config: PretrainedConfig
-) -> int:
-    match module:
-        case Module() if _is_attention_module(module):
-            dtype: torch.dtype = config.dtype or torch.get_default_dtype()
-            num_heads, num_kv_heads, head_dim, attn_impl = _get_attention_config(config)
-
-            # q, k, v activations (ignore others for now)
-            dsize = dtype.itemsize
-            memory = num_tokens * head_dim * (num_heads + 2 * num_kv_heads) * dsize
-
-            if attn_impl == "eager":
-                # only eager attention materializes the score matrix (w/ fp32 upcast)
-                # TODO: better estimates for padding and truncation collators
-                # by passing batch_size and sequence length to this function
-                memory += num_heads * num_tokens * num_tokens * torch.float32.itemsize
-                logger.warning(
-                    f'{config.model_type} uses "eager" attention, which will lead to '
-                    "excessive memory use. Activation memory estimates are expected to "
-                    'be pessimistic for data collators other than "flattening".',
-                    log_once=True,
-                )
-
-            return memory
-
-        case LinearExperts2D():
-            with disable_onloading():
-                itemsize = next(module.parameters()).dtype.itemsize
-
-            width = module.intermediate_size * (2 if module.has_gate else 1)
-            return num_tokens * width * itemsize
-
-        case torch.nn.Linear():
-            with disable_onloading():
-                return num_tokens * module.out_features * module.weight.dtype.itemsize
-
-        case torch.nn.Embedding():
-            with disable_onloading():
-                return num_tokens * module.embedding_dim * module.weight.dtype.itemsize
-
-    return 0
-
-
-def _get_attention_config(
-    config: PretrainedConfig,
-) -> tuple[int, int, int, str | None]:
-    config = config.get_text_config()
-
-    def _getattr(config, attr):
-        # heterogeneous configs raise instead of returning a value for per-layer
-        # attributes; treat those as missing and fall back to another attribute
-        try:
-            return getattr(config, attr, None)
-        except Exception:
-            return None
-
-    num_heads = 1
-    for attr in ("num_attention_heads", "num_heads"):
-        if isinstance((value := _getattr(config, attr)), int):
-            num_heads = value
-
-    num_kv_heads = num_heads
-    for attr in ("num_key_value_heads", "num_kv_heads"):
-        if isinstance((value := _getattr(config, attr)), int):
-            num_kv_heads = value
-
-    head_dim = _getattr(config, "head_dim")
-    if not isinstance(head_dim, int) or head_dim < 1:
-        head_dim = _getattr(config, "hidden_size") or 0
-        head_dim //= max(num_heads, 1)
-
-    return num_heads, num_kv_heads, head_dim, config._attn_implementation
-
-
-def _estimate_residual_stream_memory(model: PreTrainedModel, token_budget: int):
-    max_hidden_size = 0
-    dtype: torch.dtype = model.config.dtype or torch.get_default_dtype()
-    configs: list[PreTrainedConfig] = [model.config]
-
-    while configs:
-        config = configs.pop()
-
-        for attr in ("hidden_size", "moe_latent_size", "hidden_dim"):
-            value = getattr(config, attr, 0)
-            if isinstance(value, int):
-                max_hidden_size = max(max_hidden_size, value)
-
-        for name in getattr(config, "sub_configs", {}):
-            sub_config = getattr(config, name, None)
-            if isinstance(sub_config, PreTrainedConfig):
-                configs.append(sub_config)
-
-    return token_budget * max_hidden_size * dtype.itemsize
-
-
-def _get_token_budget(
-    model: PreTrainedModel,
-    partitions: list[list[Node]],
-    modifiers: list["Modifier"],
-    max_memory: int,
-):
-    """
-    Solves the dual problem of `_topological_partition`: holds partitions constant and
-    chooses optimal batch size
-
-    """
-    # fmt: off
-
-    def estimate_memory(token_budget: int) -> int:
-        residual_stream_memory = _estimate_residual_stream_memory(model, token_budget)
-        partitions_memory = 0
-
-        for partition in partitions:
-            partition_held_memory = 0
-            partition_scratch_memory = 0
-
-            for node in partition:
-                node_held_memory = _estimate_node_held_memory(
-                    model, node, modifiers, token_budget, required=True
-                )
-                node_scratch_memory = _estimate_node_scratch_memory(
-                    model, node, modifiers, token_budget, required=True
-                )
-
-                partition_held_memory += node_held_memory
-                partition_scratch_memory = max(partition_scratch_memory, node_scratch_memory)  # noqa: E501
-
-            partition_memory = partition_held_memory + partition_scratch_memory
-            partitions_memory = max(partitions_memory, partition_memory)
-
-        return residual_stream_memory + partitions_memory
-
-    def cond(memory_usage: int) -> bool:
-        return memory_usage < max_memory
-
-    try:
-        token_budget = max_binary_search(estimate_memory, cond, start=1, end=sys.maxsize)[0]  # noqa: E501
-
-    except SearchFailureError as e:
-        raise torch.OutOfMemoryError(
-            "Unable to fit model weights within the available memory budget "
-            f"({max_memory} bytes). Consider choosing a smaller sequential target, "
-            "decreasing `targets_per_subgraph`, or increasing `gpu_memory_utilization`."
-        ) from e
-
-    return token_budget
-
-
-def _get_node_roots(
-    model: torch.nn.Module, node: Node, recurse: bool = True
-) -> dict[str, Module]:
-    """Return modules called or whose parameters are used by this node."""
-    # indirect calls
-    roots = {
-        name: model.get_submodule(name)
-        for name in node.meta.get(INVOKED_SUBMODULES_META_KEY, ())
-    }
-
-    # direct calls
-    if node.op == "call_module":
-        roots[node.target] = model.get_submodule(node.target)
-
-    # check if a node uses a parameter belonging to a traced (ancestor) module
-    elif node.op == "get_attr" and "." in node.target:
-        name, _, param = node.target.rpartition(".")
-        try:
-            module = model.get_submodule(name)
-            if isinstance(getattr(module, param, None), torch.Tensor):
-                roots[name] = module
-        except AttributeError:
-            return roots
-
-    if recurse:
-        # include descendants of each root, deduplicating modules shared between
-        # roots; the first name encountered wins
-        seen_modules: set[Module] = set()
-        expanded_roots: dict[str, Module] = {}
-        for root, module in roots.items():
-            for name, submodule in module.named_modules(prefix=root):
-                if submodule not in seen_modules:
-                    expanded_roots[name] = submodule
-                    seen_modules.add(submodule)
-        roots = expanded_roots
-
-    # TODO: In the future, we can potentially fold all three of these cases into
-    # `INVOKED_SUBMODULES_META_KEY` only by modifying the `SequentialTracer``
-    return roots
 
 
 class SequentialTracer(HFTracer):
@@ -954,7 +692,9 @@ def _topological_partition(
     targets_seen = 0  # number of targets encountered so far
     partition_held_memory = 0  # weights, additive
     partition_scratch_memory = 0  # activations, maximal
-    residual_stream_memory = _estimate_residual_stream_memory(model, token_budget)
+    residual_stream_memory = memory._estimate_residual_stream_memory(
+        model, token_budget
+    )
 
     # start with graph input nodes,
     # but delay the `get_attr` nodes as long as possible
@@ -967,10 +707,10 @@ def _topological_partition(
         node: Node = queue.popleft()
 
         is_target = node in target_nodes
-        node_held_memory = _estimate_node_held_memory(
+        node_held_memory = memory._estimate_node_held_memory(
             model, node, modifiers, token_budget, required=use_memory
         )
-        node_scratch_memory = _estimate_node_scratch_memory(
+        node_scratch_memory = memory._estimate_node_scratch_memory(
             model, node, modifiers, token_budget, required=use_memory
         )
 
