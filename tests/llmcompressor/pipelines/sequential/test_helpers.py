@@ -132,6 +132,39 @@ def test_traced_wrappers_preserve_model_output_attributes(output_router_logits):
     torch.testing.assert_close(graph(**inputs), expected)
 
 
+def test_trace_graph_keeps_variadic_kwargs():
+    # inputs such as `cu_seq_lens_q` are only accepted through `**kwargs`
+    class Layer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = torch.nn.Linear(10, 10)
+
+        def forward(self, x, offset=None, **kwargs):
+            x = self.linear(x)
+            return x if offset is None else x + offset
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = {}
+            self.device = torch.device("cpu")
+            self.layer = Layer()
+
+        def forward(self, x, scale=2.0, **kwargs):
+            return self.layer(x * scale, **kwargs)
+
+    model = Model().eval()
+    inputs = {"x": torch.randn(2, 10), "offset": torch.randn(2, 10)}
+    expected = model(**inputs)
+    graph = _trace_graph(
+        model, inputs, _resolve_sequential_targets(model, ["Layer"]), ignore=[]
+    )
+
+    placeholders = {n.name for n in graph.graph.nodes if n.op == "placeholder"}
+    assert "offset" in placeholders
+    torch.testing.assert_close(graph(**inputs), expected)
+
+
 class DummyModelWithBranch(torch.nn.Module):
     def __init__(self):
         super().__init__()
