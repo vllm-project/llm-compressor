@@ -192,6 +192,13 @@ class TextGenerationDataset(RegistryMixin):
                 load_from_cache_file=not self.dataset_args.overwrite_cache,
                 desc="Concatenating data",
             )
+            if isinstance(dataset, Dataset) and len(dataset) == 0:
+                raise ValueError(
+                    "`concatenate_data=True` produced an empty dataset: tokenized "
+                    f"samples are packed into chunks of {self.max_seq_length} tokens "
+                    "and leftover tokens that cannot fill a chunk are dropped. Set "
+                    "`max_seq_length` to a smaller value."
+                )
             logger.debug(f"Model kwargs after concatenating: {get_columns(dataset)}")
 
         if add_labels:
