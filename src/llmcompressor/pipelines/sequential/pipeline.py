@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Iterator
@@ -41,6 +42,10 @@ if TYPE_CHECKING:
     from llmcompressor.args.dataset_arguments import DatasetArguments
 
 __all__ = ["SequentialPipeline"]
+
+
+def _has_causal_conv1d() -> bool:
+    return importlib.util.find_spec("causal_conv1d") is not None
 
 
 def _get_batches(
@@ -157,6 +162,14 @@ class SequentialPipeline(CalibrationPipeline):
                     "materialize a [tokens, tokens] attention mask which is not "
                     "accounted for by memory estimates. Consider loading the model "
                     "with a flash attention implementation"
+                )
+            layer_types = getattr(model.config.get_text_config(), "layer_types", None)
+            if "linear_attention" in (layer_types or ()) and not _has_causal_conv1d():
+                _logger.warning(
+                    "Model has linear attention layers, but `causal_conv1d` is not "
+                    "installed. The transformers fallback convolution ignores "
+                    "sequence boundaries, so flattened samples will leak into each "
+                    "other. Consider installing `causal_conv1d`"
                 )
             _logger.info(
                 f"Packing calibration samples into {len(dataloader)} batches of at "

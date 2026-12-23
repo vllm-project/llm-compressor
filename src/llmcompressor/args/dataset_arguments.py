@@ -106,7 +106,8 @@ class CustomDatasetArguments(DVCDatasetArguments, DeprecatedArgumentsMixin):
                 "sequence lengths in a batch, or 'flattening' to concatenate samples "
                 "into a single sequence without truncation or padding. When "
                 "flattening, `batch_size` is ignored and the sequential pipeline "
-                "packs as many samples per batch as fit in memory. Defaults to "
+                "packs as many samples per batch as fit in memory. Packing is "
+                "tightest with `shuffle_calibration_samples=False`. Defaults to "
                 "'truncation'."
             )
         },
