@@ -331,7 +331,6 @@ def _trace_graph(
 
     # initialize arguments
     tracer = SequentialTracer(ancestors)
-    concrete_args = populate_concrete_args(model, sample_input)
 
     with contextlib.ExitStack() as stack:
         # calibration context
@@ -347,12 +346,17 @@ def _trace_graph(
         # autowrap forwards
         stack.enter_context(autowrap_forwards(ancestors, ignore))
 
-        # avoid bug where pytorch cannot handle wrapped root functions
-        unwrapped = inspect.unwrap(model.forward).__get__(model)
-        stack.enter_context(patch_attr(model, "forward", unwrapped))
-        stack.enter_context(patch_attr(type(model), "forward", unwrapped.__func__))
+        # avoid bug where pytorch cannot handle wrapped root functions. Inputs
+        # which are passed through variadic kwargs (ex. `cu_seq_lens_q`) are given
+        # explicit parameters, otherwise tracing would drop them
+        unwrapped = inspect.unwrap(model.forward)
+        unwrapped = getattr(unwrapped, "__func__", unwrapped)
+        root_forward = _expose_variadic_kwargs(unwrapped, sample_input)
+        stack.enter_context(patch_attr(model, "forward", root_forward.__get__(model)))
+        stack.enter_context(patch_attr(type(model), "forward", root_forward))
         assert isinstance(model.forward, MethodType)
         assert isinstance(type(model).forward, FunctionType)
+        concrete_args = populate_concrete_args(model, sample_input)
 
         # avoid device movement during tracing
         stack.enter_context(disable_onloading())
@@ -601,6 +605,53 @@ class SequentialTracer(HFTracer):
         # do not trace attention; attention is complicated and unstable
         # do not trace non-ancestors; only trace enough to separate targets
         return _is_attention_module(module) or module not in self.ancestors
+
+
+def _expose_variadic_kwargs(forward: FunctionType, sample_input: dict) -> FunctionType:
+    """
+    Wrap an unbound forward function so that sample inputs which would be consumed by
+    its variadic keyword arguments become explicit keyword parameters. Tracing
+    replaces variadic kwargs with an empty dict, which would silently drop inputs such
+    as `cu_seq_lens_q`
+
+    :param forward: unbound forward function of the root module
+    :param sample_input: inputs which will be passed to the traced model
+    :return: `forward` if no inputs are variadic, otherwise a wrapping function
+    """
+    sig = inspect.signature(forward)
+    params = list(sig.parameters.values())
+    if not any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params):
+        return forward
+    extra = [name for name in sample_input if name not in sig.parameters]
+    if len(extra) <= 0:
+        return forward
+
+    # fx creates placeholders from the code object, so the signature must be real
+    named = [
+        param
+        for param in params
+        if param.kind
+        not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+    ]
+    defaults = {f"_default_{param.name}": param.default for param in named}
+    signature = ", ".join(
+        [named[0].name]
+        + [
+            param.name
+            if param.default is inspect.Parameter.empty
+            else f"{param.name}=_default_{param.name}"
+            for param in named[1:]
+        ]
+        + [f"{name}=None" for name in extra]
+    )
+    call = ", ".join(
+        [named[0].name]
+        + [f"{param.name}={param.name}" for param in named[1:]]
+        + [f"{name}={name}" for name in extra]
+    )
+    namespace = {"_forward": forward, **defaults}
+    exec(f"def forward({signature}):\n    return _forward({call})\n", namespace)
+    return namespace["forward"]
 
 
 def populate_concrete_args(model: Module, sample_input: dict) -> dict:
