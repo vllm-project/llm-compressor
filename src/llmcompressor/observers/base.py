@@ -212,6 +212,7 @@ class Observer(InternalModule, RegistryMixin):
             for attr in self._stats_attrs:
                 if hasattr(self, attr):
                     delattr(self, attr)
+            self._observed_dtype = None
 
     def get_statistics(self) -> dict[str, torch.Tensor]:
         """

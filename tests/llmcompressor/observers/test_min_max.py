@@ -131,3 +131,5 @@ def test_moving_average_statistics_dtype(base_name):
     expected = torch.bfloat16 if base_name == "weight" else torch.float32
     assert observer.min_vals.dtype == observer.max_vals.dtype == expected
     assert observer.get_qparams()["scale"].dtype == torch.bfloat16
+    # the observed dtype is deleted together with the statistics
+    assert observer._observed_dtype is None
