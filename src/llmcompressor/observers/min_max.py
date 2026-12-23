@@ -1,10 +1,20 @@
+import math
+
 import torch
 from torch import distributed as dist
 
 from llmcompressor.observers.base import MinMaxTuple, Observer
 from llmcompressor.observers.helpers import lerp
 
-__all__ = ["MemorylessMinMaxObserver", "StaticMinMaxObserver", "MinMaxObserver"]
+__all__ = [
+    "MemorylessMinMaxObserver",
+    "MXFP4CeilXObserver",
+    "StaticMinMaxObserver",
+    "MinMaxObserver",
+]
+
+
+_DEFAULT_CEIL_X_SCALE_FACTOR = 7 / 7.25
 
 
 @Observer.register("memoryless_minmax")
@@ -17,6 +27,26 @@ class MemorylessMinMaxObserver(Observer):
 
     def update_statistics_from_observed(self, observed: torch.Tensor) -> None:
         self.min_vals, self.max_vals = _get_min_max(observed)
+
+
+@Observer.register("mxfp4_ceil_x")
+class MXFP4CeilXObserver(MemorylessMinMaxObserver):
+    """Scale observed min/max by ``scale_factor`` before qparam generation."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.scale_factor = self.args.observer_kwargs.get(
+            "scale_factor", _DEFAULT_CEIL_X_SCALE_FACTOR
+        )
+        if not math.isfinite(self.scale_factor) or self.scale_factor <= 0:
+            raise ValueError(
+                f"scale_factor must be finite and positive, got {self.scale_factor}"
+            )
+
+    def update_statistics_from_observed(self, observed: torch.Tensor) -> None:
+        super().update_statistics_from_observed(observed)
+        self.min_vals *= self.scale_factor
+        self.max_vals *= self.scale_factor
 
 
 @Observer.register("static_minmax")

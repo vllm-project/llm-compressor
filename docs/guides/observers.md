@@ -136,26 +136,24 @@ The table preserves the PR's reported `+delta` values i.e. increase in PPL above
 #### MXFP4 ceil_x (`mxfp4_ceil_x`)
 
 `mxfp4_ceil_x` is an observer for MXFP4 weight quantization, implemented in
-`src/llmcompressor/observers/ceil_x.py`. It accepts only MXFP4 weight arguments:
-`type="float"`, `num_bits=4`, symmetric `GROUP` quantization with `group_size=32` and
-`scale_dtype=uint8`.
+`src/llmcompressor/observers/min_max.py`.
 
 In MXFP4, each block of 32 values is stored relative to a shared power-of-two exponent.
-`mxfp4_ceil_x` sets the shared exponent of every block to `ceil(log2(absmax / 7.25))`,
-where `absmax` is the largest absolute value in the block. The divisor `7.25` is fixed
-and is not a configurable option: it is the boundary derived for Universal Optimal
-Scaling (UOS) in the [MXAttention paper](https://arxiv.org/abs/2607.24377), and an
-offline sweep over `[6.0, 12.0]` confirmed it for MXFP4 weights. This exponent
-keeps a finer quantization step for most values in a block while clipping a few large
-outliers. The observer runs no grid search and takes no configuration options, so it
-needs a single pass over the weights.
+`mxfp4_ceil_x` multiplies each observed block's min and max by `scale_factor` before
+the usual qparam generation. The default is `7 / 7.25`, which shifts the minmax
+scale-up cutoff from 7 to 7.25 and keeps a finer step for some blocks at the cost of
+clipping their largest values. Override it through
+`observer_kwargs={"scale_factor": 0.95}`. The observer runs no grid search and needs
+a single pass over the weights.
 
 Best used when:
 - Quantizing weights to MXFP4 without calibration data (RTN)
 - `memoryless_minmax` loses too much accuracy for the target model
 
 **Results** (MXFP4A16 RTN on Qwen3-14B, mean accuracy over 10 rounds; details in the
-[Open Research Hub entry](../research/mxfp4-ceilx-qwen3-14b-yzmkbk.md)):
+[Open Research Hub entry](../research/mxfp4-ceilx-qwen3-14b-yzmkbk.md)). These results
+were measured with the original ceil-log implementation; the scaled-minmax
+implementation has not been reevaluated on these tasks:
 
 | Configuration | GPQA Diamond | AIME |
 |---|---:|---:|

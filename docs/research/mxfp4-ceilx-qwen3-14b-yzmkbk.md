@@ -16,6 +16,10 @@ tags:
 
 ## Summary
 
+The evaluation below used the original BF16 ceil-log implementation. The current
+`mxfp4_ceil_x` implementation scales observed min/max by `7 / 7.25` before standard
+MXFP4 qparam generation; the task results below have not been rerun with that change.
+
 Replacing the MXFP4 minmax shared exponent with a ceil-based exponent
 (`ceil(log2(absmax / 7.25))`, the `ceil_x` observer) improved Qwen3-14B
 weight-only MXFP4 accuracy by +1.52pp on GPQA Diamond and +3.00pp on AIME
