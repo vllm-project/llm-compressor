@@ -4,13 +4,18 @@ from torch.fx import Node
 from transformers import (
     LlamaConfig,
     LlamaForCausalLM,
+    LlavaConfig,
+    MistralConfig,
+    MistralForCausalLM,
     T5Config,
     T5ForConditionalGeneration,
 )
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.pipelines.sequential.helpers import (
+    _get_attn_implementation,
     _resolve_sequential_targets,
+    _set_attn_implementation,
     trace_subgraphs,
 )
 
@@ -128,3 +133,81 @@ def test_padded_batch_materializes_attention_mask(tiny_llama):
         isinstance(output, torch.Tensor) and output.shape[:2] == input_ids.shape
         for output in attention_outputs.values()
     )
+
+
+@pytest.mark.parametrize("attn_implementation", ["sdpa", "eager"])
+@pytest.mark.parametrize("sliding_window", [None, 4])
+@pytest.mark.parametrize("num_padding", [0, 3])
+def test_mask_function_called_with_config(
+    attn_implementation, sliding_window, num_padding
+):
+    """
+    Unlike Llama, Mistral selects its mask function at runtime, so the call is traced
+    with the config as an argument. The config which is rebuilt in the graph must keep
+    the attention implementation, otherwise the mask is dropped
+    """
+    config = MistralConfig(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        max_position_embeddings=32,
+        sliding_window=sliding_window,
+        use_cache=False,
+    )
+    model = MistralForCausalLM(config).eval()
+    model.set_attn_implementation(attn_implementation)
+    attention_mask = torch.ones((2, 12), dtype=torch.long)
+    attention_mask[0, :num_padding] = 0
+    inputs = {
+        "input_ids": torch.randint(64, (2, 12)),
+        "attention_mask": attention_mask,
+    }
+    subgraphs = trace_subgraphs(
+        model,
+        inputs,
+        sequential_targets=["MistralDecoderLayer"],
+        ignore=DatasetArguments().tracing_ignore,
+    )
+
+    outputs = []
+    model.model.layers[0].register_forward_hook(
+        lambda _module, _args, output: outputs.append(output)
+    )
+    with torch.no_grad():
+        model(**inputs)
+        preamble_outputs = subgraphs[0].forward(model, **inputs)
+        subgraphs[1].forward(
+            model, **{name: preamble_outputs[name] for name in subgraphs[1].input_names}
+        )
+
+    expected, actual = outputs
+    is_token = attention_mask.bool()
+    torch.testing.assert_close(actual[is_token], expected[is_token])
+
+    # the quadratic mask is only created if sdpa cannot use `is_causal` instead
+    has_mask = any(
+        isinstance(output, torch.Tensor) and output.shape[-2:] == (12, 12)
+        for output in preamble_outputs.values()
+    )
+    needs_mask = attn_implementation == "eager" or sliding_window or num_padding
+    assert has_mask == bool(needs_mask)
+
+
+def test_attn_implementation_of_sub_configs():
+    config = LlavaConfig()
+    config._attn_implementation = {
+        "": "sdpa",
+        "text_config": "eager",
+        "vision_config": "sdpa",
+    }
+
+    rebuilt = _set_attn_implementation(
+        LlavaConfig(**config.to_dict()), _get_attn_implementation(config)
+    )
+
+    assert rebuilt._attn_implementation == "sdpa"
+    assert rebuilt.text_config._attn_implementation == "eager"
+    assert rebuilt.vision_config._attn_implementation == "sdpa"
