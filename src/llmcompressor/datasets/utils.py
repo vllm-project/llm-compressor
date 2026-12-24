@@ -460,7 +460,9 @@ class DataCollatorWithFlattening(HFDataCollatorWithFlattening):
     communicated to the model through `position_ids`, which restart at every
     sample, and through `cu_seq_lens_q` and `cu_seq_lens_k`, the cumulative sample
     lengths. Linear attention layers (ex. Gated DeltaNet) rely on the latter to
-    avoid carrying state across samples.
+    avoid carrying state across samples. `seq_idx`, the sample index of every token,
+    is also returned for layers which need per-token sample ids (ex. Qwen4-MoE
+    n-gram embeddings and short convolutions, Mamba layers).
 
     Extends `transformers.DataCollatorWithFlattening` to also flatten `loss_mask`,
     which is used for masked calibration (see `use_loss_mask`). The python-int
@@ -471,11 +473,21 @@ class DataCollatorWithFlattening(HFDataCollatorWithFlattening):
 
     :param return_flash_attn_kwargs: whether to return `cu_seq_lens_q` and
         `cu_seq_lens_k`. Defaults to True
+    :param return_seq_idx: whether to return `seq_idx`. Defaults to True
     """
 
-    def __init__(self, *args, return_flash_attn_kwargs: bool = True, **kwargs):
+    def __init__(
+        self,
+        *args,
+        return_flash_attn_kwargs: bool = True,
+        return_seq_idx: bool = True,
+        **kwargs,
+    ):
         super().__init__(
-            *args, return_flash_attn_kwargs=return_flash_attn_kwargs, **kwargs
+            *args,
+            return_flash_attn_kwargs=return_flash_attn_kwargs,
+            return_seq_idx=return_seq_idx,
+            **kwargs,
         )
 
     def __call__(self, features, return_tensors=None, separator_id=None):
