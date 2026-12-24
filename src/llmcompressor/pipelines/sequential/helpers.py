@@ -562,7 +562,16 @@ class SequentialTracer(HFTracer):
         # special extension allows models which depend on config values to be traced
         if isinstance(a, PretrainedConfig):
             kwargs = {k: self.create_arg(v) for k, v in a.to_dict().items()}
-            return self.create_node("call_function", a.__class__, (), kwargs)
+            config = self.create_node("call_function", a.__class__, (), kwargs)
+            # `to_dict` leaves out the attention implementation, without which the
+            # transformers mask functions return no mask at all
+            attn_implementation = _get_attn_implementation(a)
+            return self.create_node(
+                "call_function",
+                _set_attn_implementation,
+                (config, attn_implementation),
+                {},
+            )
 
         # FX otherwise lowers ModelOutput to a plain dict, breaking attribute access
         # inside wrapped functions, including fields whose value defaults to None.
@@ -886,6 +895,28 @@ def get_sequential_ancestors(model: Module, targets: set[Module]) -> set[Module]
 
     is_ancestor(model)
     return ancestors
+
+
+def _get_attn_implementation(config: PretrainedConfig) -> dict[str, Any]:
+    """
+    Get the attention implementation of a config and its sub-configs, in the format
+    accepted by the `PretrainedConfig._attn_implementation` setter
+    """
+    attn_implementation = {"": config._attn_implementation}
+    for name in config.sub_configs:
+        sub_config = getattr(config, name, None)
+        if sub_config is not None:
+            attn_implementation[name] = _get_attn_implementation(sub_config)
+
+    return attn_implementation
+
+
+def _set_attn_implementation(
+    config: PretrainedConfig, attn_implementation: dict[str, Any]
+) -> PretrainedConfig:
+    """Set the result of `_get_attn_implementation` on a config and its sub-configs"""
+    config._attn_implementation = attn_implementation
+    return config
 
 
 def _get_autowrap_functions() -> tuple[Callable[[Any], Any], ...]:
