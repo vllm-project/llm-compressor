@@ -355,6 +355,14 @@ class ExpertPruningModifierBase(Modifier):
         """
         model: PreTrainedModel = state.model
 
+        # Ignored layers which never ran (ex. MTP layers, which calibration forward
+        # passes don't execute) are not tracked; they may share decoder layer indices
+        # with the main decoder layers
+        for moe_name in list(self._moe_stats):
+            moe_module = model.get_submodule(moe_name)
+            if is_match(moe_name, moe_module, self.ignore):
+                del self._moe_stats[moe_name]
+
         # Warn and nullify any moe layers which were initialized but never calibrated
         if len(self._moe_stats) > 0:
             logger.warning(

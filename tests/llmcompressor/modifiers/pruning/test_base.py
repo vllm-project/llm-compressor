@@ -437,6 +437,40 @@ def test_ignored_layers_collect_stats_but_are_not_pruned():
     assert model._moe_sparsity_config.num_experts == [4, None, 4]
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize("ignore_mtp", [False, True])
+def test_ignored_layers_which_never_run_are_not_tracked(ignore_mtp):
+    """MoE layers which calibration never executes (ex. MTP layers) are recorded
+    as unpruned, which collides with the decoder layer of the same index unless
+    they are ignored"""
+    import copy
+
+    torch.manual_seed(42)
+    model = _model(num_experts=8, num_hidden_layers=2)
+    # an MTP layer holds its own MoE named `layers.0`, which forward never runs
+    model.mtp = torch.nn.Module()
+    model.mtp.layers = torch.nn.ModuleList([copy.deepcopy(model.layers[0])])
+    ignore = ["re:^mtp\\..*"] if ignore_mtp else []
+    modifier = _RecordingModifier(sparsity=0.5, ignore=ignore)
+    state = make_state(model)
+
+    modifier.initialize(state)
+    modifier.update_event(state, Event(type_=EventType.CALIBRATION_START))
+    with torch.no_grad():
+        model(torch.randn(2, 8, 16))
+    modifier.update_event(state, Event(type_=EventType.SEQUENTIAL_EPOCH_END))
+    modifier.update_event(state, Event(type_=EventType.CALIBRATION_END))
+
+    if not ignore_mtp:
+        with pytest.raises(ValueError, match="both map to decoder layer 0"):
+            modifier.finalize(state)
+        return
+
+    modifier.finalize(state)
+    assert model._moe_sparsity_config.num_experts == [4, 4]
+    assert model.mtp.layers[0].experts.num_experts == 8
+
+
 # ---------------------------------------------------------------------------
 # Tests: sequential memory estimates
 # ---------------------------------------------------------------------------
