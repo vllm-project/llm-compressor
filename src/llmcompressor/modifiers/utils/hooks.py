@@ -118,6 +118,7 @@ class HooksMixin(BaseModel):
         """
         if handles is None:
             handles = self._hooks
+        handles = set(handles)
 
         for hook in handles:
             hook.remove()
