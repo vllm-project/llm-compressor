@@ -173,7 +173,7 @@ class SequentialPipeline(CalibrationPipeline):
                 )
             _logger.info(
                 f"Packing calibration samples into {len(dataloader)} batches of at "
-                f"most {token_budget} tokens"
+                f"most {batch_sampler.token_budget} tokens"
             )
 
         # prepare intermediates cache

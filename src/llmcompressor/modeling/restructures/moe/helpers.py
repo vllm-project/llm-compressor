@@ -137,6 +137,10 @@ DEFAULT_SCORE_FUNCTION_BY_MODEL_TYPE = {
     # for the same reason as the GLM pair above.
     "qwen3_5_moe": "softmax",
     "qwen3_5_moe_text": "softmax",
+    # qwen4_moe routes like qwen3_5_moe and also leaves the activation out of its
+    # config
+    "qwen4_moe": "softmax",
+    "qwen4_moe_text": "softmax",
 }
 
 
