@@ -408,6 +408,16 @@ AWQ_MAPPING_REGISTRY: dict[str, list[AWQMapping]] = {
     "Qwen2MoeForCausalLM": _moe_default_mappings,
     "Qwen3ForCausalLM": default_mappings,
     "Qwen3MoeForCausalLM": _moe_default_mappings,
+    # Qwen4 models replace input_layernorm and post_attention_layernorm with
+    # nonlinear Hyper-Connections (attn_hyper_connection / mlp_hyper_connection),
+    # so only projection-to-projection mappings (v_proj -> o_proj on full-attention
+    # layers, up_proj -> down_proj on dense MLPs and MoE/shared experts) apply.
+    "Qwen4ForCausalLM": _exaone4_mappings,
+    "Qwen4ForConditionalGeneration": _exaone4_mappings,
+    "Qwen4MoeForCausalLM": _exaone4_mappings,
+    "Qwen4MoeForConditionalGeneration": _exaone4_mappings,
+    "Qwen4ExpForCausalLM": _exaone4_mappings,
+    "Qwen4ExpForConditionalGeneration": _exaone4_mappings,
     "SeedOssForCausalLM": default_mappings,
     "Ernie4_5_MoeForCausalLM": default_mappings,
 }
