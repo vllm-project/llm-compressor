@@ -41,6 +41,7 @@ from compressed_tensors.utils.binary_search import (
 from loguru import logger
 from torch.fx import Node
 from torch.nn import Module
+from torch.utils._python_dispatch import TorchDispatchMode
 from transformers import PreTrainedModel
 from transformers.configuration_utils import PretrainedConfig
 
@@ -188,6 +189,27 @@ def _stubbed_sdpa():
         F.scaled_dot_product_attention = real
 
 
+class _OpLimit(TorchDispatchMode):
+    """
+    Raise once more than `limit` ops have been dispatched, so that profiling a module
+    which loops in python over the token dimension fails quickly
+    """
+
+    def __init__(self, limit: int):
+        super().__init__()
+        self.limit = limit
+        self.count = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        self.count += 1
+        if self.count > self.limit:
+            raise RuntimeError(
+                f"Profiling dispatched more than {self.limit} ops, which suggests "
+                "that the module loops over the token dimension"
+            )
+        return func(*args, **(kwargs or {}))
+
+
 @contextlib.contextmanager
 def _blocked_triton_launches():
     """
@@ -298,6 +320,12 @@ def _meta_module_inputs(
 # materializes a `[*, heads, tokens, tokens]` score matrix, whose quadratic
 # growth scaling cannot capture, so it falls back to analytic estimates instead
 _PROFILE_TOKEN_CAP = 1 << 22
+
+# A single module forward dispatches at most a few thousand ops. Far more means the
+# module loops in python over the token dimension (ex. the torch fallbacks of linear
+# attention kernels, which iterate over chunks), which would take hours on the meta
+# tensors used for profiling. Such profiles are abandoned for analytic estimates
+_PROFILE_OP_LIMIT = 100_000
 
 
 def _profile_module_scratch(
@@ -410,7 +438,7 @@ def _run_module_profile(model: Module, module: Module, num_tokens: int) -> int |
         # `catch_exception=True` prints caught tracebacks to stderr; the
         # warning below is the only notification we want
         with contextlib.redirect_stderr(io.StringIO()):
-            with profiler:
+            with profiler, _OpLimit(_PROFILE_OP_LIMIT):
                 module(**inputs)
 
     if profiler.exception is not None:

@@ -1,6 +1,7 @@
 """
 Tests for meta-tensor memory profiling in the sequential pipeline's planner:
-blocking triton launches on meta tensors, caching profiles (including failures)
+blocking triton launches on meta tensors, abandoning profiles of modules which loop
+over tokens, caching profiles (including failures)
 across token budgets, and estimating linearized experts as a unit.
 """
 
@@ -127,3 +128,20 @@ def test_linear_experts_scratch_does_not_scale_with_num_experts():
     assert estimates[4] == estimates[16] > 0
     # at least the output accumulator and gathered inputs
     assert estimates[4] >= 2 * num_tokens * 64 * torch.bfloat16.itemsize
+
+
+@pytest.mark.unit
+def test_profiles_which_loop_over_tokens_are_abandoned():
+    # ex. the torch fallback of a chunked linear attention kernel
+    class TokenLoop(torch.nn.Module):
+        def forward(self, hidden_states):
+            output = torch.zeros_like(hidden_states)
+            for index in range(hidden_states.shape[1]):
+                output[:, index] = hidden_states[:, index] * 2
+            return output
+
+    model = _model_with_config(_llama_config())
+    with patch.object(memory, "_PROFILE_OP_LIMIT", 1_000):
+        assert memory._run_module_profile(model, TokenLoop(), 10_000) is None
+        # modules within the limit are still profiled
+        assert memory._run_module_profile(model, TokenLoop(), 16) is not None
