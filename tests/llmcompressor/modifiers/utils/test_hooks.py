@@ -85,6 +85,19 @@ def test_remove_hooks_parameterized():
     assert mod_a.hook_called and mod_b.hook_called
 
 
+def test_remove_hooks_list():
+    model = DummyModel()
+
+    mod_a = ModA()
+    hooks = [mod_a.register_hook(model.linear1, mod_a.hook, "forward")]
+    mod_a.remove_hooks(hooks)
+
+    assert len(mod_a._hooks) == 0
+
+    model(model.dummy_inputs)
+    assert not mod_a.hook_called
+
+
 def test_disable_hooks():
     model = DummyModel()
 
