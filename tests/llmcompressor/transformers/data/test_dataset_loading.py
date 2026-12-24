@@ -1,5 +1,5 @@
 import pytest
-from datasets import Dataset, IterableDataset, load_dataset
+from datasets import Dataset, DatasetDict, IterableDataset, load_dataset
 from transformers import AutoProcessor
 
 from llmcompressor.args import DatasetArguments
@@ -60,11 +60,16 @@ def test_concatenation_tokenization(tiny_llama_tokenizer):
 
 
 @pytest.mark.unit
-def test_concatenation_raises_on_empty_result(tiny_llama_tokenizer):
+@pytest.mark.parametrize(
+    "wrap",
+    [lambda dataset: dataset, lambda dataset: DatasetDict({"train": dataset})],
+    ids=["dataset", "dataset_dict"],
+)
+def test_concatenation_raises_on_empty_result(tiny_llama_tokenizer, wrap):
     # Without max_seq_length, rows are packed into chunks of model_max_length tokens
     # and the remainder is dropped. These rows cannot fill one chunk.
     dataset_args = DatasetArguments(
-        dataset=Dataset.from_dict({"text": ["hello world"] * 20}),
+        dataset=wrap(Dataset.from_dict({"text": ["hello world"] * 20})),
         concatenate_data=True,
     )
     manager = TextGenerationDataset.load_from_registry(
