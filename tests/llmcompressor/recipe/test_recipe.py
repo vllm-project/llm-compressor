@@ -367,3 +367,11 @@ def test_serialization_keeps_modifiers_of_the_same_type():
         "FP8_DYNAMIC",
         "W8A8",
     ]
+    # the repeated type starts a new numbered group, which becomes the
+    # group of the modifiers in it when the recipe is loaded again
+    assert [modifier.group for modifier in reloaded] == [
+        "default",
+        "default_1",
+        "default_2",
+        "default_2",
+    ]

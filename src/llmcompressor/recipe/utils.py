@@ -70,7 +70,9 @@ def get_yaml_serializable_dict(modifiers: list[Modifier], stage: str) -> dict[st
     key of the modifier in the group. When a type repeats within a group, the
     repeated modifier and the ones after it are written to a new numbered group
     (e.g. `default_1_modifiers`), so that no modifier is lost and the order is
-    kept when the recipe is loaded again.
+    kept when the recipe is loaded again. The `group` of a modifier is not
+    written, so on load it is taken from the group name: the modifiers moved to
+    `default_1_modifiers` come back with `group="default_1"`.
 
     :param modifiers: A list of dictionaries where each dictionary
         holds all information about a modifier
