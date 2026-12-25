@@ -8,6 +8,37 @@ from compressed_tensors.quantization import (
 )
 
 from llmcompressor.modifiers.experimental.lutb.gptq import GPTQLutBModifier
+from llmcompressor.modifiers.experimental.lutb.quantize import quantize_weight_lut_b
+
+
+@pytest.mark.parametrize("preset_name", ["LUTB", "LUTB_BLOCK32"])
+def test_gptq_lutb_scale_boundaries(preset_name, monkeypatch):
+    from llmcompressor.modifiers.experimental.lutb.observers import codebook_fitting
+
+    # Saturate at the last center so each scale or codebook change is visible.
+    module = torch.nn.Linear(128, 8, bias=False)
+    module.weight.data.fill_(32)
+    args = preset_name_to_scheme(preset_name, ["Linear"]).weights
+    centers = torch.arange(8, dtype=torch.float32).repeat(1, 2, 1)
+    centers[:, 1] *= 2
+    expected = centers[..., -1].repeat_interleave(64, dim=1).repeat(8, 1)
+    if preset_name == "LUTB_BLOCK32":
+        scales = torch.tensor([127, 128], dtype=torch.uint8).repeat(1, 2, 8)
+        expected[:, 32:64] *= 2
+        expected[:, 96:] *= 2
+    else:
+        scales = torch.full((1, 2), 127, dtype=torch.uint8)
+
+    monkeypatch.setattr(
+        codebook_fitting, "fit_lut_b_codebook", lambda *a, **kw: (centers, scales)
+    )
+    # A diagonal Hessian isolates the column choices. GPTQ blocks straddle
+    # scale boundaries and start inside a previously visited scale block.
+    _, params, fallback = quantize_weight_lut_b(
+        module, args, torch.eye(128), blocksize=48
+    )
+    assert not fallback
+    assert torch.equal(params["weight"], expected)
 
 
 @pytest.mark.parametrize(
