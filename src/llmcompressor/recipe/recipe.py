@@ -89,7 +89,7 @@ class Recipe(BaseModel):
     def create_instance(
         cls,
         path_or_modifiers: Union[
-            str, Modifier, list[Modifier | list[Modifier]], "Recipe"
+            str, os.PathLike, Modifier, list[Modifier | list[Modifier]], "Recipe"
         ],
         modifier_group_name: str | None = None,
         target_stage: str | None = None,
@@ -126,6 +126,9 @@ class Recipe(BaseModel):
         if isinstance(path_or_modifiers, Recipe):
             # already a recipe
             return path_or_modifiers
+
+        if isinstance(path_or_modifiers, os.PathLike):
+            path_or_modifiers = os.fspath(path_or_modifiers)
 
         if isinstance(path_or_modifiers, (Modifier, list)):
             return cls.from_modifiers(
