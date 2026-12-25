@@ -882,9 +882,29 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
             # Already uniform, no padding needed
             return captured_inputs, None
 
+        token_masks = [
+            self._mask_for_loss(kwargs.get("attention_mask"))
+            for _, kwargs in captured_inputs
+        ]
+        float_token_masks = [
+            m
+            for (args, _), m, seq_len in zip(captured_inputs, token_masks, seq_lens)
+            if isinstance(m, torch.Tensor)
+            and m.is_floating_point()
+            and m.shape in ((seq_len,), (1, seq_len), (args[0].shape[0], seq_len))
+        ]
+        # Infer additive vs binary across the batch so an all-valid additive
+        # float mask (all zeros) is not treated as all-pad.
+        additive_token_mask = bool(float_token_masks) and (
+            any(bool((m < 0).any()) for m in float_token_masks)
+            or not any(bool((m > 0).any()) for m in float_token_masks)
+        )
+
         padded_inputs = []
         attention_masks = []
-        for (args, kwargs), seq_len in zip(captured_inputs, seq_lens):
+        for (args, kwargs), mask, seq_len in zip(
+            captured_inputs, token_masks, seq_lens
+        ):
             padded_args = tuple(
                 self._pad_seq_dims(arg, seq_len, max_seq, 0.0) for arg in args
             )
@@ -895,7 +915,10 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
                     padded_kwargs[key] = value
                 elif key == "attention_mask":
                     padded_kwargs[key] = self._pad_attention_mask(
-                        value, seq_len, max_seq
+                        value,
+                        seq_len,
+                        max_seq,
+                        additive_token_mask=additive_token_mask,
                     )
                 else:
                     padded_kwargs[key] = self._pad_seq_dims(
@@ -907,14 +930,13 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
             # between tokens, not which queries should contribute to the loss.
             batch_size = args[0].shape[0]
             validity = args[0].new_zeros((batch_size, max_seq), dtype=torch.long)
-            mask = self._mask_for_loss(kwargs.get("attention_mask"))
             if isinstance(mask, torch.Tensor) and mask.shape in (
                 (seq_len,),
                 (1, seq_len),
                 (batch_size, seq_len),
             ):
                 if mask.is_floating_point():
-                    if (mask < 0).any():
+                    if additive_token_mask:
                         validity[:, :seq_len] = (mask >= 0).long()
                     else:
                         validity[:, :seq_len] = (mask > 0.5).long()
@@ -927,7 +949,13 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
         return padded_inputs, attention_masks
 
     @staticmethod
-    def _pad_attention_mask(mask: Any, seq_len: int, max_seq: int) -> Any:
+    def _pad_attention_mask(
+        mask: Any,
+        seq_len: int,
+        max_seq: int,
+        *,
+        additive_token_mask: bool = False,
+    ) -> Any:
         """
         Right-pad a captured attention mask to ``max_seq`` along its sequence dims.
 
@@ -944,7 +972,9 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
             if not isinstance(x, torch.Tensor) or x.ndim == 0:
                 return x
 
-            additive = x.is_floating_point() and (x.ndim >= 3 or bool((x < 0).any()))
+            additive = x.is_floating_point() and (
+                x.ndim >= 3 or additive_token_mask or bool((x < 0).any())
+            )
             if x.ndim >= 3 and x.shape[-2] == seq_len:
                 pad_val = 0.0 if additive else (True if x.dtype == torch.bool else 1)
                 x = F.pad(x, (0, 0, 0, pad), value=pad_val)

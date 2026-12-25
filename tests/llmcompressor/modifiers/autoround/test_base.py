@@ -706,17 +706,37 @@ def test_pad_captured_inputs_hybrid_token_mask():
 def test_pad_captured_inputs_additive_float_token_mask():
     modifier = AutoRoundModifier()
     short = torch.tensor([[0.0, -torch.inf], [-10000.0, 0.0]], dtype=torch.float32)
-    long = torch.tensor([[0.0, 0.0, -torch.inf]], dtype=torch.float32)
+    all_valid_short = torch.zeros((1, 2), dtype=torch.float32)
+    all_valid_long = torch.zeros((1, 3), dtype=torch.float32)
     inputs = [
         ((torch.ones(2, 2, 8),), {"attention_mask": short}),
-        ((torch.ones(1, 3, 8),), {"attention_mask": long}),
+        ((torch.ones(1, 2, 8),), {"attention_mask": all_valid_short}),
+        ((torch.ones(1, 3, 8),), {"attention_mask": all_valid_long}),
     ]
     padded, validity = modifier._pad_captured_inputs(inputs)
 
     assert validity[0].tolist() == [[1, 0, 0], [0, 1, 0]]
     assert validity[1].tolist() == [[1, 1, 0]]
+    assert validity[2].tolist() == [[1, 1, 1]]
     assert (
         padded[0][1]["attention_mask"][:, 2] == torch.finfo(torch.float32).min
+    ).all()
+    assert (
+        padded[1][1]["attention_mask"][:, 2] == torch.finfo(torch.float32).min
+    ).all()
+
+    # All-valid additive captures with no negative entries anywhere in the batch.
+    unpadded_additive = [
+        ((torch.ones(1, 2, 8),), {"attention_mask": all_valid_short}),
+        ((torch.ones(1, 3, 8),), {"attention_mask": all_valid_long}),
+    ]
+    padded_unpadded, validity_unpadded = modifier._pad_captured_inputs(
+        unpadded_additive
+    )
+    assert validity_unpadded[0].tolist() == [[1, 1, 0]]
+    assert validity_unpadded[1].tolist() == [[1, 1, 1]]
+    assert (
+        padded_unpadded[0][1]["attention_mask"][:, 2] == torch.finfo(torch.float32).min
     ).all()
 
 
