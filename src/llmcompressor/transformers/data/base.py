@@ -14,7 +14,7 @@ from inspect import _ParameterKind as Kind
 from typing import Any, Callable
 
 from compressed_tensors.registry import RegistryMixin
-from datasets import Dataset, IterableDataset
+from datasets import Dataset, DatasetDict, IterableDataset
 from datasets.formatting.formatting import LazyRow
 from loguru import logger
 from transformers import ProcessorMixin
@@ -192,6 +192,15 @@ class TextGenerationDataset(RegistryMixin):
                 load_from_cache_file=not self.dataset_args.overwrite_cache,
                 desc="Concatenating data",
             )
+            # A streaming dataset has no length. When it is empty, `self.map` above
+            # already fails while resolving features from its first row.
+            if _has_no_rows(dataset):
+                raise ValueError(
+                    "`concatenate_data=True` produced an empty dataset: tokenized "
+                    f"samples are packed into chunks of {self.max_seq_length} tokens "
+                    "and leftover tokens that cannot fill a chunk are dropped. Set "
+                    "`max_seq_length` to a smaller value."
+                )
             logger.debug(f"Model kwargs after concatenating: {get_columns(dataset)}")
 
         if add_labels:
@@ -388,6 +397,14 @@ class TextGenerationDataset(RegistryMixin):
             dataset = dataset._resolve_features()
 
         return dataset
+
+
+def _has_no_rows(dataset: DatasetType) -> bool:
+    if isinstance(dataset, Dataset):
+        return len(dataset) == 0
+    if isinstance(dataset, DatasetDict):
+        return all(len(split) == 0 for split in dataset.values())
+    return False
 
 
 def get_columns(dataset: DatasetType) -> list[str]:
