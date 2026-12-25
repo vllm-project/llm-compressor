@@ -335,3 +335,43 @@ def test_recipe_yaml_returns_string_when_file_path_given(tmp_path):
 
     assert returned is not None
     assert returned == recipe_path.read_text(encoding="utf-8")
+
+
+def test_serialization_keeps_modifiers_of_the_same_type():
+    # two modifiers of one type in the same group must both survive a
+    # recipe.yaml round trip, in their original order
+    modifiers = [
+        QuantizationModifier(targets=["re:.*self_attn.*"], scheme="W4A16"),
+        QuantizationModifier(targets=["re:.*mlp.*"], scheme="FP8_DYNAMIC"),
+        QuantizationModifier(targets=["lm_head"], scheme="FP8_DYNAMIC"),
+        GPTQModifier(targets="Linear", scheme="W8A8", ignore=["lm_head"]),
+    ]
+    serialized_recipe = Recipe.from_modifiers(modifiers).yaml()
+
+    reloaded = Recipe.create_instance(serialized_recipe).modifiers
+    assert [type(modifier) for modifier in reloaded] == [
+        QuantizationModifier,
+        QuantizationModifier,
+        QuantizationModifier,
+        GPTQModifier,
+    ]
+    assert [modifier.targets for modifier in reloaded] == [
+        ["re:.*self_attn.*"],
+        ["re:.*mlp.*"],
+        ["lm_head"],
+        ["Linear"],
+    ]
+    assert [modifier.scheme for modifier in reloaded] == [
+        "W4A16",
+        "FP8_DYNAMIC",
+        "FP8_DYNAMIC",
+        "W8A8",
+    ]
+    # the repeated type starts a new numbered group, which becomes the
+    # group of the modifiers in it when the recipe is loaded again
+    assert [modifier.group for modifier in reloaded] == [
+        "default",
+        "default_1",
+        "default_2",
+        "default_2",
+    ]
