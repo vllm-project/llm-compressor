@@ -10,6 +10,7 @@ from auto_round.schemes import PRESET_SCHEMES as AR_PRESET_SCHEMES
 from auto_round.schemes import QuantizationScheme as ARQuantizationScheme
 from auto_round.utils import check_to_quantized
 from auto_round.wrapper import WrapperWALayer
+from compressed_tensors.compressors import NVFP4PackedCompressor
 from compressed_tensors.offload import get_execution_device, get_offloaded_device
 from compressed_tensors.offload.cache.base import OffloadCache
 from compressed_tensors.offload.module import offload_module, remove_module_offload
@@ -32,7 +33,6 @@ from llmcompressor.modifiers.autoround.utils import (
     get_local_gpu_group_size,
 )
 from llmcompressor.modifiers.quantization.calibration import apply_calibration_status
-from llmcompressor.modifiers.quantization.helpers import is_nvfp4
 from llmcompressor.modifiers.quantization.quantization import QuantizationMixin
 from llmcompressor.utils import targets_embeddings, untie_word_embeddings
 from llmcompressor.utils.dev import get_main_device
@@ -642,7 +642,9 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
                     if (
                         ar_param_name == "act_max"
                         and module_scheme is not None
-                        and is_nvfp4(module_scheme)
+                        and NVFP4PackedCompressor.can_compress(
+                            type(module), module_scheme
+                        )
                     ):
                         from auto_round.data_type.nvfp import (
                             FLOAT4_E2M1_MAX,
