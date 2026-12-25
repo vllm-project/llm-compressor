@@ -24,6 +24,17 @@ def test_explicit_opt_in():
     assert GPTQModifier(reuse_identical_hessians=True).reuse_identical_hessians
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float64])
+def test_reject_non_fp32_before_factorization(dtype, monkeypatch):
+    w, h, f = _inputs()
+    h = h.to(dtype)
+    before = h.clone()
+    monkeypatch.setattr(helpers, "factorize_hessian", pytest.fail)
+    assert not helpers._try_reuse_identical_hessians(w, h, 0.01, f)
+    assert torch.equal(h, before)
+    assert not f.any()
+
+
 def test_reuse_identical():
     w, h, f = _inputs()
     original = w.clone()

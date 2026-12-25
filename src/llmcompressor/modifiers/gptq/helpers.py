@@ -309,7 +309,11 @@ def _try_reuse_identical_hessians(
 ) -> bool:
     """Try a batched prefix in place. The untouched tail is the rollback copy."""
     n = MIN_BATCHED_CHOLESKY_SIZE
-    if len(hessians) < 2 * n or not hessians.is_contiguous():
+    if (
+        hessians.dtype != torch.float32
+        or len(hessians) < 2 * n
+        or not hessians.is_contiguous()
+    ):
         return False
     bits = hessians.view(torch.int32)
     if not torch.equal(bits[1:], bits[:1].expand_as(bits[1:])):
