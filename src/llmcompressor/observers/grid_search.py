@@ -40,6 +40,19 @@ def _validate_grid_type(grid_type: str) -> None:
         )
 
 
+def _observed_ranges(
+    observed: torch.Tensor, expand: float, magnitude_normalization: bool
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    """Compute candidate bounds and the optional unexpanded group magnitude."""
+    minimum = torch.amin(observed, dim=(0, -1))
+    maximum = torch.amax(observed, dim=(0, -1))
+    group_absmax = None
+    if magnitude_normalization:
+        # Reuse the extrema before expansion, widening only one pair per group.
+        group_absmax = torch.maximum(minimum.float().abs(), maximum.float().abs())
+    return minimum * expand, maximum * expand, group_absmax
+
+
 # -----------------------------------------------------------------------------
 # Eager implementation
 # -----------------------------------------------------------------------------
@@ -69,8 +82,9 @@ def _grid_search_observer(
 
     _validate_grid_type(grid_type)
 
-    min_vals = torch.amin(observed, dim=(0, -1)) * expand
-    max_vals = torch.amax(observed, dim=(0, -1)) * expand
+    min_vals, max_vals, group_absmax = _observed_ranges(
+        observed, expand, magnitude_normalization
+    )
 
     # Round QDQ differences in the observed dtype, then compute powers and
     # accumulate scores in FP32. Packed and split paths differ only in reduction.
@@ -82,12 +96,8 @@ def _grid_search_observer(
     ):
         error_norm = torch.tensor(norm, dtype=observed.dtype).item()
 
-    group_absmax = None
-    if magnitude_normalization:
-        # Weight groups have shape (num_observations, *qparam_shape, group_size).
-        # Retain one scalar per qparam group rather than another full-size weight
-        # tensor; the error paths broadcast it over the group's elements.
-        group_absmax = observed.float().abs().amax(dim=(0, -1), keepdim=True)
+    if group_absmax is not None:
+        group_absmax = group_absmax.unsqueeze(0).unsqueeze(-1)
 
     best_error = torch.full(
         min_vals.shape,
@@ -241,8 +251,9 @@ def _grid_search_observer_triton(
 
     _validate_grid_type(grid_type)
 
-    min_val = torch.amin(observed, dim=(0, -1)) * expand
-    max_val = torch.amax(observed, dim=(0, -1)) * expand
+    min_val, max_val, group_absmax = _observed_ranges(
+        observed, expand, magnitude_normalization
+    )
     qparam_args = (
         args.model_copy(update={"scale_dtype": None})
         if args.scale_dtype is not None
@@ -262,8 +273,8 @@ def _grid_search_observer_triton(
         and args.num_bits == 8
         and not _is_fp8_supported(observed.device)
     )
-    if magnitude_normalization:
-        group_absmax = observed.float().abs().amax(dim=(0, -1)).reshape(-1).contiguous()
+    if group_absmax is not None:
+        group_absmax = group_absmax.reshape(-1).contiguous()
     else:
         group_absmax = observed.reshape(-1)[:num_qparams]
     has_importance = importance_weights is not None

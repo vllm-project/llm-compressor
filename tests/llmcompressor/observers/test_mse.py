@@ -12,9 +12,27 @@ from compressed_tensors.utils.impl_backend import ImplBackend
 from compressed_tensors.utils.triton import tl, triton
 
 from llmcompressor.observers import MovingAverageMSEObserver, Observer
+from llmcompressor.observers.grid_search import _observed_ranges
 from llmcompressor.observers.helpers import flatten_for_calibration
 from llmcompressor.observers.mse import MemorylessMSEObserver
 from llmcompressor.utils.triton_utils import quantize_dequantize
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+@pytest.mark.parametrize("normalize", [False, True])
+def test_observed_ranges_use_unexpanded_magnitudes(dtype, normalize):
+    # Different observations supply the largest positive and negative magnitudes.
+    observed = torch.tensor(
+        [[[-7, 1], [-2, 3], [0, 0]], [[-3, 4], [5, 8], [0, 0]]], dtype=dtype
+    )
+    lo, hi, magnitude = _observed_ranges(observed, 1.8, normalize)
+    assert torch.equal(lo, observed.amin(dim=(0, -1)) * 1.8)
+    assert torch.equal(hi, observed.amax(dim=(0, -1)) * 1.8)
+    if normalize:
+        assert magnitude.dtype == torch.float32
+        assert torch.equal(magnitude, observed.float().abs().amax(dim=(0, -1)))
+    else:
+        assert magnitude is None
 
 
 @pytest.mark.parametrize(
