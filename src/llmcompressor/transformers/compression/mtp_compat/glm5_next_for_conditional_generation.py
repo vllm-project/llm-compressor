@@ -6,52 +6,33 @@ the backbone decoder layers. Transformers' ``Glm5NextTextDecoderLayer`` builds
 ``attn_hc``/``ffn_hc`` unconditionally and its ``forward`` dereferences them,
 so the draft layer needs a dedicated no-HC subclass. The checkpoint keys also
 live under the VLM ``model.language_model.*`` prefix (not a text model's
-``model.*``), which ``GlmMoeDsaMtpModel`` does not handle. This adapter pins
-the draft layer class, the norm class, and the VLM prefix.
+``model.*``), which ``GlmMoeDsaMtpModel`` does not handle.
+
+Apart from the prefix, the draft follows the GLM-MoE-DSA layout, so this
+adapter reuses its config and checkpoint mappings and only pins the draft
+layer class, the norm class, and the VLM prefix.
 """
 
-from copy import deepcopy
-
 import torch.nn as nn
-from transformers import PretrainedConfig, PreTrainedModel
-from transformers.core_model_loading import PrefixChange, WeightRenaming
-from transformers.modeling_layers import MtpLayer, MtpModel
+from transformers import PreTrainedModel
+from transformers.core_model_loading import PrefixChange
+from transformers.modeling_layers import MtpLayer
 from transformers.models.glm5_next.modeling_glm5_next import (
-    Glm5NextTextAttention,
     Glm5NextTextDecoderLayer,
-    Glm5NextTextLinearAttention,
-    Glm5NextTextMLP,
-    Glm5NextTextMoE,
     Glm5NextTextRMSNorm,
 )
+
+from .glm_moe_dsa_for_causal_lm import GlmMoeDsaMtpModel
 
 
 class Glm5NextMtpDecoderLayer(Glm5NextTextDecoderLayer):
     """Glm5NextTextDecoderLayer minus the mHC hyper-connection streams."""
 
     def __init__(self, config, layer_idx):
-        # Do not call Glm5NextTextDecoderLayer.__init__: it constructs
-        # attn_hc/ffn_hc unconditionally (the draft layer has no such weights
-        # in the checkpoint). Reproduce the rest field-for-field.
-        nn.Module.__init__(self)
-        self.block_type = config.layer_types[layer_idx]
-        self.hidden_size = config.hidden_size
-        self.self_attn = (
-            Glm5NextTextLinearAttention(config, layer_idx)
-            if self.block_type == "linear_attention"
-            else Glm5NextTextAttention(config, layer_idx)
-        )
-        self.mlp = (
-            Glm5NextTextMoE(config)
-            if config.mlp_layer_types[layer_idx] == "sparse"
-            else Glm5NextTextMLP(config)
-        )
-        self.input_layernorm = Glm5NextTextRMSNorm(
-            config.hidden_size, config.rms_norm_eps
-        )
-        self.post_attention_layernorm = Glm5NextTextRMSNorm(
-            config.hidden_size, config.rms_norm_eps
-        )
+        super().__init__(config, layer_idx)
+        # The draft layer has no mHC hyper-connection weights in the checkpoint.
+        del self.attn_hc
+        del self.ffn_hc
 
     def forward(
         self,
@@ -69,24 +50,17 @@ class Glm5NextMtpDecoderLayer(Glm5NextTextDecoderLayer):
         # output directly to `hidden_states` before post-norm.
         residual = hidden_states
         hidden_states = self.input_layernorm(hidden_states)
-        if self.block_type == "linear_attention":
-            hidden_states = self.self_attn(
-                hidden_states=hidden_states,
-                cache_params=past_key_values,
-                attention_mask=attention_mask,
-                **kwargs,
-            )
-        else:
-            hidden_states, _, _ = self.self_attn(
-                hidden_states=hidden_states,
-                attention_mask=attention_mask,
-                position_ids=position_ids,
-                past_key_values=past_key_values,
-                use_cache=use_cache,
-                position_embeddings=position_embeddings,
-                prev_topk_indices=prev_topk_indices,
-                **kwargs,
-            )
+        # The draft layer always has DSA attention (see `get_mtp_config`).
+        hidden_states, _, _ = self.self_attn(
+            hidden_states=hidden_states,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            past_key_values=past_key_values,
+            use_cache=use_cache,
+            position_embeddings=position_embeddings,
+            prev_topk_indices=prev_topk_indices,
+            **kwargs,
+        )
         hidden_states = residual + hidden_states
         residual = hidden_states
         hidden_states = self.post_attention_layernorm(hidden_states)
@@ -94,39 +68,15 @@ class Glm5NextMtpDecoderLayer(Glm5NextTextDecoderLayer):
         return residual + hidden_states
 
 
-class Glm5NextMtpModel(MtpModel):
-    @staticmethod
-    def get_mtp_config(model: PreTrainedModel) -> PretrainedConfig:
-        text_config = model.config.get_text_config()
-        num_layers = getattr(text_config, "num_nextn_predict_layers", None)
-        if num_layers is None:
-            num_layers = getattr(text_config, "num_mtp_layers", None)
-        if num_layers != 1:
-            raise ValueError("GLM-5.3-Flash MTP requires one prediction layer")
-        config = deepcopy(text_config)
-        config.num_mtp_layers = config.num_hidden_layers = num_layers
-        # The draft layer is always MoE with its own DSA indexer, even though
-        # the backbone is hybrid KDA/DSA. first_k_dense_replace is a harmless
-        # no-op on Glm5Next (the field was removed from Glm5NextTextConfig).
-        config.first_k_dense_replace = 0
-        config.mlp_layer_types = ["sparse"]
-        config.layer_types = ["indexed_attention"]
-        config.indexer_types = ["full"]
-        return config
-
+class Glm5NextMtpModel(GlmMoeDsaMtpModel):
     @staticmethod
     def get_mtp_weight_conversions():
-        # Order matters: strip the VLM prefix before the anchored renamings
-        # match the now-prefix-free ``layers.0.mtp_block.*`` names.
+        # The renamings are those of GLM-MoE-DSA. Only the prefix differs: the
+        # draft keys of the VLM checkpoint carry the text model's prefix.
+        (_, *renamings) = GlmMoeDsaMtpModel.get_mtp_weight_conversions()
         return [
             PrefixChange(prefix_to_remove="model.language_model"),
-            WeightRenaming(r"^layers\.0\.mtp_block\.enorm\.", "layers.0.enorm."),
-            WeightRenaming(r"^layers\.0\.mtp_block\.hnorm\.", "layers.0.hnorm."),
-            WeightRenaming(r"^layers\.0\.mtp_block\.eh_proj\.", "layers.0.eh_proj."),
-            WeightRenaming(
-                r"^layers\.0\.mtp_block\.shared_head\.norm\.",
-                "layers.0.post_norm.",
-            ),
+            *renamings,
         ]
 
     def __init__(self, main_model: PreTrainedModel, num_mtp_layers: int):
@@ -171,11 +121,3 @@ class Glm5NextMtpModel(MtpModel):
         # `self.config.rope_parameters` raises AttributeError.
         self.has_per_layer_rope = False
         self.post_init()
-
-    def get_weight_conversions(self, main_model: PreTrainedModel):
-        num_hidden_layers = main_model.config.get_text_config().num_hidden_layers
-        return [
-            WeightRenaming(rf"layers\.{num_hidden_layers}\.", "layers.0.mtp_block."),
-            *self.get_mtp_weight_conversions(),
-            *main_model._weight_conversions,
-        ]
