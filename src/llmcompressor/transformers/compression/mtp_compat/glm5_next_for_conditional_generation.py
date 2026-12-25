@@ -73,11 +73,12 @@ class Glm5NextMtpModel(GlmMoeDsaMtpModel):
     def get_mtp_weight_conversions():
         # The renamings are those of GLM-MoE-DSA. Only the prefix differs: the
         # draft keys of the VLM checkpoint carry the text model's prefix.
-        (_, *renamings) = GlmMoeDsaMtpModel.get_mtp_weight_conversions()
-        return [
-            PrefixChange(prefix_to_remove="model.language_model"),
-            *renamings,
+        renamings = [
+            conversion
+            for conversion in GlmMoeDsaMtpModel.get_mtp_weight_conversions()
+            if not isinstance(conversion, PrefixChange)
         ]
+        return [PrefixChange(prefix_to_remove="model.language_model"), *renamings]
 
     def __init__(self, main_model: PreTrainedModel, num_mtp_layers: int):
         # Reimplement MtpModel.__init__ so we can pin the draft decoder layer
