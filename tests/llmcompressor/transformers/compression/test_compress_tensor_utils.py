@@ -9,6 +9,8 @@ from accelerate import dispatch_model
 from accelerate.accelerator import get_state_dict_offloaded_model
 from compressed_tensors.compressors.format import infer_model_format
 from compressed_tensors.distributed import is_source_process
+from compressed_tensors.offload import disable_onloading, set_onload_device
+from compressed_tensors.offload.cache import CPUCache
 from compressed_tensors.quantization import (
     QuantizationConfig,
     QuantizationStatus,
@@ -20,6 +22,7 @@ from transformers import AutoModelForCausalLM, LlamaConfig, LlamaForCausalLM
 from llmcompressor import oneshot
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.transformers.compression.compressed_tensors_utils import (
+    _retie_embeddings,
     modify_save_pretrained,
     suspend_distributed_timeout,
 )
@@ -191,6 +194,31 @@ def test_dense_save_removes_packed_weight_metadata(tmp_path):
     assert not any(
         key.endswith(("weight_packed", "weight_shape")) for key in saved_keys
     )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("equal", [True, False])
+def test_retie_cpu_embeddings_without_onloading(monkeypatch, equal):
+    config = LlamaConfig(
+        vocab_size=32, hidden_size=128, num_hidden_layers=0, tie_word_embeddings=False
+    )
+    model = LlamaForCausalLM(config)
+    embedding = model.get_input_embeddings()
+    head = model.get_output_embeddings()
+    head.weight = nn.Parameter(embedding.weight.detach().clone())
+    if not equal:
+        with torch.no_grad():
+            head.weight[0, 0] += 1
+    set_onload_device(model, "cpu")
+
+    def unexpected_onload(*args):
+        pytest.fail("Embedding comparison should use the CPU copies")
+
+    monkeypatch.setattr(CPUCache, "onload", unexpected_onload)
+    _retie_embeddings(model)
+    with disable_onloading():
+        assert (embedding.weight is head.weight) == equal
+    assert model.config.tie_word_embeddings == equal
 
 
 @pytest.mark.parametrize("offload", [False, True])
