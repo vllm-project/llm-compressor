@@ -21,6 +21,7 @@ V4_ATTN = "layers.3.attn"
 GDN = "model.language_model.layers.5.linear_attn"
 EXAONE_MLP = "transformer.h.6.mlp"
 BAILING_ATTN = "model.layers.7.attention"
+BERT_ATTN = "encoder.layer.8.attention.self"
 
 # fused groups of a checkpoint mixing the layer types that vLLM packs differently
 FUSED_GROUPS = [
@@ -34,6 +35,8 @@ FUSED_GROUPS = [
     [f"{MLA_ATTN}.{n}" for n in ("q_a_proj", "kv_a_proj_with_mqa", "g_proj")],
     # gemma 4 attention_k_eq_v layer
     [f"{K_EQ_V_ATTN}.q_proj", f"{K_EQ_V_ATTN}.k_proj"],
+    # bert and roberta attention
+    [f"{BERT_ATTN}.{n}" for n in ("query", "key", "value")],
     # qwen3.5 gated delta net
     [f"{GDN}.in_proj_qkv", f"{GDN}.in_proj_z"],
     [f"{GDN}.in_proj_b", f"{GDN}.in_proj_a"],
