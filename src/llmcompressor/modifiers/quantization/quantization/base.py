@@ -5,6 +5,8 @@ from compressed_tensors.distributed import (
     is_distributed,
 )
 from compressed_tensors.quantization.utils import is_module_quantized
+from compressed_tensors.utils import match_named_modules
+from pydantic import PrivateAttr
 
 from llmcompressor.core import Event, State
 from llmcompressor.modifiers import Modifier
@@ -60,6 +62,11 @@ class QuantizationModifier(Modifier, QuantizationMixin):
         and kv_cache_scheme != None, the quantization of kv cache will fail
     """
 
+    # modules this modifier is responsible for quantizing, which may be a subset of
+    # the quantized modules present in a shared sequential pipeline (other
+    # QuantizationModifiers may target the others)
+    _targeted_modules: set = PrivateAttr(default_factory=set)
+
     def on_initialize(self, state: State, **kwargs) -> bool:
         """
         Prepare to calibrate activations and weights
@@ -83,10 +90,23 @@ class QuantizationModifier(Modifier, QuantizationMixin):
         """Begin calibrating activations."""
         QuantizationMixin.start_calibration(self, state.model)
 
+        # other modifiers sharing the sequential pipeline may quantize modules
+        # which this modifier does not target
+        self._targeted_modules = set(
+            module
+            for _, module in match_named_modules(
+                state.model, self.resolved_targets, self.ignore
+            )
+        )
+
     def on_sequential_epoch_end(
         self, state: State, event: Event, modules: dict[str, torch.nn.Module], **kwargs
     ):
-        modules = [module for module in modules.values() if is_module_quantized(module)]
+        modules = [
+            module
+            for module in modules.values()
+            if module in self._targeted_modules and is_module_quantized(module)
+        ]
         self.sync_obs_act_stats(modules)
         update_qparams(modules, ACTIVATION_OBS)
 
