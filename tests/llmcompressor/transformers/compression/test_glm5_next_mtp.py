@@ -19,10 +19,13 @@ from torch import nn
 from llmcompressor import oneshot, reset_session
 from llmcompressor.core import Data, Event, EventType, State
 from llmcompressor.modifiers.quantization import QuantizationModifier
+from llmcompressor.modifiers.quantization.helpers import (
+    mark_not_calibrated,
+    not_calibrated_module_ids,
+)
 from llmcompressor.observers.imatrix import IMatrixMSEObserver
 from llmcompressor.observers.min_max import MemorylessMinMaxObserver
 from llmcompressor.observers.mse import MemorylessMSEObserver
-from llmcompressor.transformers.compression.mtp import is_mtp_module_name
 from llmcompressor.transformers.compression.mtp_compat import Glm5NextMtpModel
 from llmcompressor.utils import load_context
 from tests.testing_utils import match_target_names
@@ -66,18 +69,26 @@ def _text_config(**overrides):
 
 
 @pytest.mark.unit
-def test_is_mtp_module_name_matches_only_the_draft_subtree():
-    assert is_mtp_module_name("mtp")
-    assert is_mtp_module_name("mtp.layers.0.mtp_block.self_attn.q_proj")
-    assert not is_mtp_module_name("layers.0.mtp_block.self_attn")
-    assert not is_mtp_module_name("layers.mtp_block")
-    assert not is_mtp_module_name("model.mtp")
+def test_not_calibrated_modules_are_the_marked_subtree_only():
+    """Quantization tells modules apart by the mark, not by their names."""
+    model = _ModelWithDraft()
+    mark_not_calibrated(model.mtp)
+
+    marked = not_calibrated_module_ids()
+    assert id(model.mtp) in marked
+    assert id(model.mtp.layers[0]) in marked
+    assert id(model.layers[0]) not in marked
+    assert id(model.layers[1]) not in marked
+    # The same names in another model are not marked.
+    other = _ModelWithDraft()
+    assert id(other.mtp.layers[0]) not in marked
 
 
 @pytest.mark.unit
 def test_mtp_weights_use_a_data_free_observer_and_are_quantized():
     """The draft is never forwarded, so its weights must not depend on activations."""
     model = _ModelWithDraft()
+    mark_not_calibrated(model.mtp)
     weights = QuantizationArgs(
         num_bits=8, type="int", symmetric=True, strategy="tensor"
     )
@@ -114,6 +125,7 @@ def test_mtp_weights_use_a_data_free_observer_and_are_quantized():
 def test_mtp_weights_keep_an_observer_that_needs_no_calibration_data():
     """A data-free observer chosen for the weights works on the draft as it is."""
     model = _ModelWithDraft()
+    mark_not_calibrated(model.mtp)
     weights = QuantizationArgs(
         num_bits=8,
         type="int",
@@ -308,6 +320,13 @@ def test_oneshot_quantizes_the_glm5_next_mtp_draft(checkpoint, tmp_path, model_c
         )
     # Transformers alone does not build this draft; the adapter does.
     assert hasattr(model, "mtp")
+    # Loading marks the draft as never forwarded during calibration. The
+    # embedding and head that the draft shares with the backbone are not part
+    # of the mark.
+    marked = not_calibrated_module_ids()
+    assert id(model.mtp.layers[0].mtp_block) in marked
+    assert id(model.model.language_model.layers[0]) not in marked
+    assert id(model.lm_head) not in marked
 
     oneshot(
         model=model,

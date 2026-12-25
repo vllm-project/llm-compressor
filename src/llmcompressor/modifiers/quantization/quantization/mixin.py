@@ -40,9 +40,7 @@ from llmcompressor.modifiers.quantization.calibration import (
     calibrate_value_hook,
     freeze_module_quantization,
     initialize_observer,
-    observe,
     reset_quantization_status,
-    update_qparams,
 )
 from llmcompressor.modifiers.quantization.group_size_validation import (
     validate_group_size_divisibility,
@@ -50,11 +48,11 @@ from llmcompressor.modifiers.quantization.group_size_validation import (
 from llmcompressor.modifiers.quantization.helpers import (
     get_default_weight_observer,
     get_weight_observer_defaults,
+    not_calibrated_module_ids,
 )
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.observers import ACTIVATION_OBS, fuse_weight_observers
 from llmcompressor.observers.base import Observer
-from llmcompressor.transformers.compression.mtp import is_mtp_module_name
 from llmcompressor.utils import (
     targets_embeddings,
     untie_word_embeddings,
@@ -257,17 +255,18 @@ class QuantizationMixin(HooksMixin):
             untie_word_embeddings(model)
         warn_inference_mode_forwards(model)
 
+        # Calibration never forwards the subtrees marked by
+        # `mark_not_calibrated`, such as the MTP draft attached as `model.mtp`.
+        # A data-dependent weight observer (the default `imatrix_mse`) collects no
+        # activation statistics for their modules and produces a degenerate scale.
+        not_calibrated = not_calibrated_module_ids()
+
         for name, module in match_named_modules(
             model, self.resolved_targets, self.ignore
         ):
-            # MTP draft layers live in the ``model.mtp`` subtree, which the
-            # calibration pipelines never forward (the draft only runs in the
-            # training loss). A data-dependent weight observer (the default
-            # ``imatrix_mse``) therefore has no activation statistics for them
-            # and produces a degenerate scale. The MX scale itself is data-free
-            # (``generate_mx_scales`` uses only the weight block max), so force
-            # the draft's weight observer to ``memoryless_minmax``.
-            self._initialize_observers(module, force_datafree=is_mtp_module_name(name))
+            self._initialize_observers(
+                module, force_datafree=id(module) in not_calibrated
+            )
             self._calibration_hooks |= self._initialize_hooks(module)
             apply_calibration_status(module)
 
@@ -310,23 +309,25 @@ class QuantizationMixin(HooksMixin):
                 modules=remaining,
             )
 
-        # Persistent modules outside every subgraph (e.g. the model.mtp draft
-        # subtree) never get their weight observers passed to
-        # `on_sequential_epoch_end`, so they have no statistics at all (unlike
-        # `remaining` above, which has statistics but was never consumed). Their
-        # weight observers are data-free, so observe the weight directly here to
-        # compute a correct scale instead of leaving the uninitialized
-        # `torch.empty` scale in place.
-        unobserved = [
-            module
+        # Modules that calibration never forwards (see `mark_not_calibrated`),
+        # such as the MTP draft, have no statistics to consume above, so their
+        # data-free weight observers have not been used yet. Finish them through
+        # the regular path, which also splits them across ranks and broadcasts
+        # the resulting qparams in a distributed run.
+        not_calibrated = not_calibrated_module_ids()
+        unobserved = {
+            name: module
             for name, module in modules.items()
-            if is_mtp_module_name(name)
-            and (observer := getattr(module, "weight_observer", None)) is not None
-            and not observer.has_statistics
-        ]
+            if id(module) in not_calibrated
+            and getattr(module, "weight_observer", None) is not None
+            and not _has_observer_statistics(module)
+        }
         if unobserved:
-            observe(unobserved, "weight")
-            update_qparams(unobserved, "weight")
+            self.on_sequential_epoch_end(
+                active_session().state,
+                Event(type_=EventType.SEQUENTIAL_EPOCH_END),
+                modules=unobserved,
+            )
 
         for module in modules.values():
             freeze_module_quantization(module)  # remove observers

@@ -20,6 +20,8 @@ from safetensors import safe_open
 from transformers import AutoModelForCausalLM, PreTrainedModel
 from transformers.utils import SAFE_WEIGHTS_INDEX_NAME, SAFE_WEIGHTS_NAME, cached_file
 
+from llmcompressor.modifiers.quantization.helpers import mark_not_calibrated
+
 FALLBACK_EXAMPLE = "examples/model_free_ptq/glm_5_3_mxfp4.py"
 
 
@@ -134,18 +136,6 @@ def has_mtp_in_checkpoint(model: PreTrainedModel) -> bool:
     )
 
 
-def is_mtp_module_name(name: str) -> bool:
-    """Whether a module's qualified name is the attached MTP draft or inside it.
-
-    ``load_with_mtp_model`` registers the draft as ``model.mtp``, so every module
-    of the draft is named ``mtp`` or ``mtp.<...>``.
-
-    :param name: qualified module name, as yielded by ``named_modules``
-    :return: True if the module belongs to the MTP draft
-    """
-    return name == "mtp" or name.startswith("mtp.")
-
-
 def validate_mtp_copy_source(
     model: PreTrainedModel,
 ) -> tuple[dict[str, tuple[str, str | None]], list[str]] | None:
@@ -240,6 +230,10 @@ def load_with_mtp_model(
             if shared is not None and shared in backbone_modules:
                 model.mtp._modules.pop(name)
                 object.__setattr__(model.mtp, name, shared)
+        # Calibration never forwards the draft, which only runs in the training
+        # loss. Mark it so that quantization uses weight observers for it that
+        # work from the weights alone.
+        mark_not_calibrated(model.mtp)
         # MtpModel derives embeddings from the backbone, including copied ones.
         model._keys_to_ignore_on_save = set(model._keys_to_ignore_on_save or ()) | {
             "mtp.embed_tokens.weight"
