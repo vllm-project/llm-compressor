@@ -301,6 +301,46 @@ def apply_activation_ordering(
     return weights, hessians, weight_perm
 
 
+def _try_reuse_identical_hessians(
+    weights: torch.Tensor,
+    hessians: torch.Tensor,
+    percdamp: float,
+    used_rtn_fallback: torch.Tensor,
+) -> bool:
+    """Try a batched prefix in place. The untouched tail is the rollback copy."""
+    n = MIN_BATCHED_CHOLESKY_SIZE
+    if len(hessians) < 2 * n or not hessians.is_contiguous():
+        return False
+    bits = hessians.view(torch.int32)
+    if not torch.equal(bits[1:], bits[:1].expand_as(bits[1:])):
+        return False
+    first = hessians[0]
+    # The ordinary solver can write to weights only for dead columns.
+    if (
+        used_rtn_fallback.any()
+        or (first.diagonal() == 0).any()
+        or not first.isfinite().all()
+    ):
+        return False
+
+    # A singleton would switch to the per-item linear algebra path.
+    trial_flags = used_rtn_fallback[:n].clone()
+    accepted = False
+    try:
+        factorize_hessian(weights[:n], hessians[:n], percdamp, trial_flags)
+        accepted = (
+            not trial_flags.any()
+            and torch.equal(bits[1:n], bits[:1].expand_as(bits[1:n]))
+            and bool(first.isfinite().all())
+        )
+    finally:
+        if not accepted:
+            hessians[:n].copy_(hessians[n : n + 1])
+    if accepted:
+        hessians[n:].copy_(hessians[:1])
+    return accepted
+
+
 def factorize_hessian(
     weights: torch.Tensor,
     hessians: torch.Tensor,
