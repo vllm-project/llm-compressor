@@ -51,6 +51,15 @@ def test_override_defaults():
 
 
 @pytest.mark.unit
+def test_start_error_reports_start_value():
+    modifier = SmoothQuantModifier(start=1)
+    state = State(model=torch.nn.Linear(4, 4))
+
+    with pytest.raises(ValueError, match="Expected start to be None or -1, got 1"):
+        modifier.on_initialize(state)
+
+
+@pytest.mark.unit
 def test_moe_all_experts_smoothed():
     """
     Test that SmoothQuant smooths ALL experts in MoE models, not just expert.0.

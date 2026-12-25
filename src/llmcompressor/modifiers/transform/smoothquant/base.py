@@ -134,7 +134,7 @@ class SmoothQuantModifier(Modifier):
         if self.start and self.start != -1:
             raise ValueError(
                 f"{self.__class__.__name__} can only be applied during one-shot. "
-                f"Expected start to be None or -1, got {self.end}"
+                f"Expected start to be None or -1, got {self.start}"
             )
 
         if not hasattr(state, "data") or state.data.calib is None:
