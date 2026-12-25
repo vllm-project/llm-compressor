@@ -34,6 +34,11 @@ format, and integrates with Hugging Face models and checkpoints.
 | `docs/` | Documentation sources |
 | `tools/` | Developer tooling |
 
+## Tools
+
+- `tools/inspect_tensors.py` — print per-tensor name, shape, dtype, and share of checkpoint
+  size for a local safetensors model or a Hugging Face model stub, without downloading weights.
+
 ## Contributing
 
 LLM Compressor welcomes high-quality contributions regardless of how the code was
