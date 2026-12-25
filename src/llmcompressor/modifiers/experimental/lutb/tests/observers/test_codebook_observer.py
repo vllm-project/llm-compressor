@@ -51,7 +51,10 @@ def test_codebook_imatrix_observer_uses_collected_activation_importance():
 
     inputs = torch.randn(8, 64)
     inputs[:, :32] *= 10
-    module(inputs)
+    module(inputs[0])
+    module(inputs[1:])
+    assert observer._imatrix_count.item() == len(inputs)
+    torch.testing.assert_close(observer._imatrix_sum, inputs.square().sum(dim=0))
     observer(module.weight)
     qparams = observer.get_qparams()
     observer.detach(module)

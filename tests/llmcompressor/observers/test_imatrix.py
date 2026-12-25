@@ -71,18 +71,19 @@ def _make_observer(
 
 
 class TestActivationCollection:
-    def test_attach_collects_importance_on_observer(self):
+    @pytest.mark.parametrize("shape,tokens", [((2, 3, 8), 6), ((8,), 1)])
+    def test_attach_collects_importance_on_observer(self, shape, tokens):
         module = _make_linear(in_features=8, out_features=4)
         observer = _make_observer(module, strategy="channel")
 
-        x = torch.ones(2, 3, 8)
+        x = torch.ones(shape)
         x[..., 0] = 2.0
         module(x)
 
-        assert observer._imatrix_count.item() == 6
+        assert observer._imatrix_count.item() == tokens
         assert torch.allclose(
             observer._imatrix_sum,
-            torch.tensor([24.0, 6.0, 6.0, 6.0, 6.0, 6.0, 6.0, 6.0]),
+            torch.tensor([4.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]) * tokens,
         )
         assert not hasattr(module, "_imatrix_sum")
         assert not hasattr(module, "_imatrix_count")
