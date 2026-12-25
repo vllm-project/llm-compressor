@@ -10,7 +10,7 @@ from compressed_tensors.quantization.quant_args import QuantizationArgs
 from compressed_tensors.quantization.utils import calculate_qparams
 from compressed_tensors.utils import patch_attr
 from compressed_tensors.utils.impl_backend import ImplBackend
-from compressed_tensors.utils.triton import triton
+from compressed_tensors.utils.triton import tl, triton
 
 import llmcompressor.observers.grid_search as grid_search_module
 from llmcompressor.modifiers.utils.hooks import HooksMixin
@@ -18,6 +18,9 @@ from llmcompressor.observers.base import Observer
 from llmcompressor.observers.grid_search import _make_grid_points
 from llmcompressor.observers.helpers import flatten_for_calibration
 from llmcompressor.utils.dev import get_main_device
+from llmcompressor.utils.triton_utils import (
+    round_fp32_to_fp8_e4m3_without_native_cast,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -884,6 +887,73 @@ def test_imatrix_fp8_e4b15_matches_native(monkeypatch):
 
     assert torch.equal(native[0], e4b15[0])
     assert torch.equal(native[1], e4b15[1])
+
+
+@triton.jit
+def _round_fp8_without_native_cast_kernel(
+    values_ptr, out_ptr, num_values, BLOCK: tl.constexpr
+):
+    offsets = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    mask = offsets < num_values
+    values = tl.load(values_ptr + offsets, mask=mask, other=0.0)
+    rounded = round_fp32_to_fp8_e4m3_without_native_cast(values)
+    tl.store(out_ptr + offsets, rounded, mask=mask)
+
+
+@pytest.mark.skipif(
+    not torch.accelerator.is_available()
+    or torch.accelerator.current_accelerator().type != "cuda",
+    reason="requires CUDA Triton",
+)
+def test_fp8_rounding_without_native_cast_matches_torch():
+    """Every BF16 and FP16 value in the E4M3FN range rounds as torch does,
+    including halfway values, which must round to even."""
+    bits = torch.arange(-(2**15), 2**15, dtype=torch.int32).to(torch.int16)
+    values = torch.cat(
+        [bits.view(torch.bfloat16).float(), bits.view(torch.float16).float()]
+    )
+    values = values[torch.isfinite(values) & (values.abs() <= 448.0)]
+    values = values.to("cuda").contiguous()
+    result = torch.empty_like(values)
+    block = 1024
+    _round_fp8_without_native_cast_kernel[(triton.cdiv(values.numel(), block),)](
+        values, result, values.numel(), BLOCK=block
+    )
+    expected = values.to(torch.float8_e4m3fn).float()
+    assert torch.equal(result, expected)
+
+
+@pytest.mark.skipif(
+    not torch.accelerator.is_available()
+    or torch.accelerator.current_accelerator().type != "cuda",
+    reason="requires CUDA Triton",
+)
+@pytest.mark.parametrize("magnitude_normalization", [True, False])
+def test_fp8_grid_search_without_native_cast_matches_eager(
+    monkeypatch, magnitude_normalization
+):
+    """BF16 weights produce halfway values for FP8; the GPU search must round
+    them like the eager search to select the same grid points."""
+    args = QuantizationArgs(
+        num_bits=8,
+        type=QuantizationType.FLOAT,
+        symmetric=True,
+        strategy=QuantizationStrategy.CHANNEL,
+    )
+    torch.manual_seed(0)
+    weight = torch.randn(256, 1024, device="cuda", dtype=torch.bfloat16)
+    observed = flatten_for_calibration(weight, "weight", args)
+    search_args = (observed, args, 0.5, 0, 20.0, 2.8)
+    search_kwargs = {"magnitude_normalization": magnitude_normalization}
+
+    eager = ImplBackend.call("_grid_search_observer", *search_args, **search_kwargs)
+    monkeypatch.setattr(grid_search_module, "_is_fp8_supported", lambda device: False)
+    no_native_cast = ImplBackend.call(
+        "_grid_search_observer_triton", *search_args, **search_kwargs
+    )
+
+    assert torch.equal(eager[0], no_native_cast[0])
+    assert torch.equal(eager[1], no_native_cast[1])
 
 
 @pytest.mark.parametrize("device", ["cuda", "xpu"])

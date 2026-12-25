@@ -21,11 +21,11 @@ from llmcompressor.modeling.restructures import RestructureHandler
 from llmcompressor.modeling.restructures.decompression import DecompressionRestructure
 from llmcompressor.modeling.restructures.moe.linear_experts import LinearExperts2D
 from llmcompressor.modeling.restructures.moe.linearize import linearize_moe
-from llmcompressor.modeling.restructures.offload import (
-    onload_and_restructure_modules,
-)
 from llmcompressor.modifiers.gptq import GPTQModifier
 from llmcompressor.modifiers.quantization import QuantizationModifier
+from llmcompressor.pipelines.sequential.offload import (
+    onload_and_restructure_modules,
+)
 from llmcompressor.utils.helpers import DisableQuantization
 
 

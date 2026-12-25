@@ -2,8 +2,8 @@
 
 ``RestructureHandler`` owns pending real sources while modifiers initialize the
 live meta model. ``ModuleRestructure`` defines each conversion's lifecycle.
-Materialization and staging helpers live in :mod:`.offload`; MoE loading,
-linearization, and repacking live in :mod:`.moe`.
+Materialization and staging helpers live in ``llmcompressor.pipelines.sequential``;
+MoE loading, linearization, and repacking live in :mod:`.moe`.
 """
 
 from .base import ModuleRestructure
