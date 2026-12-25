@@ -3,7 +3,7 @@ requires = ["setuptools", "wheel", "setuptools_scm==8.2.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.mypy]
-files = "src/llmcompressor"
+files = ["src/llmcompressor", "src/llmcompressor_cli"]
 
 [tool.ruff]
 extend-exclude = ["env", "src/llmcompressor/transformers/tracing/", "src/llmcompressor/modeling/kimi_k3/", "src/llmcompressor/version.py"]
@@ -12,7 +12,7 @@ lint.select = ["E", "F", "W", "I"]
 lint.extend-ignore = ["E203", "W605"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["llmcompressor"]
+known-first-party = ["llmcompressor", "llmcompressor_cli"]
 
 [tool.pytest.ini_options]
 markers = [
