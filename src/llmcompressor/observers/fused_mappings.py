@@ -110,6 +110,10 @@ FUSED_MODULE_MAPPINGS: tuple[FusedMapping, ...] = (
     # DeepSeek sparse attention (DSA) indexer, e.g. DeepSeek V3.2 and GLM-5.
     # vLLM loads this unquantized
     FusedMapping("wk_weights_proj", ("wk", "weights_proj")),
+    # Qwen4 / Qwen4Exp per-layer embedding (PLE) key and value projections
+    # (vLLM models/qwen4_exp/{nvidia,amd}/model.py: kv_proj in
+    # packed_modules_mapping and _EXTRA_WEIGHTS_MAPPER)
+    FusedMapping("kv_proj", ("key_proj", "value_proj")),
 )
 
 FUSED_MODULE_NAMES: frozenset[str] = frozenset(
