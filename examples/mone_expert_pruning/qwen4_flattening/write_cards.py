@@ -88,9 +88,11 @@ Per-layer retained counts are recorded in `quantization_config.moe_sparsity_conf
 
 `MoNePruningModifier(sparsity={sparsity})`. Expert saliency is
 `S_j = ||std_tokens(f_j)||_2 * E_tokens[g_j * 1(j in top-k)]`, the product of expert `j`'s output
-fluctuation and its mean routing score. Statistics were gathered layer by layer with the sequential
-pipeline (`moe_calibrate_all_experts=False`, so experts only saw tokens routed to them), with each pruned
-layer's outputs propagated to the next layer.
+fluctuation and its mean routing score. Statistics were gathered with the sequential
+pipeline (`moe_calibrate_all_experts=False`, so experts only saw tokens routed to them) in two subgraphs of
+20 decoder layers each. Layers are pruned at the end of their subgraph, so the second subgraph was calibrated
+on the outputs of the pruned first subgraph, while layers within a subgraph saw the outputs of unpruned
+preceding layers.
 
 ## Calibration data
 
