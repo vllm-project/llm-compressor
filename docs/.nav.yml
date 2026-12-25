@@ -77,6 +77,9 @@ nav:
   - Open Research Hub:
     - research/index.md
     - research/*
+  - Citing Research:
+    - citing-research/index.md
+    - citing-research/*
   - Examples:
     - examples/README.md
     - examples/*
