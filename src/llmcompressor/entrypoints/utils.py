@@ -63,6 +63,8 @@ def pre_process(
         model_args.model = model
 
     # Initialize processor if dataset provided
+    if isinstance(model_args.processor, os.PathLike):
+        model_args.processor = os.fspath(model_args.processor)
     if isinstance(model_args.processor, (str, type(None))):
         try:
             model_args.processor = initialize_processor_from_path(
