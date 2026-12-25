@@ -525,3 +525,184 @@ def test_llama4_from_experts_accepts_text_config(device):
             not isinstance(module._parameters, OffloadCache)
             for module in converted.modules()
         )
+
+
+def _tiny_gpt_oss():
+    from transformers import GptOssConfig, GptOssForCausalLM
+
+    config = GptOssConfig(
+        hidden_size=64,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        num_local_experts=4,
+        num_experts_per_tok=2,
+        vocab_size=128,
+        layer_types=["full_attention"],
+    )
+    with skip_weights_initialize():
+        model = GptOssForCausalLM(config)
+
+    # distinct values, so any misplaced row or column is detected
+    experts = model.model.layers[0].mlp.experts
+    for param in (
+        experts.gate_up_proj,
+        experts.down_proj,
+        experts.gate_up_proj_bias,
+        experts.down_proj_bias,
+    ):
+        param.data = torch.randn_like(param, dtype=torch.float32)
+    reference = {
+        name: param.detach().clone() for name, param in experts.named_parameters()
+    }
+    return model, reference
+
+
+def _group_scale_like(weight: torch.Tensor) -> torch.Tensor:
+    # stand-in for a [out, in / 16] group scale, so its expected fused layout
+    # can be read off the reference weight
+    return weight[:, ::16].clone()
+
+
+@torch.no_grad()
+def test_repack_gpt_oss_int_quantized_matches_native_layout():
+    """Unpacked formats such as int-quantized keep their quantized values under
+    `weight`. They must still pack as compressed experts, in GPT-OSS's native
+    transposed layout with gate and up interleaved."""
+    model, ref = _tiny_gpt_oss()
+    linearize_moe(model)
+    lin = model.model.layers[0].mlp.experts
+    for i in range(lin.num_experts):
+        for proj in ("gate_proj", "up_proj", "down_proj"):
+            linear = getattr(lin[i], proj)
+            _mark_linear_compressed(
+                linear,
+                {
+                    "weight": linear.weight.detach().clone(),
+                    "weight_scale": _group_scale_like(linear.weight),
+                    "bias": linear.bias.detach().clone(),
+                },
+            )
+
+    repack_moe(model)
+    experts = model.model.layers[0].mlp.experts
+    assert isinstance(experts.gate_up_proj, CompressedFusedLinear)
+    assert isinstance(experts.down_proj, CompressedFusedLinear)
+
+    # [E, in, out] with gate/up interleaved on the last dim, like GptOssExperts
+    assert torch.equal(experts.gate_up_proj.weight, ref["gate_up_proj"])
+    assert torch.equal(experts.down_proj.weight, ref["down_proj"])
+    assert torch.equal(experts.gate_up_proj.weight_scale, ref["gate_up_proj"][:, ::16])
+    assert torch.equal(experts.down_proj.weight_scale, ref["down_proj"][:, ::16])
+    assert torch.equal(experts.gate_up_proj_bias, ref["gate_up_proj_bias"])
+    assert torch.equal(experts.down_proj_bias, ref["down_proj_bias"])
+
+    keys = set(experts.state_dict())
+    assert {
+        "gate_up_proj.weight",
+        "gate_up_proj.weight_scale",
+        "gate_up_proj_bias",
+        "down_proj.weight",
+        "down_proj.weight_scale",
+        "down_proj_bias",
+    } <= keys
+    assert not any(key.startswith("0.") for key in keys)
+
+
+@torch.no_grad()
+def test_repack_gpt_oss_fuses_frozen_qparams_in_native_layout():
+    model, ref = _tiny_gpt_oss()
+    linearize_moe(model)
+    lin = model.model.layers[0].mlp.experts
+    for i in range(lin.num_experts):
+        for proj in ("gate_proj", "up_proj", "down_proj"):
+            linear = getattr(lin[i], proj)
+            linear.quantization_status = QuantizationStatus.FROZEN
+            linear.weight_scale = torch.nn.Parameter(
+                _group_scale_like(linear.weight), requires_grad=False
+            )
+
+    repack_moe(model)
+    experts = model.model.layers[0].mlp.experts
+    assert torch.equal(experts.gate_up_proj, ref["gate_up_proj"])
+    assert torch.equal(experts.gate_up_proj_scale, ref["gate_up_proj"][:, ::16])
+    assert torch.equal(experts.down_proj_scale, ref["down_proj"][:, ::16])
+
+
+def test_repack_gpt_oss_rejects_packed_compressed_experts():
+    model, _ = _tiny_gpt_oss()
+    linearize_moe(model)
+    lin = model.model.layers[0].mlp.experts
+    for i in range(lin.num_experts):
+        for proj in ("gate_proj", "up_proj", "down_proj"):
+            linear = getattr(lin[i], proj)
+            out_features, in_features = linear.weight.shape
+            _mark_linear_compressed(
+                linear,
+                _nvfp4_like_state(
+                    torch.ones((out_features, in_features // 2), dtype=torch.uint8),
+                    torch.ones((out_features, in_features // 16)),
+                    1.0,
+                    1.0,
+                ),
+            )
+
+    with pytest.raises(NotImplementedError, match="transposed"):
+        repack_moe(model)
+
+
+@pytest.mark.parametrize("packed", [True, False])
+@torch.no_grad()
+def test_repack_kimi_k3_compressed_keeps_concatenated_layout(packed: bool):
+    """Only experts with their own layout hooks (GPT-OSS) are transposed or
+    interleaved. Kimi-K3 stores gate and up as halves of ``[E, 2I, H]``, even
+    though its linearized class declares ``is_concatenated = False``."""
+    from llmcompressor.modeling.kimi_k3.configuration_kimi_k3 import KimiLinearConfig
+    from llmcompressor.modeling.kimi_k3.modeling_kimi_linear import KimiLinearExperts
+    from llmcompressor.modeling.restructures.moe.kimi_linear import (
+        KimiLinearLinearExperts,
+    )
+
+    config = KimiLinearConfig(
+        vocab_size=128,
+        hidden_size=64,
+        intermediate_size=64,
+        moe_intermediate_size=16,
+        num_experts=4,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+    )
+    config.dtype = torch.float32
+    lin = KimiLinearLinearExperts(config)
+    lin._source_experts_cls = KimiLinearExperts
+    lin._source_config = config
+    num_experts = lin.num_experts
+    intermediate = lin.intermediate_size
+    hidden = lin[0].gate_proj.in_features
+    in_dim = hidden // 2 if packed else hidden
+    key = "weight_packed" if packed else "weight"
+    dtype = torch.uint8 if packed else torch.float32
+
+    def state(out_features, in_features, value):
+        return {
+            key: torch.full((out_features, in_features), value, dtype=dtype),
+            "weight_scale": torch.full((out_features, 1), float(value)),
+        }
+
+    for i in range(num_experts):
+        _mark_linear_compressed(lin[i].gate_proj, state(intermediate, in_dim, i + 1))
+        _mark_linear_compressed(lin[i].up_proj, state(intermediate, in_dim, i + 10))
+        _mark_linear_compressed(
+            lin[i].down_proj,
+            state(hidden, intermediate // 2 if packed else intermediate, i + 100),
+        )
+
+    fused = lin.to_experts_module()
+    gate_up = getattr(fused.gate_up_proj, key)
+    assert gate_up.shape == (num_experts, 2 * intermediate, in_dim)
+    for i in range(num_experts):
+        assert torch.all(gate_up[i, :intermediate] == i + 1)
+        assert torch.all(gate_up[i, intermediate:] == i + 10)
+    assert fused.gate_up_proj.weight_scale.shape == (num_experts, 2 * intermediate, 1)
