@@ -45,23 +45,51 @@ _q4.Qwen4MoeTextGatedDeltaNet.forward = _checked_gdn_forward
 _q4.Qwen4MoeTextNGramEmbedding.forward = _checked_ngram_forward
 
 # Qwen4 only supports sdpa/eager attention, whose indexed attention masks and indexer
-# scores take ~9 bytes per token^2 (39 GiB at 65,536 tokens), which memory planning
-# does not account for. Cap the planned token budget
+# scores take ~9 bytes per token^2 (22 GiB at 49,152 tokens), which memory planning
+# does not account for. Override the planned token budget with one chosen from
+# measured peak memory (55.6 GiB with 20 decoder layers per subgraph)
 from llmcompressor.datasets.utils import TokenBudgetSampler  # noqa: E402
 
-MAX_TOKENS_PER_BATCH = int(os.environ.get("MAX_TOKENS_PER_BATCH", 65_536))
+TOKENS_PER_BATCH = int(os.environ.get("TOKENS_PER_BATCH", 49_152))
 
 
 def _set_token_budget(self, value):
-    if value is not None and value > MAX_TOKENS_PER_BATCH:
-        print(f"Capping token budget of {value} to {MAX_TOKENS_PER_BATCH} tokens")
-        value = MAX_TOKENS_PER_BATCH
+    if value is not None and value != TOKENS_PER_BATCH:
+        print(f"Overriding token budget of {value} with {TOKENS_PER_BATCH} tokens")
+        value = TOKENS_PER_BATCH
     self.__dict__["_token_budget"] = value
 
 
 TokenBudgetSampler.token_budget = property(
     lambda self: self.__dict__.get("_token_budget"), _set_token_budget
 )
+
+# compressed-tensors dequantizes into the dtype of the quantization scales, which are
+# float32 in the quantized bases. Cast decompressed weights to the model dtype so
+# linearized experts are not held as dense float32 weights
+import torch  # noqa: E402
+from compressed_tensors.quantization import QuantizationStatus  # noqa: E402
+
+from llmcompressor.modeling.restructures.decompression import (  # noqa: E402
+    DecompressionRestructure,
+)
+
+_decompress = DecompressionRestructure._decompress
+
+
+def _decompress_to_bf16(module):
+    compressed = (
+        getattr(module, "quantization_status", None) == QuantizationStatus.COMPRESSED
+    )
+    _decompress(module)
+    weight = getattr(module, "weight", None)
+    if compressed and weight is not None and weight.dtype == torch.float32:
+        module.weight = torch.nn.Parameter(
+            weight.to(torch.bfloat16), requires_grad=weight.requires_grad
+        )
+
+
+DecompressionRestructure._decompress = staticmethod(_decompress_to_bf16)
 
 from datasets import load_from_disk  # noqa: E402
 from huggingface_hub import snapshot_download  # noqa: E402
@@ -93,7 +121,10 @@ model_cls = (
     else Qwen4MoeForCausalLM
 )
 with load_context(model_cls):
-    model = model_cls.from_pretrained(MODEL_ID, attn_implementation="sdpa")
+    # the configs only set a dtype on `text_config`, so loading would default to fp32
+    model = model_cls.from_pretrained(
+        MODEL_ID, dtype=torch.bfloat16, attn_implementation="sdpa"
+    )
 # the 41 GB n-gram embedding table is only used for lookups: keep it on CPU
 detach_ngram_tables(model, MODEL_ID)
 # standard tokenizers serialization of Qwen4's remote-code tokenizer
@@ -112,6 +143,8 @@ oneshot(
     num_calibration_samples=len(ds),
     shuffle_calibration_samples=False,  # best-fit decreasing packing
     moe_calibrate_all_experts=False,
+    # 20 of 40 decoder layers per subgraph: fewer, larger subgraphs calibrate faster
+    sequential_targets_per_subgraph=int(os.environ.get("TARGETS_PER_SUBGRAPH", 20)),
 )
 print("linear attention calls with sample boundaries:", _CALLS["linear_attn"])
 print("n-gram embedding calls with seq_idx:", _CALLS["ngram"])

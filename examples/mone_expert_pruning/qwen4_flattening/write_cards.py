@@ -107,9 +107,10 @@ it contains the whole conversation the model saw. No `loss_mask` was applied: ev
 the statistics. No sample was truncated (the longest is 32,744 tokens).
 
 Samples were packed with the flattening data collator (`data_collator="flattening"`): whole samples were
-concatenated into {batches} batches of at most {budget:,} tokens, with no padding or truncation. LLM
-Compressor's memory planner chose a budget of {planned:,} tokens for an A100 80GB, which was capped because
-Qwen4's sdpa attention materializes indexed attention masks that the planner does not account for.
+concatenated into {batches} batches of at most {budget:,} tokens, with no padding or truncation. Calibration
+ran 20 decoder layers per subgraph on an A100 80GB. The token budget was set from measured peak memory rather
+than LLM Compressor's memory planner (which chose {planned:,} tokens), since the planner does not account for
+the indexed attention masks that Qwen4's sdpa attention materializes.
 Sequence boundaries were passed to the model through `position_ids`, `cu_seq_lens` and `seq_idx`:
 indexed attention and Gated DeltaNet layers use `cu_seq_lens`, the PLE n-gram embeddings use `seq_idx`,
 and the Gated DeltaNet and PLE short convolutions were patched to be segment-aware, so no sample saw
@@ -129,7 +130,7 @@ Not yet evaluated.
 
 def read_log(tag: str, pct: int) -> dict:
     log = open(os.path.join(WORK_DIR, f"run_{tag}_mone{pct}.log")).read()
-    planned = int(re.search(r"Capping token budget of (\d+)", log)[1])
+    planned = int(re.search(r"Overriding token budget of (\d+)", log)[1])
     batches, budget = re.search(
         r"into (\d+) batches of at most (\d+) tokens", log
     ).groups()

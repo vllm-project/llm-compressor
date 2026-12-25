@@ -48,8 +48,15 @@ WORK_DIR=/path/to/storage PYTHON=python ./run_all.sh
   segment-aware depthwise convolution.
 - **Attention memory:** Qwen4 only supports sdpa and eager attention. Its indexed (sparse)
   attention builds dense `[tokens, tokens]` masks and indexer scores, about 9 bytes per token²
-  (39 GiB at 65,536 tokens). Memory planning doesn't account for these, so `run_mone.py` caps
-  the token budget at `MAX_TOKENS_PER_BATCH` (default 65,536).
+  (22 GiB at 49,152 tokens). Memory planning doesn't account for these.
+- **Subgraphs:** calibration onloads 20 decoder layers per subgraph (`TARGETS_PER_SUBGRAPH`),
+  so the 40 layers run in two subgraphs rather than one at a time. `run_mone.py` overrides
+  the planned token budget with `TOKENS_PER_BATCH` (default 49,152), chosen from measured
+  peak memory (55.6 GiB on an A100 80GB).
+- **dtype:** the configs only set `dtype` on `text_config`, so models are loaded with an
+  explicit `dtype=torch.bfloat16`; otherwise they load in fp32, doubling weight memory.
+  Decompressed quantized experts are cast to bf16 too, since compressed-tensors dequantizes
+  into the (float32) scale dtype.
 - **N-gram embedding table:** the PLE embedding is a single ~160M x 128 table (41 GB in bf16),
   which doesn't fit on the GPU alongside its decoder layer. `qwen4_cpu_ngram.py` keeps it in CPU
   memory for lookups and registers it again before saving.

@@ -23,7 +23,7 @@ calibrate() { # tag model processor name
       > "$WORK_DIR/run_$1_mone$pct.log" 2>&1 &
   done
   wait
-  grep -h "Capping\|Packing\|calls with\|DONE" "$WORK_DIR"/run_$1_mone*.log
+  grep -h "Overriding\|Packing\|calls with\|DONE" "$WORK_DIR"/run_$1_mone*.log
 }
 calibrate bf16 Qwen/Qwen4-35B-A3B Qwen/Qwen4-35B-A3B Qwen4-35B-A3B
 calibrate nvfp4 "$WORK_DIR/Qwen4-35B-A3B-NVFP4-nomtp" "$NVFP4" Qwen4-35B-A3B-NVFP4
