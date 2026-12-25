@@ -33,6 +33,7 @@ from llmcompressor.modeling.restructures.moe.linear_experts import ExpertMLP
 from llmcompressor.modifiers import Modifier
 from llmcompressor.modifiers.pruning.expert_sparsity.utils import (
     get_experts_router,
+    is_excluded_moe_layer,
     prune_moe_layer,
 )
 from llmcompressor.utils.dev import get_main_device
@@ -232,6 +233,8 @@ class ExpertPruningModifierBase(Modifier):
 
         # TODO: move to `on_sequential_epoch_start`
         for moe_name, moe in model.named_modules():
+            if is_excluded_moe_layer(moe_name):
+                continue
             experts, router = get_experts_router(moe_name, moe)
             if experts is None or router is None:
                 continue

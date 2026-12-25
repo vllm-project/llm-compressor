@@ -8,7 +8,10 @@ import pytest
 import torch
 
 from llmcompressor.modeling.restructures.moe.linear_experts import ExpertMLP
-from llmcompressor.modifiers.pruning.expert_sparsity.utils import prune_moe_layer
+from llmcompressor.modifiers.pruning.expert_sparsity.utils import (
+    is_excluded_moe_layer,
+    prune_moe_layer,
+)
 from tests.llmcompressor.modifiers.pruning.fake_moe import FakeMoEConfig, FakeMoEModel
 
 
@@ -63,3 +66,25 @@ def test_prune_moe_layer_resizes_correction_bias(bias_owner):
         bias_holder.e_score_correction_bias,
         torch.tensor(retained, dtype=torch.float32),
     )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "name",
+    [
+        "mtp",
+        "mtp_0",
+        "visual",
+        "visual_tower",
+        "vision",
+        "vision_tower",
+    ],
+)
+def test_excluded_moe_layer_matches_name_prefixes(name):
+    assert is_excluded_moe_layer(f"model.{name}.layers.0.mlp")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", ["layers", "language_model", "shared_expert"])
+def test_excluded_moe_layer_keeps_decoder_modules(name):
+    assert not is_excluded_moe_layer(f"model.{name}.layers.0.mlp")

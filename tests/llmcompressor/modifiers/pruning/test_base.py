@@ -16,6 +16,7 @@ import json
 
 import pytest
 import torch
+import torch.nn as nn
 from compressed_tensors.config import MoESparsityMethod
 from compressed_tensors.offload import offload_module
 from pydantic import PrivateAttr
@@ -30,10 +31,23 @@ from llmcompressor.modifiers.pruning import (
     REAPPruningModifier,
 )
 from tests.llmcompressor.modifiers.pruning.fake_moe import (
+    FakeMoEBlock,
     FakeMoEConfig,
     FakeMoEModel,
     make_state,
 )
+
+
+class _ExcludedMoEModel(FakeMoEModel):
+    """Decoder MoE layers plus an MTP head and a vision tower, each with their
+    own MoE layer. Neither the MTP head nor the vision tower runs in forward."""
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.mtp = nn.Module()
+        self.mtp.layers = nn.ModuleList([FakeMoEBlock(config)])
+        self.vision_tower = nn.Module()
+        self.vision_tower.layers = nn.ModuleList([FakeMoEBlock(config)])
 
 
 class _RecordingModifier(ExpertPruningModifierBase):
@@ -434,3 +448,33 @@ def test_ignored_layers_collect_stats_but_are_not_pruned():
 
     # ignored layers are marked as unpruned in the per-layer config
     assert model._moe_sparsity_config.num_experts == [4, None, 4]
+
+
+@pytest.mark.unit
+def test_mtp_and_vision_layer_moe_layers_are_excluded():
+    """MTP and vision tower MoE layers are not calibrated, pruned, or listed in
+    the decoder ``num_experts`` config."""
+    torch.manual_seed(42)
+    config = FakeMoEConfig(
+        num_experts=8, hidden_size=16, intermediate_size=32, num_hidden_layers=2
+    )
+    model = _ExcludedMoEModel(config)
+    modifier = _RecordingModifier(sparsity=0.5)
+    state = make_state(model)
+
+    modifier.initialize(state)
+    modifier.update_event(state, Event(type_=EventType.CALIBRATION_START))
+    assert sorted(modifier._moe_stats) == ["layers.0", "layers.1"]
+
+    with torch.no_grad():
+        model(torch.randn(2, 8, 16))
+
+    modifier.update_event(state, Event(type_=EventType.SEQUENTIAL_EPOCH_END))
+    modifier.update_event(state, Event(type_=EventType.CALIBRATION_END))
+    modifier.finalize(state)
+
+    # decoder layers are pruned; MTP and vision tower layers are untouched
+    assert [layer.experts.num_experts for layer in model.layers] == [4, 4]
+    assert model.mtp.layers[0].experts.num_experts == 8
+    assert model.vision_tower.layers[0].experts.num_experts == 8
+    assert model._moe_sparsity_config.num_experts == [4, 4]
