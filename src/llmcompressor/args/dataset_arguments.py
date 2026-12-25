@@ -353,7 +353,9 @@ class DatasetArguments(CustomDatasetArguments):
         metadata={
             "help": "When using the sequential pipeline, stage offloaded module "
             "tensors in pinned CPU memory before onloading them to the execution "
-            "device. Only moves weights. Default False."
+            "device. Only moves weights. Under DDP, only the source rank stages; "
+            "other ranks onload directly (from shared memory for CPU offload, or "
+            "from disk for disk offload). Default False."
         },
     )
     layerwise_decompression: bool = field(

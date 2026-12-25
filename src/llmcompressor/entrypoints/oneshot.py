@@ -599,7 +599,8 @@ def oneshot(
         and will be removed in a future release.
     :param stage_weights_in_pinned_memory: When using the sequential pipeline, stage
         offloaded module tensors in pinned CPU memory before onloading them to the
-        execution device. Default False.
+        execution device. Under DDP, only the source rank stages; other ranks onload
+        without a private staged copy. Default False.
     :param layerwise_decompression: Allow decompression of compressed-tensors modules
         during restructuring. If False, restructuring raises when a module still
         needs decompression. MoE linearization decompresses its own expert weights

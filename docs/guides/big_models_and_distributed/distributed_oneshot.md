@@ -1,6 +1,15 @@
 ## Distributed Oneshot ##
 LLM Compressor supports distributed oneshot to greatly speed up model calibration and compression. Each rank processes a disjoint partition of the calibration dataset (data-parallel calibration); modifiers then synchronize statistics across ranks so all ranks produce identical quantization parameters. For the GPTQ modifier, compression itself is also distributed: modules are assigned to ranks by a greedy bin-packing algorithm and the compressed weights are broadcast back. For more information on the design, see [[RFC] [Performance Refactor][Distributed] Sequential Onloading with Data-Parallel Calibration and Weight-Parallel Optimization](https://github.com/vllm-project/llm-compressor/issues/2180) as well as [[GPTQ][ddp] enabling DDP for GPTQ](https://github.com/vllm-project/llm-compressor/pull/2333).
 
+## Staging offloaded weights with DDP ##
+
+The sequential pipeline stages offloaded weights ahead of onloading, so that disk reads and host-to-device copies overlap with calibration compute. With DDP, only the source rank (rank 0) materializes the staged copy; other ranks do not allocate their own:
+
+- Disk offloading: rank 0 reads the file into (optionally pinned) CPU memory. Other ranks skip staging and read the file directly during onload, so they never hold a private staged copy of the weights.
+- CPU offloading: every rank already references the same shared-memory offload created at load time, so ranks onload directly from shared memory. `stage_weights_in_pinned_memory` copies into pinned memory on rank 0 only; other ranks keep the shared reference instead of duplicating the weights into private pinned buffers.
+
+Host memory usage for staged weights is therefore rank-local to the source rank rather than multiplied by world size. Non-source ranks issue the same number of disk reads as without staging; the page cache absorbs most of the duplicate reads when ranks onload the same subgraph concurrently.
+
 ## Usage ##
 In order to convert a script meant for single-threaded compression into one of distributed compression, please make the following changes:
 
