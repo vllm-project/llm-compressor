@@ -258,8 +258,11 @@ class LinearExperts2D(torch.nn.ModuleList):
     is_transposed: ClassVar[bool]
     has_bias: ClassVar[bool]
     has_gate: ClassVar[bool]
+    has_post_expert_norm: ClassVar[bool] = False
     _apply_gate: ClassVar[Callable[[torch.Tensor], torch.Tensor]]
     novices: torch.nn.Parameter | None
+    # set by `from_experts_module` when the source has a post-expert norm
+    post_expert_norm: torch.nn.Module
 
     # override when the generic gate_up_proj split does not fit the model
     expert_cls_with_gate: ClassVar[type[ExpertMLP]] = ExpertMLPWithGate
@@ -295,6 +298,10 @@ class LinearExperts2D(torch.nn.ModuleList):
         experts_cls_args["_apply_gate"] = getattr(
             experts_cls, "_apply_gate", _default_apply_gate
         )
+        if experts_cls_args.get("has_post_expert_norm", False):
+            experts_cls_args["_apply_post_expert_norm"] = getattr(
+                experts_cls, "_apply_post_expert_norm", _default_apply_post_expert_norm
+            )
 
         # reuse existing classes to avoid creating excessive types
         linear_experts_cls = type("LinearExperts2D", (cls,), experts_cls_args)
@@ -314,6 +321,13 @@ class LinearExperts2D(torch.nn.ModuleList):
         for index in range(self.num_experts):
             expert: ExpertMLP = self[index]
             expert.copy_from_experts_module(experts, index)
+
+        # per-expert norm applied to each expert's output before routing weights
+        if self.has_post_expert_norm:
+            source_norm = experts.post_expert_norm
+            with torch.device(construction_device), skip_weights_initialize():
+                self.post_expert_norm = type(source_norm)(config)
+            self.post_expert_norm.load_state_dict(source_norm.state_dict())
 
         # Needed by :meth:`to_experts_module` / ``repack_moe`` to restore the native
         # fused experts class and config (see issue #2699).
@@ -373,6 +387,10 @@ class LinearExperts2D(torch.nn.ModuleList):
             if self.has_bias:
                 for index in range(self.num_experts):
                     self[index].copy_bias_to_experts_module(fused, index)
+
+        # the post-expert norm is not quantized; reuse the (offloaded) module
+        if self.has_post_expert_norm:
+            fused.post_expert_norm = self.post_expert_norm
 
         # novices remain identical; skip the assignment for modules without
         # them, so e.g. REAP-pruned layers don't serialize an empty tensor
@@ -579,6 +597,9 @@ class LinearExperts2D(torch.nn.ModuleList):
                 expert_output = expert(hidden_states)[expert_tokens]
             else:
                 expert_output = expert(hidden_states[expert_tokens])
+            if self.has_post_expert_norm:
+                expert_ids = expert_tokens.new_full((count,), expert_index)
+                expert_output = self._apply_post_expert_norm(expert_output, expert_ids)
 
             expert_weights = top_k_weights[expert_tokens, expert_slots, None]
             weighted_output = expert_output * expert_weights
@@ -605,6 +626,15 @@ class LinearExperts2D(torch.nn.ModuleList):
             final_hidden_states += novice_weighted_output.to(final_hidden_states.dtype)
 
         return final_hidden_states
+
+
+def _default_apply_post_expert_norm(
+    self: LinearExperts2D, proj_out: torch.Tensor, expert_ids: torch.Tensor
+) -> torch.Tensor:
+    # deliberately not a classmethod: ``post_expert_norm`` is per-instance
+    # state, and this must bind as an instance method to match the
+    # ``_apply_post_expert_norm`` overrides lifted from source experts classes
+    return self.post_expert_norm(proj_out, expert_ids)
 
 
 def _narrowed_config(config: PreTrainedConfig, num_experts: int) -> PreTrainedConfig:
