@@ -215,6 +215,12 @@ def _async_offload_modules(
     async_writer: AsyncWriter,
     default: dict | None,
 ) -> None:
+    """Hand final subgraph tensors to the pipeline's offloading or saving path."""
     for name, module in modules.items():
-        settings = _get_offload_kwargs(name, module, offload_kwargs, default)
-        async_writer.offload(module, settings)
+        if async_writer.streaming_save:
+            async_writer.save(name, module)
+        else:
+            settings = _get_offload_kwargs(name, module, offload_kwargs, default)
+            async_writer.offload(module, settings)
+    if async_writer.streaming_save:
+        async_writer.finish_subgraph()

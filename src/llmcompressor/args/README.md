@@ -31,7 +31,9 @@ These input arguments can be overloaded into the function signature and will be 
 
 
 ## ModelArguments
-Handles model loading and saving. For example, `ModelArguments.model` can be a Hugging Face model identifier or an instance of `AutoModelForCausalLM`. The `save_compressed` flag is a boolean that determines whether the model is saved in compressed safetensors format to minimize disk usage.
+Handles model loading and saving. For example, `ModelArguments.model` can be a Hugging Face model identifier or an instance of `AutoModelForCausalLM`. The `save_compressed` flag is a boolean that determines whether the model is saved in compressed safetensors format to minimize disk usage. `streaming_save=True` writes checkpoint shards during the final sequential calibration pass, including execution through the basic or independent pipeline. That sequential pass requires `output_dir`, `save_compressed=True`, and `layerwise_compression=True`. By default, `max_shard_size="subgraph"` writes each completed subgraph as a separate shard. Set `max_shard_size` to a byte count or a string such as `"20GB"` to group tensors into size-limited shards; tensors larger than the limit are written whole. The basic pipeline treats the entire model as one subgraph. The pipeline stops its writer before session finalization; post-processing saves the metadata and publishes the checkpoint. Reload the checkpoint to reuse the model. Data-free execution keeps its ordinary offload and save behavior.
+
+`oneshot()` runs post-processing automatically. If calling `Oneshot.apply_recipe_modifiers()` directly, call `post_process()` afterward to finish publishing the streamed checkpoint.
 
 ## DataArguments
 Manages data loading and preprocessing. The dataset argument can specify a Hugging Face dataset stub or a local dataset compatible with [`load_dataset`](https://github.com/huggingface/datasets/blob/3a4e74a9ace62ecd5c9cde7dcb6bcabd65cc7857/src/datasets/load.py#L1905).

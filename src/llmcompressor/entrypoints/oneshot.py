@@ -363,6 +363,11 @@ class Oneshot:
                 calibration_dataloader,
                 session.state.dataset_args,
                 restructure_handler=restructure_handler,
+                streaming_save=self.model_args.streaming_save,
+                max_shard_size=self.model_args.max_shard_size,
+                output_dir=self.output_dir,
+                stage=self.recipe_args.stage,
+                save_compressed=self.model_args.save_compressed,
             )
 
         session.finalize()
@@ -504,6 +509,7 @@ def oneshot(
     # Miscellaneous arguments
     output_dir: str | None = None,
     log_dir: str | None = None,
+    max_shard_size: int | str = "subgraph",
     **kwargs,
 ) -> PreTrainedModel:
     """
@@ -526,6 +532,10 @@ def oneshot(
     :param trust_remote_code_model: Whether to allow for custom models to execute
         their own modeling files.
     :param save_compressed: Whether to compress quantized weights during save.
+    :param max_shard_size: For streaming saves, use "subgraph" (the default) to write
+        each completed subgraph as a shard, or a size in bytes or a string such as
+        "20GB" to group tensors into size-limited shards. A tensor larger than the
+        limit is written to a shard of its own.
     :param model_revision: The specific model version to use (can be branch name,
         tag, or commit id).
 
