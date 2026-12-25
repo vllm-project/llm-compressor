@@ -1,5 +1,5 @@
 # ruff: noqa: E501
-"""Write model cards for the six Qwen4-35B-A3B MoNe checkpoints.
+"""Write model cards for the finished Qwen4-35B-A3B MoNe checkpoints.
 
 Token budgets and batch counts are read from the calibration logs in $WORK_DIR.
 usage: COMMIT=<llm-compressor commit> SUFFIX=<MMDD> python write_cards.py
@@ -10,8 +10,8 @@ import re
 
 WORK_DIR = os.environ.get("WORK_DIR", "mone_qwen4")
 COMMIT = os.environ["COMMIT"]
-SUFFIX = os.environ.get("SUFFIX", "1224")
-DATE = os.environ.get("DATE", "2026-12-24")
+SUFFIX = os.environ.get("SUFFIX", "1225")
+DATE = os.environ.get("DATE", "2026-12-25")
 BRANCH = "kylesayrs/qwen4-mone-flattening-example"
 EXAMPLE = (
     f"https://github.com/vllm-project/llm-compressor/tree/{BRANCH}/"
@@ -140,6 +140,9 @@ def read_log(tag: str, pct: int) -> dict:
 for tag, variant in VARIANTS.items():
     for pct, sparsity, dropped, kept in ((20, "0.20", 51, 205), (25, "0.25", 64, 192)):
         out = os.path.join(WORK_DIR, variant["dir"], f"{variant['name']}-MoNe-{pct}")
+        if not os.path.exists(os.path.join(out, "model.safetensors.index.json")):
+            print("skipping unfinished", out)
+            continue
         card = CARD.format(
             pct=pct,
             sparsity=sparsity,

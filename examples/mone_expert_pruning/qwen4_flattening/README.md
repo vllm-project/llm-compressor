@@ -1,6 +1,6 @@
 # MoNe expert pruning of Qwen4-35B-A3B with flattened calibration
 
-These scripts produce the `RedHatAI/Qwen4-35B-A3B{,-NVFP4,-FP8}-MoNe-{20,25}-1224`
+These scripts produce the `RedHatAI/Qwen4-35B-A3B{,-NVFP4,-FP8}-MoNe-{20,25}-1225`
 checkpoints. They follow the [Qwen3.6 example](../qwen3_6_flattening): MoNe calibration with
 `data_collator="flattening"`, where whole samples are packed into token-budget batches without
 padding or truncation. Qwen4-specific changes are described below.
@@ -33,11 +33,12 @@ WORK_DIR=/path/to/storage PYTHON=python ./run_all.sh
 | `prepare_data.py` | RazorCal (all 2.22M tokens) + ~2.5M tokens of Qwen4 SWE-smith traces, last turn of each task |
 | `convert_fp8.py` | converts `Qwen/Qwen4-35B-A3B-FP8` to compressed-tensors, describing its FP8 n-gram embedding |
 | `make_nomtp_view.py` | a view without MTP for calibrating checkpoints with quantized MTP layers |
-| `run_mone.py` | MoNe calibration with the flattening collator and a capped token budget |
+| `run_mone.py` | MoNe calibration with the flattening collator, 20 layers per subgraph |
 | `repack_quantized_experts.py` | restores the original quantized experts (bit-exact) and every unmodified tensor |
 | `write_cards.py` | model cards, with token budgets read from the calibration logs |
+| `verify_upload.py` | checks uploaded repos against local files (sizes, SHA-256) |
 
-`verify_upload.py` and `hf_ct_experts_patch.py` are shared with the Qwen3.6 example.
+`hf_ct_experts_patch.py` is shared with the Qwen3.6 example.
 
 ## What is different for Qwen4
 
