@@ -24,7 +24,7 @@ with load_context():
         device_map="auto_offload",
         offload_folder="offload_folder",
     )
-tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
+    tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
 
 # Special tokens marking assistant response boundaries in the chat format:
 #   <|im_assistant|>assistant<|im_middle|>[content]<|im_end|>

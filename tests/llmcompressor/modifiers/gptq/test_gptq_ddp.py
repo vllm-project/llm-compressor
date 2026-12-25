@@ -108,7 +108,7 @@ def test_gptq_distributed_global_scale_writeback():
 
 
 @pytest.mark.parametrize("rank", [0, 1])
-def test_reduce_packs_gptq_sample_counts_by_owner_and_dtype(rank, monkeypatch):
+def test_reduce_packs_gptq_token_counts_by_owner_and_dtype(rank, monkeypatch):
     from llmcompressor.modifiers.gptq import base
 
     modifier = GPTQModifier()
@@ -118,9 +118,11 @@ def test_reduce_packs_gptq_sample_counts_by_owner_and_dtype(rank, monkeypatch):
         module: torch.full((4, 4), float(index + 1))
         for index, module in enumerate(modules)
     }
-    modifier._num_samples = {
+    # Masking can leave a module with no tokens on one or both ranks.
+    local_counts = (0, 2, 3, 0, 5)
+    modifier._num_tokens = {
         module: torch.tensor(
-            float(index + 1), dtype=torch.float64 if index == 4 else torch.float32
+            local_counts[index], dtype=torch.float64 if index == 4 else torch.float32
         )
         for index, module in enumerate(modules)
     }
@@ -134,9 +136,13 @@ def test_reduce_packs_gptq_sample_counts_by_owner_and_dtype(rank, monkeypatch):
 
     def wait_for_comms(pending):
         assert len(pending) == 8
-        for owner, tensor, _ in calls:
+        for owner, tensor, _ in calls[:5]:
             if owner == rank:
                 tensor.mul_(2)
+        peer_counts = ([4, 2], [0, 0], [3])
+        for (owner, tensor, _), peer in zip(calls[5:], peer_counts, strict=True):
+            if owner == rank:
+                tensor.add_(tensor.new_tensor(peer))
 
     monkeypatch.setattr(base.dist, "get_rank", lambda: rank)
     monkeypatch.setattr(base.dist, "reduce", reduce)
@@ -148,17 +154,18 @@ def test_reduce_packs_gptq_sample_counts_by_owner_and_dtype(rank, monkeypatch):
         (owners[module], torch.Size([4, 4])) for module in modules
     ]
     assert [(owner, value.tolist(), value.dtype) for owner, _, value in calls[5:]] == [
-        (1, [1.0, 3.0], torch.float32),
-        (0, [2.0, 4.0], torch.float32),
+        (1, [0.0, 3.0], torch.float32),
+        (0, [2.0, 0.0], torch.float32),
         (0, [5.0], torch.float64),
     ]
     local = {module for module in modules if owners[module] == rank}
-    assert set(modifier._hessians) == set(modifier._num_samples) == local
+    assert set(modifier._hessians) == set(modifier._num_tokens) == local
+    expected_counts = (4, 2, 5, 0, 8)
     for index, module in enumerate(modules):
         if module in local:
             expected = float(2 * (index + 1))
-            count = modifier._num_samples[module]
+            count = modifier._num_tokens[module]
             assert count.ndim == 0
             assert count.dtype == (torch.float64 if index == 4 else torch.float32)
-            assert count.item() == expected
+            assert count.item() == expected_counts[index]
             assert torch.equal(modifier._hessians[module], torch.full((4, 4), expected))

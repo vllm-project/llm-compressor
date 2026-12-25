@@ -57,7 +57,7 @@ def get_calib_dataset(tokenizer):
 if __name__ == "__main__":
     with load_context():
         model = AutoModelForCausalLM.from_pretrained(MODEL_ID)
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+        tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
     ###
     ### Apply algorithms.

@@ -15,7 +15,7 @@ with load_context(Qwen3VLMoeForConditionalGeneration):
     model = Qwen3VLMoeForConditionalGeneration.from_pretrained(
         MODEL_ID, dtype=torch.bfloat16, device_map=None
     )
-processor = AutoProcessor.from_pretrained(MODEL_ID)
+    processor = AutoProcessor.from_pretrained(MODEL_ID)
 
 DATASET_ID = "neuralmagic/calibration"
 NUM_CALIBRATION_SAMPLES = 256

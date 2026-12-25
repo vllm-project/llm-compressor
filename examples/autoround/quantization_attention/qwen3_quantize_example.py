@@ -11,7 +11,7 @@ from llmcompressor.utils import load_context
 model_id = "Qwen/Qwen3-8B"
 with load_context():
     model = AutoModelForCausalLM.from_pretrained(model_id, dtype="auto")
-tokenizer = AutoTokenizer.from_pretrained(model_id)
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
 
 NUM_CALIBRATION_SAMPLES = 128
 MAX_SEQUENCE_LENGTH = 1024

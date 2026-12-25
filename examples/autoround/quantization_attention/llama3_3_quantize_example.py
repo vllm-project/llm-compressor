@@ -12,7 +12,7 @@ model_id = "meta-llama/Llama-3.3-70B-Instruct"
 # Use LLM Compressor's offloaded loading context for the 70B model.
 with load_context():
     model = AutoModelForCausalLM.from_pretrained(model_id, dtype="auto")
-tokenizer = AutoTokenizer.from_pretrained(model_id)
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
 
 NUM_CALIBRATION_SAMPLES = 128
 MAX_SEQUENCE_LENGTH = 1024

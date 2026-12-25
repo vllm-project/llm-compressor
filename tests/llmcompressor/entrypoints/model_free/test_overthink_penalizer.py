@@ -122,6 +122,44 @@ def test_overthink_penalty(config, tmp_path):
     assert not torch.allclose(actual, expected)
 
 
+def test_overthink_penalty_implicit_tied_embeddings(tmp_path):
+    # configs such as gemma's omit tie_word_embeddings when it matches the
+    # default of the config class, which ties the embeddings
+    source, target = tmp_path / "source", tmp_path / "target"
+    config = Qwen3Config(**_COMMON, head_dim=32, tie_word_embeddings=True)
+    model = _save_tiny_model(config, source)
+    with open(source / "config.json") as file:
+        model_config = json.load(file)
+    model_config.pop("tie_word_embeddings", None)
+    with open(source / "config.json", "w") as file:
+        json.dump(model_config, file)
+    assert "lm_head.weight" not in load_file(source / "model.safetensors")
+
+    tokens_path = _write_tokens_file(tmp_path, OVERTHINK_TOKENS)
+    converter = OverthinkPenalizer.from_pretrained(source, tokens_path, lam=LAM)
+    assert converter.tie_word_embeddings and converter.emit_lm_head
+    convert_checkpoint(source, target, converter, device="cpu")
+
+    original = load_file(source / "model.safetensors")
+    converted = load_file(target / "model.safetensors")
+    expected_lm_head = original["model.embed_tokens.weight"].clone()
+    expected_lm_head[converter.token_ids] *= SCALE
+    assert torch.equal(converted["lm_head.weight"], expected_lm_head)
+    assert torch.equal(
+        converted["model.embed_tokens.weight"], original["model.embed_tokens.weight"]
+    )
+
+    # the saved config is explicitly untied, otherwise transformers would tie
+    # the penalized lm_head back to the embedding on load
+    with open(target / "config.json") as file:
+        assert json.load(file)["tie_word_embeddings"] is False
+    reloaded = AutoModelForCausalLM.from_pretrained(target, dtype=torch.float32)
+    assert torch.equal(reloaded.lm_head.weight, expected_lm_head)
+    input_ids = torch.randint(0, config.vocab_size, (2, 16))
+    with torch.no_grad():
+        assert not torch.allclose(reloaded(input_ids).logits, model(input_ids).logits)
+
+
 def test_overthink_penalty_process_and_config():
     weight = torch.randn(16, 8)
     tensors = {"lm_head.weight": weight.clone(), "model.norm.weight": torch.ones(8)}

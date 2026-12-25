@@ -26,9 +26,8 @@ with load_context():
         MODEL_STUB,
         device_map="auto",
     )
-
-# tokenize the sample data
-tokenizer = AutoTokenizer.from_pretrained(MODEL_STUB)
+    # tokenize the sample data
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_STUB)
 inputs = tokenizer(SAMPLE_INPUT, return_tensors="pt", padding=True).to(
     compressed_model.device
 )

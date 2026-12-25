@@ -16,7 +16,7 @@ MODEL_ID = "meta-llama/Meta-Llama-3.1-8B"
 init_dist()
 with load_context():
     model = AutoModelForCausalLM.from_pretrained(MODEL_ID, device_map="auto_offload")
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
 # Configure the quantization algorithm to run.
 #   * quantize the weights to NVFP4 (fp4 with per-group-16 scales)

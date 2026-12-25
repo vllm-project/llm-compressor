@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import torch
 import torch.distributed as dist
+from compressed_tensors import ModelCompressor
 from compressed_tensors.offload import OffloadCache, set_onload_device
 from compressed_tensors.offload.utils import as_single_threaded
 from compressed_tensors.utils.safetensors_load import get_weight_mappings
@@ -65,6 +66,10 @@ def test_mtp_two_rank_quantization():
             scheme="FP8_DYNAMIC", ignore=["lm_head", r"re:.*\.eh_proj$"]
         )
         oneshot(model=model, recipe=recipe)
+        # Save the packed checkpoint, then compare decoded weights across ranks.
+        model.save_pretrained(root / "output", max_shard_size="100KB")
+        dist.barrier()
+        ModelCompressor.from_pretrained_model(model).decompress_model(model)
         reference = {
             name: module.weight.detach().cpu().clone()
             for name, module in model.mtp.named_modules()
@@ -72,9 +77,6 @@ def test_mtp_two_rank_quantization():
         }
         for name, weight in reference.items():
             assert torch.isfinite(weight).all(), (model_cls.__name__, name, "quantized")
-        model.save_pretrained(root / "output", max_shard_size="100KB")
-        dist.barrier()
-
         mapping = get_weight_mappings(root / "output")
         prefix = (
             "model.mtp.layers.0."

@@ -66,7 +66,7 @@ def test_charles_reobservation_schedule_and_next_epoch_scales(kind):
                 before[key].float(), after[key].float(), rtol=0, atol=0
             )
     if kind == "gptq":
-        assert not quant._hessians and not quant._num_samples
+        assert not quant._hessians and not quant._num_tokens
     qad.on_finalize(state)
 
 

@@ -7,7 +7,7 @@ from torch.nn import Module
 from llmcompressor.core import active_session
 
 __all__ = [
-    "copy_python_files_from_model_cache",
+    "copy_files_from_model_cache",
     "parse_dtype",
     "get_session_model",
 ]
@@ -43,7 +43,16 @@ def get_session_model() -> Optional[Module]:
     return active_model
 
 
-def copy_python_files_from_model_cache(model, save_path: str):
+def copy_files_from_model_cache(model, save_path: str):
+    """
+    Copy files from the model cache to ``save_path``, preserving the original
+    files exactly. These files are dropped or re-serialized by transformers on
+    save, which can introduce differences from the original model:
+
+    * ``.py`` files, which are needed to load models with custom code
+    * ``generation_config.json``, which is regenerated and may be reordered or
+      have fields dropped
+    """
     config = model.config
     cache_path = None
     if hasattr(config, "_name_or_path") and len(config._name_or_path.strip()) > 0:
@@ -51,7 +60,7 @@ def copy_python_files_from_model_cache(model, save_path: str):
         import shutil
 
         from huggingface_hub import hf_hub_download
-        from transformers.utils import http_user_agent
+        from transformers.utils import GENERATION_CONFIG_NAME, http_user_agent
 
         cache_path = config._name_or_path
         if not os.path.exists(cache_path):
@@ -69,6 +78,8 @@ def copy_python_files_from_model_cache(model, save_path: str):
 
         for file in os.listdir(cache_path):
             full_file_name = os.path.join(cache_path, file)
-            if file.endswith(".py") and os.path.isfile(full_file_name):
+            if (
+                file.endswith(".py") or file == GENERATION_CONFIG_NAME
+            ) and os.path.isfile(full_file_name):
                 logger.debug(f"Transferring {full_file_name} to {save_path}")
                 shutil.copy(full_file_name, save_path)

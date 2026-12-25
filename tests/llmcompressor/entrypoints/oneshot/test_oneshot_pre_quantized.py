@@ -1,9 +1,11 @@
 import json
 
 import pytest
+import torch
 from compressed_tensors.quantization import QuantizationConfig
 from compressed_tensors.utils.match import match_targets
 from loguru import logger
+from safetensors.torch import load_file
 from transformers import AutoConfig, AutoModelForCausalLM, LlamaConfig, LlamaForCausalLM
 
 from llmcompressor import oneshot
@@ -49,7 +51,10 @@ def test_oneshot_rejects_pre_quantized_smoke_model():
 
 @pytest.mark.smoke
 @pytest.mark.integration
-def test_oneshot_stacks(tmp_path):
+@pytest.mark.parametrize("first_layerwise", [False, True])
+@pytest.mark.parametrize("second_layerwise", [False, True])
+@pytest.mark.parametrize("save_compressed", [False, True])
+def test_oneshot_stacks(tmp_path, first_layerwise, second_layerwise, save_compressed):
     outdir1 = tmp_path / "out1"
     outdir2 = tmp_path / "out2"
 
@@ -65,6 +70,7 @@ def test_oneshot_stacks(tmp_path):
                 ignore=["lm_head", "model.layers.1.mlp.down_proj"],
                 scheme="FP8_DYNAMIC",
             ),
+            layerwise_compression=first_layerwise,
         )
         model.save_pretrained(outdir1)
 
@@ -77,12 +83,20 @@ def test_oneshot_stacks(tmp_path):
                 ignore=["lm_head"],
                 scheme="W8A8",
             ),
+            layerwise_compression=second_layerwise,
         )
-        model.save_pretrained(outdir2, save_original_format=False)
-        return model
+        unpacked_mlp = (
+            None
+            if second_layerwise
+            else model.model.layers[0].mlp.gate_proj.weight.detach().cpu().clone()
+        )
+        model.save_pretrained(
+            outdir2, save_original_format=False, save_compressed=save_compressed
+        )
+        return model, unpacked_mlp
 
     oneshot1()
-    model = oneshot2()
+    model, unpacked_mlp = oneshot2()
 
     config = AutoConfig.from_pretrained(outdir2)
     quant_config = QuantizationConfig.model_validate(config.quantization_config)
@@ -106,9 +120,28 @@ def test_oneshot_stacks(tmp_path):
     assert covered_modules(ordered_schemes[0].targets) == covered_modules([attn_target])
     assert covered_modules(ordered_schemes[1].targets) == covered_modules([mlp_target])
 
-    assert quant_config.format == "mixed-precision"
-    assert ordered_schemes[0].format == "float-quantized"
-    assert ordered_schemes[1].format == "int-quantized"
+    weights = load_file(outdir2 / "model.safetensors")
+    if save_compressed:
+        assert quant_config.format == "mixed-precision"
+        assert ordered_schemes[0].format == "float-quantized"
+        assert ordered_schemes[1].format == "int-quantized"
+        assert (
+            weights["model.layers.0.self_attn.q_proj.weight"].dtype
+            == torch.float8_e4m3fn
+        )
+        assert weights["model.layers.0.mlp.gate_proj.weight"].dtype == torch.int8
+    else:
+        assert quant_config.format == "dense"
+        assert weights["model.layers.0.self_attn.q_proj.weight"].dtype == torch.float32
+        if unpacked_mlp is not None:
+            torch.testing.assert_close(
+                weights["model.layers.0.mlp.gate_proj.weight"], unpacked_mlp
+            )
+    reloaded = AutoModelForCausalLM.from_pretrained(outdir2)
+    with torch.no_grad():
+        assert torch.isfinite(
+            reloaded(input_ids=torch.tensor([[1, 2, 3, 4]])).logits
+        ).all()
 
 
 def test_oneshot_loads_custom_code_model_with_trust_remote_code(tmp_path):

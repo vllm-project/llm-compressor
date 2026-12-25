@@ -27,7 +27,7 @@ with load_context(Glm5NextForConditionalGeneration, load_mtp=False):
         device_map="auto_offload",
         offload_folder="offload_folder",
     )
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
 # Score each expert by the damage its deletion would do to the routed mixture
 # output. With sparsity=0.0 the model is left untouched and only per-expert

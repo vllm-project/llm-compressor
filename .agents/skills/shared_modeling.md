@@ -12,7 +12,7 @@ standards for adding a **Custom Modeling Package** under
 - **Custom Modeling Package**: A self-contained `PreTrainedConfig` +
   `PreTrainedModel` package placed in `src/llmcompressor/modeling/<arch>/`.
 - **MoE Calibration Definition**: A `LinearExperts2D` subclass in
-  `src/llmcompressor/modeling/moe/` (only used when `@use_experts_implementation`
+  `src/llmcompressor/modeling/restructures/moe/` (only used when `@use_experts_implementation`
   cannot apply).
 - **Tiny Verification Model**: A small synthetic-config model (few layers,
   small hidden size) used for fast, self-contained unit and CI tests.
@@ -70,7 +70,7 @@ Rules:
   `audio_config`) sub-configs cleanly and support dict-to-config conversion in
   `__init__`.
 - Ensure standard attributes expected by `compressed_tensors` and
-  `llmcompressor.modeling.moe.helpers.MoEConfig.from_config` are exposed on the
+  `llmcompressor.modeling.restructures.moe.helpers.MoEConfig.from_config` are exposed on the
   decoder/text config:
   - Attention: `num_attention_heads`, `num_key_value_heads`, `head_dim` (or
     `hidden_size // num_attention_heads`).
@@ -154,11 +154,11 @@ calibrated:
 2. **2D checkpoints**: If the checkpoint on disk stores unfused 2D weights
    (`experts.{i}.{gate,up,down}_proj.weight`), still implement `<Arch>Experts`
    with `@use_experts_implementation` + 3D weights and register 2D load/save
-   mappings in `src/llmcompressor/modeling/moe/conversion_mappings.py` (or use
+   mappings in `src/llmcompressor/modeling/restructures/moe/conversion_mappings.py` (or use
    `patch_moe_mappings` per checkpoint; see
    [add-moe-support.md](../../docs/developer-tutorials/add-moe-support.md)).
 3. **Fallback**: Only create a `LinearExperts2D` subclass in
-   `src/llmcompressor/modeling/moe/` if the architecture's expert formulation
+   `src/llmcompressor/modeling/restructures/moe/` if the architecture's expert formulation
    cannot satisfy `FusedExpertsProtocol`.
 
 ### 4. Offloading, Calibration & Tracing Readiness

@@ -197,14 +197,30 @@ def quantize_dequantize(
         rounded = _round_to_fp4(normalized)
     else:
         if USE_FP8_E4B15:
-            rounded = (normalized * 0.00390625).to(tl.float8e4b15).to(
-                tl.float32
-            ) * 256.0
+            rounded = round_fp32_to_fp8_e4m3_without_native_cast(normalized)
         else:
             rounded = round_fp32_as_dtype(normalized, _TRITON_FP8_E4M3)
     if HAS_ZP:
         rounded -= zero_point
     return tldevice.mul_rn(rounded, scale)
+
+
+@triton.jit
+def round_fp32_to_fp8_e4m3_without_native_cast(value):
+    """Round FP32 values within the E4M3FN range to E4M3FN, ties to even.
+
+    For GPUs whose Triton has no native E4M3FN cast (e.g. SM80). Casting
+    through E4B15 rounds halfway values away from zero, while torch and the
+    native cast round them to even, so the rounding is done with ``rint`` on
+    the E4M3 step of each value's binade instead.
+    """
+    tl.static_assert(value.dtype == tl.float32, "value must be FP32")
+    bits = value.to(tl.int32, bitcast=True)
+    # E4M3 keeps 3 mantissa bits; subnormals share the step of exponent -6.
+    exponent = tl.maximum(((bits >> 23) & 0xFF) - 127, -6)
+    step = ((exponent + 124) << 23).to(tl.float32, bitcast=True)
+    inverse_step = ((130 - exponent) << 23).to(tl.float32, bitcast=True)
+    return tldevice.rint(value * inverse_step) * step
 
 
 @triton.jit

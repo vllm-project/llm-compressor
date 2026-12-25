@@ -10,7 +10,7 @@ from llmcompressor.utils import load_context
 model_id = "ibm-research/PowerMoE-3b"
 with load_context():
     model = AutoModelForCausalLM.from_pretrained(model_id)
-tokenizer = AutoTokenizer.from_pretrained(model_id)
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
 
 # define a llmcompressor recipe for W416 quantization with a group size of 128
 # since the MoE gate layers are sensitive to quantization, we add them to the ignore

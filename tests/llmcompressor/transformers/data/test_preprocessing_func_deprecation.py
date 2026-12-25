@@ -39,3 +39,23 @@ def test_preprocessing_func_warns_when_parsed_as_oneshot_argument():
         dataset_args = parser.parse_dict({"preprocessing_func": "prep.py:process"})[0]
 
     assert dataset_args.preprocessing_func == "prep.py:process"
+
+
+@pytest.mark.unit
+def test_min_tokens_per_module_warns_without_changing_value():
+    with pytest.warns(
+        FutureWarning, match="`min_tokens_per_module` is deprecated"
+    ) as caught:
+        dataset_args = DatasetArguments(min_tokens_per_module=0.2)
+
+    assert dataset_args.min_tokens_per_module == 0.2
+    assert caught[0].filename == __file__
+
+
+@pytest.mark.unit
+def test_default_min_tokens_per_module_does_not_warn():
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        DatasetArguments()
+
+    assert not any("min_tokens_per_module" in str(w.message) for w in caught)
