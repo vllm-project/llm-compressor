@@ -5,6 +5,7 @@ from typing import Any
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from auto_round import AutoRound
 from auto_round.schemes import PRESET_SCHEMES as AR_PRESET_SCHEMES
 from auto_round.schemes import QuantizationScheme as ARQuantizationScheme
@@ -22,7 +23,7 @@ from compressed_tensors.quantization import (
 from compressed_tensors.utils import align_module_device, match_named_modules
 from loguru import logger
 from pydantic import PrivateAttr
-from torch.utils._pytree import tree_map
+from torch.utils._pytree import tree_leaves, tree_map
 
 from llmcompressor.core import Event, State, active_session
 from llmcompressor.modifiers import Modifier
@@ -842,6 +843,16 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
 
         return tree_map(_pad, value)
 
+    @staticmethod
+    def _mask_for_loss(mask: Any) -> Any:
+        """Prefer explicit token validity over a hybrid layer's attention pattern."""
+        for leaf in tree_leaves(mask):
+            if isinstance(leaf, torch.Tensor) and leaf.ndim == 2:
+                return leaf
+        if isinstance(mask, dict):
+            return mask.get("full_attention")
+        return mask
+
     def _pad_captured_inputs(
         self, captured_inputs: list[tuple[tuple, dict]]
     ) -> tuple[list[tuple[tuple, dict]], list[torch.Tensor] | None]:
@@ -858,7 +869,7 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
 
         :param captured_inputs: list of ``(args, kwargs)`` captured from the layer
         :return: ``(padded_inputs, attention_masks)`` where ``attention_masks`` is a
-            list of ``[1, max_seq]`` validity masks, or ``None`` when no padding was
+            list of ``[batch, max_seq]`` validity masks, or ``None`` when no padding was
             required (in which case any originally-captured masks should be used)
         """
         seq_lens = [self._hidden_states_seq_len(args) for args, _ in captured_inputs]
@@ -871,9 +882,29 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
             # Already uniform, no padding needed
             return captured_inputs, None
 
+        token_masks = [
+            self._mask_for_loss(kwargs.get("attention_mask"))
+            for _, kwargs in captured_inputs
+        ]
+        float_token_masks = [
+            m
+            for (args, _), m, seq_len in zip(captured_inputs, token_masks, seq_lens)
+            if isinstance(m, torch.Tensor)
+            and m.is_floating_point()
+            and m.shape in ((seq_len,), (1, seq_len), (args[0].shape[0], seq_len))
+        ]
+        # Infer additive vs binary across the batch so an all-valid additive
+        # float mask (all zeros) is not treated as all-pad.
+        additive_token_mask = bool(float_token_masks) and (
+            any(bool((m < 0).any()) for m in float_token_masks)
+            or not any(bool((m > 0).any()) for m in float_token_masks)
+        )
+
         padded_inputs = []
         attention_masks = []
-        for (args, kwargs), seq_len in zip(captured_inputs, seq_lens):
+        for (args, kwargs), mask, seq_len in zip(
+            captured_inputs, token_masks, seq_lens
+        ):
             padded_args = tuple(
                 self._pad_seq_dims(arg, seq_len, max_seq, 0.0) for arg in args
             )
@@ -884,7 +915,10 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
                     padded_kwargs[key] = value
                 elif key == "attention_mask":
                     padded_kwargs[key] = self._pad_attention_mask(
-                        value, seq_len, max_seq
+                        value,
+                        seq_len,
+                        max_seq,
+                        additive_token_mask=additive_token_mask,
                     )
                 else:
                     padded_kwargs[key] = self._pad_seq_dims(
@@ -892,39 +926,68 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
                     )
             padded_inputs.append((padded_args, padded_kwargs))
 
-            mask = torch.ones((1, max_seq), dtype=torch.long)
-            mask[:, seq_len:] = 0
-            attention_masks.append(mask)
+            # Keep any existing token padding. Causal masks describe attention
+            # between tokens, not which queries should contribute to the loss.
+            batch_size = args[0].shape[0]
+            validity = args[0].new_zeros((batch_size, max_seq), dtype=torch.long)
+            if isinstance(mask, torch.Tensor) and mask.shape in (
+                (seq_len,),
+                (1, seq_len),
+                (batch_size, seq_len),
+            ):
+                if mask.is_floating_point():
+                    if additive_token_mask:
+                        validity[:, :seq_len] = (mask >= 0).long()
+                    else:
+                        validity[:, :seq_len] = (mask > 0.5).long()
+                else:
+                    validity[:, :seq_len] = mask.long()
+            else:
+                validity[:, :seq_len] = 1
+            attention_masks.append(validity)
 
         return padded_inputs, attention_masks
 
     @staticmethod
-    def _pad_attention_mask(mask: Any, seq_len: int, max_seq: int) -> Any:
+    def _pad_attention_mask(
+        mask: Any,
+        seq_len: int,
+        max_seq: int,
+        *,
+        additive_token_mask: bool = False,
+    ) -> Any:
         """
         Right-pad a captured attention mask to ``max_seq`` along its sequence dims.
 
-        Boolean/integer masks (``[batch, seq]``) are padded with ``0`` to mark the new
-        positions as padding. Float causal masks (``[batch, heads, q, k]``) are padded
-        with the dtype minimum along the key (last) dimension so valid queries cannot
-        attend to pad keys, and with ``0`` along any other sequence dimension so pad
-        query rows do not become fully-masked (which would produce NaNs).
+        Pad 1-D and 2-D token masks with zeros. For attention masks shaped
+        ``[..., q, k]``, SDPA uses True for allowed keys in boolean masks and
+        zero for allowed keys in additive masks. Allow new queries to attend to
+        the original keys to avoid fully masked rows, then block all new keys.
         """
-        if not isinstance(mask, torch.Tensor) or (max_seq - seq_len) <= 0:
+        pad = max_seq - seq_len
+        if pad <= 0:
             return mask
 
-        if not mask.is_floating_point():
-            return AutoRoundModifier._pad_seq_dims(mask, seq_len, max_seq, 0.0)
+        def _pad(x: Any) -> Any:
+            if not isinstance(x, torch.Tensor) or x.ndim == 0:
+                return x
 
-        out = mask
-        min_value = torch.finfo(mask.dtype).min
-        for dim in range(out.ndim):
-            if out.shape[dim] == seq_len:
-                pad_value = min_value if dim == out.ndim - 1 else 0.0
-                block_shape = list(out.shape)
-                block_shape[dim] = max_seq - seq_len
-                block = out.new_full(block_shape, pad_value)
-                out = torch.cat([out, block], dim=dim)
-        return out
+            additive = x.is_floating_point() and (
+                x.ndim >= 3 or additive_token_mask or bool((x < 0).any())
+            )
+            if x.ndim >= 3 and x.shape[-2] == seq_len:
+                pad_val = 0.0 if additive else (True if x.dtype == torch.bool else 1)
+                x = F.pad(x, (0, 0, 0, pad), value=pad_val)
+            if x.shape[-1] == seq_len:
+                blocked = (
+                    torch.finfo(x.dtype).min
+                    if additive
+                    else (False if x.dtype == torch.bool else 0)
+                )
+                x = F.pad(x, (0, pad), value=blocked)
+            return x
+
+        return tree_map(_pad, mask)
 
     def _set_attention_masks(
         self,
@@ -951,6 +1014,7 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
                 mask = bound.arguments.get("attention_mask")
             except TypeError:
                 mask = kwargs.get("attention_mask")
+            mask = self._mask_for_loss(mask)
             if mask is not None:
                 attention_masks.append(fix_attention_mask(mask))
 

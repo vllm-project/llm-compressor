@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import torch
+import torch.nn.functional as F
 from auto_round.schemes import PRESET_SCHEMES as AR_PRESET_SCHEMES
 from auto_round.schemes import QuantizationScheme as ARQuantizationScheme
 from compressed_tensors.quantization import QuantizationArgs, QuantizationScheme
@@ -578,3 +579,200 @@ def test_apply_autoround_reference_output_follows_state_dataset_args(
         assert reference_output == [hidden]
     else:
         assert reference_output is None
+
+
+@pytest.mark.parametrize("dtype", [torch.bool, torch.float32], ids=["bool", "float"])
+@pytest.mark.parametrize(
+    ("batch", "heads", "seq_len"), [(1, 1, 3), (1, 1, 1), (2, 1, 2), (1, 2, 2)]
+)
+def test_pad_attention_mask_sdpa(batch, heads, seq_len, dtype):
+    max_seq = seq_len + 2
+    mask = torch.ones(batch, heads, seq_len, seq_len, dtype=torch.bool).tril()
+    if dtype != torch.bool:
+        mask = torch.zeros_like(mask, dtype=dtype).masked_fill_(~mask, -torch.inf)
+    padded = AutoRoundModifier._pad_attention_mask(mask, seq_len, max_seq)
+
+    # Nonzero pad values make accidental attention to new keys observable.
+    generator = torch.Generator().manual_seed(0)
+    q, k, v = [
+        torch.randn(batch, heads, max_seq, 8, generator=generator, requires_grad=True)
+        for _ in range(3)
+    ]
+    expected = F.scaled_dot_product_attention(
+        q[:, :, :seq_len], k[:, :, :seq_len], v[:, :, :seq_len], attn_mask=mask
+    )
+    actual = F.scaled_dot_product_attention(q, k, v, attn_mask=padded)
+    torch.testing.assert_close(actual[:, :, :seq_len], expected)
+    assert torch.isfinite(actual).all()
+    actual.sum().backward()
+    assert all(torch.isfinite(t.grad).all() for t in (q, k, v))
+    assert (k.grad[:, :, seq_len:] == 0).all()
+    assert (v.grad[:, :, seq_len:] == 0).all()
+
+    assert padded.dtype == dtype
+    assert padded.shape == (batch, heads, max_seq, max_seq)
+    assert torch.equal(padded[..., :seq_len, :seq_len], mask)
+    blocked = False if dtype == torch.bool else torch.finfo(dtype).min
+    allowed = True if dtype == torch.bool else 0.0
+    assert (padded[..., seq_len:] == blocked).all()
+    assert (padded[..., seq_len:, :seq_len] == allowed).all()
+
+
+def test_pad_attention_mask_hybrid():
+    masks = {
+        "full_attention": torch.ones(2, 1, 2, 2, dtype=torch.bool).tril(),
+        "sliding_attention": torch.zeros(2, 2, 2),
+        "nested": ([torch.tensor([1, 0]), None],),
+    }
+    padded = AutoRoundModifier._pad_attention_mask(masks, seq_len=2, max_seq=4)
+
+    full = padded["full_attention"]
+    assert full.shape == (2, 1, 4, 4)
+    assert torch.equal(full[..., :2, :2], masks["full_attention"])
+    assert not full[..., 2:].any()
+    assert full[..., 2:, :2].all()
+    sliding = padded["sliding_attention"]
+    assert sliding.shape == (2, 4, 4)
+    assert (sliding[..., 2:] == torch.finfo(sliding.dtype).min).all()
+    assert (sliding[..., :2] == 0).all()
+    tokens, other = padded["nested"][0]
+    assert tokens.tolist() == [1, 0, 0, 0]
+    assert other is None
+
+
+def test_pad_attention_mask_preserves_broadcast_and_non_sequence_dims():
+    mask = torch.ones(2, 2, 1, 2, dtype=torch.bool)
+    padded = AutoRoundModifier._pad_attention_mask(mask, seq_len=2, max_seq=4)
+    assert padded.shape == (2, 2, 1, 4)
+    assert torch.equal(padded[..., :2], mask)
+    assert not padded[..., 2:].any()
+
+
+@pytest.mark.parametrize("dtype", [torch.bool, torch.long, torch.float32])
+def test_pad_captured_inputs_preserves_token_masks(dtype):
+    modifier = AutoRoundModifier()
+    short = torch.tensor([[0, 1], [1, 0]], dtype=dtype)
+    long = torch.tensor([[1, 1, 0]], dtype=dtype)
+    inputs = [
+        ((torch.ones(2, 2, 8),), {"attention_mask": short}),
+        ((torch.ones(1, 3, 8),), {"attention_mask": long}),
+    ]
+    padded, validity = modifier._pad_captured_inputs(inputs)
+
+    expected = torch.tensor([[0, 1, 0], [1, 0, 0]])
+    torch.testing.assert_close(padded[0][1]["attention_mask"], expected.to(dtype))
+    torch.testing.assert_close(validity[0], expected)
+    torch.testing.assert_close(validity[1], long.long())
+    assert short.tolist() == [[0, 1], [1, 0]]
+
+
+def test_pad_captured_inputs_batched_loss_masks():
+    modifier = AutoRoundModifier()
+    causal = torch.ones(2, 1, 2, 2, dtype=torch.bool).tril()
+    inputs = [
+        ((torch.ones(2, 2, 8),), {"attention_mask": causal}),
+        ((torch.ones(2, 3, 8),), {}),
+    ]
+    padded, validity = modifier._pad_captured_inputs(inputs)
+    assert padded[0][1]["attention_mask"].shape == (2, 1, 3, 3)
+    assert validity[0].tolist() == [[1, 1, 0], [1, 1, 0]]
+    assert validity[1].tolist() == [[1, 1, 1], [1, 1, 1]]
+
+    # fix_attention_mask masks the last token of each fully dense row at handoff.
+    autoround = MagicMock()
+    modifier._set_attention_masks(autoround, nn.Identity(), padded, validity)
+    assert torch.equal(autoround.attention_mask[0], validity[0])
+    assert autoround.attention_mask[1].tolist() == [[1, 1, 0], [1, 1, 0]]
+    assert validity[1].all()
+
+
+def test_pad_captured_inputs_hybrid_token_mask():
+    modifier = AutoRoundModifier()
+    masks = {
+        "full_attention": torch.ones(2, 1, 2, 2, dtype=torch.bool).tril(),
+        "linear_attention": torch.tensor([[0, 1]]),
+    }
+    inputs = [
+        ((torch.ones(2, 2, 8),), {"attention_mask": masks}),
+        ((torch.ones(1, 3, 8),), {}),
+    ]
+    padded, validity = modifier._pad_captured_inputs(inputs)
+    hybrid = padded[0][1]["attention_mask"]
+    assert hybrid["full_attention"].shape == (2, 1, 3, 3)
+    assert hybrid["linear_attention"].tolist() == [[0, 1, 0]]
+    assert validity[0].tolist() == [[0, 1, 0], [0, 1, 0]]
+
+
+def test_pad_captured_inputs_additive_float_token_mask():
+    modifier = AutoRoundModifier()
+    short = torch.tensor([[0.0, -torch.inf], [-10000.0, 0.0]], dtype=torch.float32)
+    all_valid_short = torch.zeros((1, 2), dtype=torch.float32)
+    all_valid_long = torch.zeros((1, 3), dtype=torch.float32)
+    inputs = [
+        ((torch.ones(2, 2, 8),), {"attention_mask": short}),
+        ((torch.ones(1, 2, 8),), {"attention_mask": all_valid_short}),
+        ((torch.ones(1, 3, 8),), {"attention_mask": all_valid_long}),
+    ]
+    padded, validity = modifier._pad_captured_inputs(inputs)
+
+    assert validity[0].tolist() == [[1, 0, 0], [0, 1, 0]]
+    assert validity[1].tolist() == [[1, 1, 0]]
+    assert validity[2].tolist() == [[1, 1, 1]]
+    assert (
+        padded[0][1]["attention_mask"][:, 2] == torch.finfo(torch.float32).min
+    ).all()
+    assert (
+        padded[1][1]["attention_mask"][:, 2] == torch.finfo(torch.float32).min
+    ).all()
+
+    # All-valid additive captures with no negative entries anywhere in the batch.
+    unpadded_additive = [
+        ((torch.ones(1, 2, 8),), {"attention_mask": all_valid_short}),
+        ((torch.ones(1, 3, 8),), {"attention_mask": all_valid_long}),
+    ]
+    padded_unpadded, validity_unpadded = modifier._pad_captured_inputs(
+        unpadded_additive
+    )
+    assert validity_unpadded[0].tolist() == [[1, 1, 0]]
+    assert validity_unpadded[1].tolist() == [[1, 1, 1]]
+    assert (
+        padded_unpadded[0][1]["attention_mask"][:, 2] == torch.finfo(torch.float32).min
+    ).all()
+
+
+def test_pad_captured_inputs_nested_container_token_mask():
+    modifier = AutoRoundModifier()
+    nested = [
+        torch.ones(2, 1, 2, 2, dtype=torch.bool).tril(),
+        (torch.tensor([[False, True]]),),
+    ]
+    inputs = [
+        ((torch.ones(2, 2, 8),), {"attention_mask": nested}),
+        ((torch.ones(1, 3, 8),), {}),
+    ]
+    padded, validity = modifier._pad_captured_inputs(inputs)
+
+    padded_token_mask = padded[0][1]["attention_mask"][1][0]
+    assert padded_token_mask.dtype == torch.bool
+    assert padded_token_mask.tolist() == [[False, True, False]]
+    assert validity[0].tolist() == [[0, 1, 0], [0, 1, 0]]
+
+    uniform_inputs = [((torch.ones(2, 2, 8),), {"attention_mask": nested})]
+    autoround = MagicMock()
+    modifier._set_attention_masks(autoround, nn.Identity(), uniform_inputs, None)
+    assert autoround.attention_mask[0].tolist() == [[False, True]]
+
+
+def test_set_attention_masks_uniform_hybrid():
+    modifier = AutoRoundModifier()
+    masks = {
+        "full_attention": torch.tensor([[[[False, False], [True, True]]]]),
+        "sliding_attention": torch.ones(1, 1, 2, 2, dtype=torch.bool),
+    }
+    inputs = [((torch.ones(1, 2, 8),), {"attention_mask": masks})]
+    padded, validity = modifier._pad_captured_inputs(inputs)
+    assert padded is inputs
+    assert validity is None
+    autoround = MagicMock()
+    modifier._set_attention_masks(autoround, nn.Identity(), padded, validity)
+    assert autoround.attention_mask[0].tolist() == [[False, True]]
