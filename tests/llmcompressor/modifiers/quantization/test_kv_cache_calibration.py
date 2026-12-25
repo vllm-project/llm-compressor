@@ -5,10 +5,11 @@ regardless of their name in the module tree.
 compressed_tensors' _apply_kv_cache_scheme discovers attention modules via
 is_cached_attention_module() (name-agnostic), but QuantizationMixin.start_calibration
 previously relied on resolved_targets which includes "re:.*self_attn$". This
-regex fails for models that name their attention differently (e.g. "attention",
-"self_attention"). The fix adds an is_cached_attention_module() fallback pass.
+regex fails for models that name their attention differently (e.g. "attn").
+The fix adds an is_cached_attention_module() fallback pass.
 """
 
+import pytest
 import torch.nn as nn
 from compressed_tensors.quantization import (
     QuantizationArgs,
@@ -42,26 +43,31 @@ class _StubAttention(nn.Module):
 
 
 class _StubBlock(nn.Module):
-    def __init__(self, dim: int = 16):
+    def __init__(self, dim: int = 16, attn_name: str = "attention"):
         super().__init__()
-        # Named "attention" instead of "self_attn" — does NOT match
-        # the "re:.*self_attn$" regex in resolved_targets.
-        self.attention = _StubAttention(dim)
+        # Named e.g. "attn" instead of "self_attn" — does NOT match the
+        # KV_CACHE_TARGETS regex in resolved_targets.
+        self.attn_name = attn_name
+        setattr(self, attn_name, _StubAttention(dim))
         self.mlp = nn.Linear(dim, dim)
 
     def forward(self, x):
-        return self.mlp(self.attention(x))
+        return self.mlp(getattr(self, self.attn_name)(x))
 
 
 class _StubModel(nn.Module):
-    def __init__(self, dim: int = 16, num_layers: int = 2):
+    def __init__(
+        self, dim: int = 16, num_layers: int = 2, attn_name: str = "attention"
+    ):
         super().__init__()
         self.config = PretrainedConfig(
             num_attention_heads=1,
             num_key_value_heads=1,
             hidden_size=dim,
         )
-        self.layers = nn.ModuleList([_StubBlock(dim) for _ in range(num_layers)])
+        self.layers = nn.ModuleList(
+            [_StubBlock(dim, attn_name) for _ in range(num_layers)]
+        )
 
     def forward(self, x):
         for layer in self.layers:
@@ -69,10 +75,13 @@ class _StubModel(nn.Module):
         return x
 
 
-def test_attention_module_not_named_self_attn_gets_calibrated():
-    """Attention modules named 'attention' (not 'self_attn') must still
-    get observers and hooks initialized when kv_cache_scheme is set."""
-    model = _StubModel(dim=16)
+@pytest.mark.parametrize("attn_name", ["attention", "attn"])
+def test_attention_module_not_named_self_attn_gets_calibrated(attn_name):
+    """Attention modules not named 'self_attn' must still get observers
+    and hooks initialized when kv_cache_scheme is set. "attn" does not
+    match the KV_CACHE_TARGETS regex, so it exercises the
+    is_cached_attention_module() fallback pass."""
+    model = _StubModel(dim=16, attn_name=attn_name)
     modifier = QuantizationModifier(
         targets=["Linear"],
         kv_cache_scheme=QuantizationArgs(
