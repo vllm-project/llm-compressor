@@ -297,22 +297,28 @@ def values_by_decoder_layer(
     ``ExpertSparsityConfig.num_experts``.
 
     :param values: mapping from module name to that layer's value, where a
-        value of ``None`` marks a layer which was tracked but not modified
+        value of ``None`` marks a layer which was tracked but not modified.
+        Such entries are skipped, since ``None`` is already the default, so
+        unmodified modules outside the decoder (e.g. an uncalibrated MTP layer)
+        need no decoder layer index
     :param num_layers: total number of decoder layers, which sizes the list.
         When ``None``, the list is instead sized to cover the largest layer
         index parsed from ``values`` (with a warning), leaving any trailing
         decoder layers unrepresented
     :return: a list holding each value at its layer index and ``None``
         everywhere else
-    :raises ValueError: if a name carries no ``layers.(\\d+)`` component, if a
-        layer index falls outside ``[0, num_layers)``, or if two names map to
-        the same layer index -- which can happen when e.g. a vision tower
-        holds its own MoE layers named ``layers.N``
+    :raises ValueError: if a name with a non-``None`` value carries no
+        ``layers.(\\d+)`` component, if its layer index falls outside
+        ``[0, num_layers)``, or if two such names map to the
+        same layer index -- which can happen when e.g. a vision tower holds
+        its own MoE layers named ``layers.N``
     """
     # parse each name's decoder layer index up front, so that the list can
     # be sized before values are positioned onto it
     index_by_name: dict[str, int] = {}
     for name in numeric_sorted_names(values):
+        if values[name] is None:
+            continue
         match = _DECODER_LAYER_PATTERN.search(name)
         if match is None:
             raise ValueError(

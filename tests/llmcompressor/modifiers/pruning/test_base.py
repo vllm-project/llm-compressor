@@ -30,6 +30,7 @@ from llmcompressor.modifiers.pruning import (
     REAPPruningModifier,
 )
 from tests.llmcompressor.modifiers.pruning.fake_moe import (
+    FakeMoEBlock,
     FakeMoEConfig,
     FakeMoEModel,
     make_state,
@@ -434,3 +435,34 @@ def test_ignored_layers_collect_stats_but_are_not_pruned():
 
     # ignored layers are marked as unpruned in the per-layer config
     assert model._moe_sparsity_config.num_experts == [4, None, 4]
+
+
+@pytest.mark.unit
+def test_uncalibrated_mtp_layer_does_not_block_finalize():
+    """An MoE layer outside the decoder that never sees calibration data (as
+    an MTP head loaded by load_context does) is left unpruned and does not
+    collide with the decoder layer of the same index in the expert-sparsity
+    config."""
+    torch.manual_seed(42)
+    model = _model(num_experts=8, num_hidden_layers=2)
+    model.mtp = torch.nn.Module()
+    model.mtp.layers = torch.nn.ModuleList([FakeMoEBlock(model.config)])
+    modifier = _RecordingModifier(sparsity=0.5)
+    state = make_state(model)
+
+    modifier.initialize(state)
+    modifier.update_event(state, Event(type_=EventType.CALIBRATION_START))
+    assert sorted(modifier._moe_stats) == ["layers.0", "layers.1", "mtp.layers.0"]
+
+    # the model forward never runs the MTP layer
+    with torch.no_grad():
+        model(torch.randn(2, 8, 16))
+    modifier.update_event(state, Event(type_=EventType.SEQUENTIAL_EPOCH_END))
+    modifier.update_event(state, Event(type_=EventType.CALIBRATION_END))
+    modifier.finalize(state)
+
+    assert model.layers[0].experts.num_experts == 4
+    assert model.layers[1].experts.num_experts == 4
+    assert model.mtp.layers[0].experts.num_experts == 8
+    assert model.mtp.layers[0].gate.weight.shape[0] == 8
+    assert model._moe_sparsity_config.num_experts == [4, 4]
