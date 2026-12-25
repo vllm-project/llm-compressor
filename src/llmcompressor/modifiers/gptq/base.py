@@ -59,6 +59,30 @@ _GPTQ_Q_PARAMS = [
 ]
 
 
+def _supports_w4afp8_cutlass(scheme: QuantizationScheme) -> bool:
+    """Check the resolved format independently of recipe syntax and observers."""
+    weights = scheme.weights
+    inputs = scheme.input_activations
+    return (
+        weights is not None
+        and weights.type == "int"
+        and weights.num_bits == 4
+        and weights.symmetric
+        and not weights.dynamic
+        and weights.strategy == QuantizationStrategy.GROUP
+        and weights.group_size == 128
+        and weights.scale_dtype in (None, torch.bfloat16)
+        and weights.actorder is None
+        and inputs is not None
+        and inputs.type == "float"
+        and inputs.num_bits == 8
+        and inputs.symmetric
+        and inputs.dynamic is True
+        and inputs.strategy == QuantizationStrategy.TOKEN
+        and scheme.output_activations is None
+    )
+
+
 class GPTQModifier(Modifier, QuantizationMixin):
     """
     Implements the GPTQ algorithm from https://arxiv.org/abs/2210.17323. This modifier
@@ -101,6 +125,9 @@ class GPTQModifier(Modifier, QuantizationMixin):
         - remove_hooks()
         - model.apply(freeze_module_quantization)
 
+    :param w4afp8_cutlass: Target dense vLLM Hopper W4AFP8 CUTLASS at TP=1.
+        Use eager GPTQ with FP8-rounded reconstruction for selection and feedback.
+        Requires BF16 weights, a W4AFP8 scheme, block_size=128 and actorder=None.
     :param block_size: Used to determine number of columns to compress in one pass
     :param dampening_frac: Amount of dampening to apply to H, as a fraction of the
         diagonal norm
@@ -163,6 +190,7 @@ class GPTQModifier(Modifier, QuantizationMixin):
     _q_param_names: ClassVar[list[str]] = _GPTQ_Q_PARAMS
 
     # gptq modifier arguments
+    w4afp8_cutlass: bool = False
     block_size: int = 128
     dampening_frac: float | None = 0.01
     actorder: ActivationOrdering | Sentinel | None = Sentinel("static")
@@ -223,6 +251,19 @@ class GPTQModifier(Modifier, QuantizationMixin):
                 # Apply modifier-level actorder to already-constructed QuantizationArgs.
                 scheme.weights.actorder = resolve_actorder(scheme.weights)
 
+        if self.w4afp8_cutlass and (
+            self.block_size != 128
+            or not config.config_groups
+            or not all(
+                _supports_w4afp8_cutlass(group)
+                for group in config.config_groups.values()
+            )
+        ):
+            raise ValueError(
+                "w4afp8_cutlass requires W4AFP8 in every group (symmetric INT4 "
+                "weights in groups of 128 and dynamic per-token FP8 inputs), "
+                "block_size=128 and actorder=None"
+            )
         return config
 
     def on_initialize(self, state: State, **kwargs) -> bool:
@@ -389,6 +430,10 @@ class GPTQModifier(Modifier, QuantizationMixin):
             module_list, self.batched_quantization, self.block_size
         ):
             quant_args = getattr_chain(batch[0], "quantization_scheme.weights")
+            if self.w4afp8_cutlass and any(
+                module.weight.dtype != torch.bfloat16 for module in batch
+            ):
+                raise ValueError("w4afp8_cutlass requires BF16 weights")
             batch_qparams = [module.weight_observer.get_qparams() for module in batch]
             names = [self._module_names[module] for module in batch]
             logger.info(f"Quantizing {len(batch)} module(s): {names}")
@@ -424,6 +469,7 @@ class GPTQModifier(Modifier, QuantizationMixin):
                     quant_args=quant_args,
                     blocksize=self.block_size,
                     percdamp=self.dampening_frac,
+                    w4afp8_cutlass=self.w4afp8_cutlass,
                 )
                 for index, comp_logger in enumerate(comp_loggers):
                     comp_logger.set_results(name="GPTQ", loss=losses[index].item())
