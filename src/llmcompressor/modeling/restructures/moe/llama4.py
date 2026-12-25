@@ -54,8 +54,6 @@ class Llama4LinearExperts(LinearExperts2D):
             expert: ExpertMLPWithGate = self[index]
             expert.copy_from_experts_module(experts, index)
 
-        self._record_source_metadata(experts, config)
-
         return self
 
     def __init__(

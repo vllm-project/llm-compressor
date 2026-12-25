@@ -315,20 +315,22 @@ class LinearExperts2D(torch.nn.ModuleList):
             expert: ExpertMLP = self[index]
             expert.copy_from_experts_module(experts, index)
 
-        # Needed by :meth:`to_experts_module` / ``repack_moe`` to restore the native
-        # fused experts class and config (see issue #2699).
-        self._record_source_metadata(experts, config)
-
         return self
 
-    def _record_source_metadata(
-        self, experts: FusedExpertsProtocol, config: PreTrainedConfig
-    ) -> None:
-        self._source_experts_cls = experts.__class__
-        self._source_config = config
+    @classmethod
+    def get_experts_cls(cls) -> type[FusedExpertsProtocol]:
+        """Return the native fused experts class this class was registered for,
+        which :meth:`to_experts_module` rebuilds (see issue #2699)."""
+        for experts_cls, linear_experts_cls in cls._registry.items():
+            if linear_experts_cls is cls:
+                return experts_cls
+        raise RuntimeError(
+            f"{cls.__name__} is not registered for any fused experts class, so it "
+            "cannot be packed back into one."
+        )
 
     @torch.no_grad()
-    def to_experts_module(self) -> FusedExpertsProtocol:
+    def to_experts_module(self, config: PreTrainedConfig) -> FusedExpertsProtocol:
         """
         Pack this linearized experts module back into the native fused 3D experts
         module it was created from.
@@ -339,18 +341,30 @@ class LinearExperts2D(torch.nn.ModuleList):
         serialization-only nested modules.
 
         The fused module is rebuilt at this module's *current* expert count,
-        which may be narrower than the source config's (e.g. after expert
-        pruning), so no expert slots are left uninitialized.
+        which may be narrower than ``config``'s (e.g. after expert pruning), so
+        no expert slots are left uninitialized.
+
+        :param config: the live config of the (sub-)model which owns this
+            module, which the fused module keeps a reference to like natively
+            constructed experts do. It is not modified.
         """
-        experts_cls, config = self._require_source_metadata()
-        config = _narrowed_config(config, self.num_experts)
+        experts_cls = self.get_experts_cls()
         pack_mode = self._expert_pack_mode()
 
         # ``self.parameters()`` may yield meta tensors for a disk-offloaded module.
         # Use the configured onload device when constructing the replacement.
         construction_device = get_execution_device(self)
         with torch.device(construction_device), skip_weights_initialize():
-            fused: FusedExpertsProtocol = experts_cls(config)
+            fused: FusedExpertsProtocol = experts_cls(
+                _narrowed_config(config, self.num_experts)
+            )
+
+        # Construct from the narrowed copy, but keep the live config like natively
+        # constructed experts do: `use_experts_implementation` dispatches on
+        # `self.config._experts_implementation` at each forward, and
+        # `set_experts_implementation` only updates the model's configs.
+        if hasattr(fused, "config"):
+            fused.config = config
 
         float_param = next(
             (
@@ -386,17 +400,6 @@ class LinearExperts2D(torch.nn.ModuleList):
             if isinstance(child, CompressedFusedLinear):
                 offload_module(child, **offload_kwargs)
         return fused
-
-    def _require_source_metadata(self) -> tuple[type, PreTrainedConfig]:
-        experts_cls = getattr(self, "_source_experts_cls", None)
-        config = getattr(self, "_source_config", None)
-        if experts_cls is None or config is None:
-            raise RuntimeError(
-                f"{type(self).__name__} is missing source experts metadata for "
-                "repack. It must be created via from_experts_module() or "
-                "load_quantizable_moe()."
-            )
-        return experts_cls, config
 
     def _expert_linears(self) -> list[torch.nn.Linear]:
         return [
@@ -610,8 +613,9 @@ class LinearExperts2D(torch.nn.ModuleList):
 def _narrowed_config(config: PreTrainedConfig, num_experts: int) -> PreTrainedConfig:
     """Copy ``config`` with its expert-count fields set to ``num_experts``, so
     a fused experts module can be rebuilt at a (possibly pruned) width without
-    mutating the config it was recorded from."""
-    narrowed = copy.copy(config)
+    mutating ``config``. Deep-copied so that a fused constructor writing to
+    nested config fields cannot reach ``config`` either."""
+    narrowed = copy.deepcopy(config)
     for key in NUM_EXPERTS_CONFIG_KEYS:
         if hasattr(narrowed, key):
             setattr(narrowed, key, num_experts)

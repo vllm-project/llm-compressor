@@ -111,10 +111,6 @@ def load_quantizable_moe(model_cls: type[PreTrainedModel] = AutoModelForCausalLM
         set_save_conversion_mapping(model, save_map)
         register_checkpoint_conversion_mapping(model_type, save_map, overwrite=True)
 
-        for _, module in get_linearized_moes(model):
-            module._source_experts_cls = experts_cls
-            module._source_config = _experts_config(module, model.config)
-
         return model
 
     with patch_attr(model_cls, "from_pretrained", patched):
@@ -221,6 +217,10 @@ def _experts_config(
     """
     if (module_config := getattr(module, "config", None)) is not None:
         return module_config
+    return _text_config(config)
+
+
+def _text_config(config: PreTrainedConfig | None) -> PreTrainedConfig:
     if config is None:
         raise TypeError("MoE linearization requires a model config")
     get_text_config = getattr(config, "get_text_config", None)
@@ -273,10 +273,25 @@ def repack_moe(model: PreTrainedModel) -> PreTrainedModel:
         return model
 
     for name, module in tqdm.tqdm(linearized, desc="Repacking experts"):
-        fused = module.to_experts_module()
+        fused = module.to_experts_module(_owning_config(model, name))
         model.set_submodule(name, fused)
 
     return model
+
+
+def _owning_config(model: torch.nn.Module, name: str) -> PreTrainedConfig:
+    """Return the config of the innermost :class:`PreTrainedModel` containing the
+    module at ``name``. This is the config object transformers hands that
+    sub-model's experts, and the one ``set_experts_implementation`` updates, so
+    models with several MoE sub-models get the right config for each.
+    """
+    owner = model
+    atoms = name.split(".")
+    for depth in range(1, len(atoms)):
+        submodule = model.get_submodule(".".join(atoms[:depth]))
+        if isinstance(submodule, PreTrainedModel):
+            owner = submodule
+    return _text_config(getattr(owner, "config", None))
 
 
 def get_non_linearized_moes(
