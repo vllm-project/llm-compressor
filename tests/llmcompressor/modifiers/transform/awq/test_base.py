@@ -1267,3 +1267,44 @@ def test_apply_smoothing_standard_bias():
         rtol=1e-5,
     )
     assert_close(attention(hidden_states), expected_output, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "rows,cols,block_h,block_w",
+    [(64, 128, 128, 128), (192, 320, 128, 128), (17, 19, 8, 8)],
+)
+def test_awq_compute_layer_means_block_non_divisible(rows, cols, block_h, block_w):
+    from compressed_tensors.quantization import (
+        QuantizationArgs,
+        QuantizationScheme,
+        QuantizationStrategy,
+    )
+
+    torch.manual_seed(0)
+    lin = torch.nn.Linear(cols, rows, bias=False)
+    scheme = QuantizationScheme(
+        targets=["Linear"],
+        weights=QuantizationArgs(
+            num_bits=8,
+            type="float",
+            strategy=QuantizationStrategy.BLOCK,
+            block_structure=[block_h, block_w],
+        ),
+    )
+    lin.quantization_scheme = scheme
+
+    got = AWQModifier._compute_layer_means([lin])
+
+    # Manual per-block reference normalization without padding contamination
+    w = lin.weight.detach().abs().clone()
+    ref_norm = torch.empty_like(w)
+    for r0 in range(0, rows, block_h):
+        r1 = min(r0 + block_h, rows)
+        for c0 in range(0, cols, block_w):
+            c1 = min(c0 + block_w, cols)
+            blk = w[r0:r1, c0:c1]
+            ref_norm[r0:r1, c0:c1] = blk / (blk.max() + 1e-6)
+    expected = ref_norm.mean(dim=0).to(got.dtype)
+
+    torch.testing.assert_close(got, expected, atol=1e-6, rtol=1e-6)
