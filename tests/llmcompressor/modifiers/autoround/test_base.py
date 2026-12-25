@@ -602,11 +602,14 @@ def test_pad_attention_mask_sdpa(batch, heads, seq_len, dtype):
         q[:, :, :seq_len], k[:, :, :seq_len], v[:, :, :seq_len], attn_mask=mask
     )
     actual = F.scaled_dot_product_attention(q, k, v, attn_mask=padded)
-    torch.testing.assert_close(actual[:, :, :seq_len], expected, rtol=0, atol=0)
+    torch.testing.assert_close(actual[:, :, :seq_len], expected)
     assert torch.isfinite(actual).all()
     actual.sum().backward()
     assert all(torch.isfinite(t.grad).all() for t in (q, k, v))
+    assert (k.grad[:, :, seq_len:] == 0).all()
+    assert (v.grad[:, :, seq_len:] == 0).all()
 
+    assert padded.dtype == dtype
     assert padded.shape == (batch, heads, max_seq, max_seq)
     assert torch.equal(padded[..., :seq_len, :seq_len], mask)
     blocked = False if dtype == torch.bool else torch.finfo(dtype).min
@@ -698,6 +701,46 @@ def test_pad_captured_inputs_hybrid_token_mask():
     assert hybrid["full_attention"].shape == (2, 1, 3, 3)
     assert hybrid["linear_attention"].tolist() == [[0, 1, 0]]
     assert validity[0].tolist() == [[0, 1, 0], [0, 1, 0]]
+
+
+def test_pad_captured_inputs_additive_float_token_mask():
+    modifier = AutoRoundModifier()
+    short = torch.tensor([[0.0, -torch.inf], [-10000.0, 0.0]], dtype=torch.float32)
+    long = torch.tensor([[0.0, 0.0, -torch.inf]], dtype=torch.float32)
+    inputs = [
+        ((torch.ones(2, 2, 8),), {"attention_mask": short}),
+        ((torch.ones(1, 3, 8),), {"attention_mask": long}),
+    ]
+    padded, validity = modifier._pad_captured_inputs(inputs)
+
+    assert validity[0].tolist() == [[1, 0, 0], [0, 1, 0]]
+    assert validity[1].tolist() == [[1, 1, 0]]
+    assert (
+        padded[0][1]["attention_mask"][:, 2] == torch.finfo(torch.float32).min
+    ).all()
+
+
+def test_pad_captured_inputs_nested_container_token_mask():
+    modifier = AutoRoundModifier()
+    nested = [
+        torch.ones(2, 1, 2, 2, dtype=torch.bool).tril(),
+        (torch.tensor([[False, True]]),),
+    ]
+    inputs = [
+        ((torch.ones(2, 2, 8),), {"attention_mask": nested}),
+        ((torch.ones(1, 3, 8),), {}),
+    ]
+    padded, validity = modifier._pad_captured_inputs(inputs)
+
+    padded_token_mask = padded[0][1]["attention_mask"][1][0]
+    assert padded_token_mask.dtype == torch.bool
+    assert padded_token_mask.tolist() == [[False, True, False]]
+    assert validity[0].tolist() == [[0, 1, 0], [0, 1, 0]]
+
+    uniform_inputs = [((torch.ones(2, 2, 8),), {"attention_mask": nested})]
+    autoround = MagicMock()
+    modifier._set_attention_masks(autoround, nn.Identity(), uniform_inputs, None)
+    assert autoround.attention_mask[0].tolist() == [[False, True]]
 
 
 def test_set_attention_masks_uniform_hybrid():

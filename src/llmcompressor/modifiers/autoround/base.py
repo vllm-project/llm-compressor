@@ -846,10 +846,10 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
     @staticmethod
     def _mask_for_loss(mask: Any) -> Any:
         """Prefer explicit token validity over a hybrid layer's attention pattern."""
+        for leaf in tree_leaves(mask):
+            if isinstance(leaf, torch.Tensor) and leaf.ndim == 2:
+                return leaf
         if isinstance(mask, dict):
-            for leaf in tree_leaves(mask):
-                if isinstance(leaf, torch.Tensor) and leaf.ndim == 2:
-                    return leaf
             return mask.get("full_attention")
         return mask
 
@@ -913,7 +913,13 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
                 (1, seq_len),
                 (batch_size, seq_len),
             ):
-                validity[:, :seq_len] = mask
+                if mask.is_floating_point():
+                    if (mask < 0).any():
+                        validity[:, :seq_len] = (mask >= 0).long()
+                    else:
+                        validity[:, :seq_len] = (mask > 0.5).long()
+                else:
+                    validity[:, :seq_len] = mask.long()
             else:
                 validity[:, :seq_len] = 1
             attention_masks.append(validity)
@@ -938,11 +944,16 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
             if not isinstance(x, torch.Tensor) or x.ndim == 0:
                 return x
 
-            additive = x.ndim >= 3 and x.is_floating_point()
+            additive = x.is_floating_point() and (x.ndim >= 3 or bool((x < 0).any()))
             if x.ndim >= 3 and x.shape[-2] == seq_len:
-                x = F.pad(x, (0, 0, 0, pad), value=0 if additive else 1)
+                pad_val = 0.0 if additive else (True if x.dtype == torch.bool else 1)
+                x = F.pad(x, (0, 0, 0, pad), value=pad_val)
             if x.shape[-1] == seq_len:
-                blocked = torch.finfo(x.dtype).min if additive else 0
+                blocked = (
+                    torch.finfo(x.dtype).min
+                    if additive
+                    else (False if x.dtype == torch.bool else 0)
+                )
                 x = F.pad(x, (0, pad), value=blocked)
             return x
 
