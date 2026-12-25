@@ -2,6 +2,7 @@
 Dynamic SmoothQuant mapping builders for architectures that need model-aware logic.
 """
 
+import re
 from collections.abc import Callable
 
 from loguru import logger
@@ -16,7 +17,11 @@ from llmcompressor.modifiers.transform.utils.hybrid_attention import (
     get_config_layer_types,
 )
 
-__all__ = ["SMOOTHQUANT_DYNAMIC_MAPPING_REGISTRY", "get_layer_mappings_from_model"]
+__all__ = [
+    "SMOOTHQUANT_DYNAMIC_MAPPING_REGISTRY",
+    "build_gemma4_smoothquant_mappings",
+    "get_layer_mappings_from_model",
+]
 
 
 def get_layer_mappings_from_model(model: Module) -> list[LayerMap]:
@@ -126,7 +131,72 @@ def build_qwen3_5_dense_smoothquant_mappings(model: Module) -> list[LayerMap]:
     )
 
 
+def build_gemma4_smoothquant_mappings(model: Module) -> list[LayerMap]:
+    """
+    Build SmoothQuant mappings for Gemma 4 text decoder layers.
+
+    Gemma 4 layers have four norms. ``post_attention_layernorm`` normalizes the
+    attention output before the residual add, and the MLP reads
+    ``pre_feedforward_layernorm``, so the default ``post_attention_layernorm`` ->
+    ``gate_proj``/``up_proj`` mapping is not an identity transform.
+
+    The attention projections also differ per layer: KV-shared layers reuse an
+    earlier layer's keys and values and only have ``q_proj``, and with
+    ``attention_k_eq_v`` full-attention layers have no ``v_proj``. Layers are
+    therefore grouped by the projections they actually have. In MoE layers the
+    router reads the residual stream and the experts read
+    ``pre_feedforward_layernorm_2``, so ``pre_feedforward_layernorm`` only feeds
+    the dense ``mlp``.
+    """
+    groups: dict[tuple[str, ...], list[str]] = {}
+    layer_names = []
+    for name, module in model.named_modules():
+        if not module.__class__.__name__.endswith("TextDecoderLayer"):
+            continue
+        attention = getattr(module, "self_attn", None)
+        if attention is None:
+            continue
+        projections = tuple(
+            proj
+            for proj in ("q_proj", "k_proj", "v_proj")
+            if getattr(attention, proj, None) is not None
+        )
+        groups.setdefault(projections, []).append(re.escape(name))
+        layer_names.append(re.escape(name))
+
+    if not layer_names:
+        raise ValueError("Gemma 4 SmoothQuant mappings found no text decoder layers.")
+
+    mappings = []
+    for projections, names in groups.items():
+        if not projections:
+            continue
+        layers = "|".join(names)
+        mappings.append(
+            LayerMap(
+                balance_layers=[
+                    rf"re:^({layers})\.self_attn\.{proj}$" for proj in projections
+                ],
+                smooth_layers=rf"re:^({layers})\.input_layernorm$",
+            )
+        )
+
+    layers = "|".join(layer_names)
+    mappings.append(
+        LayerMap(
+            balance_layers=[
+                rf"re:^({layers})\.mlp\.gate_proj$",
+                rf"re:^({layers})\.mlp\.up_proj$",
+            ],
+            smooth_layers=rf"re:^({layers})\.pre_feedforward_layernorm$",
+        )
+    )
+    return mappings
+
+
 SMOOTHQUANT_DYNAMIC_MAPPING_REGISTRY: dict[str, Callable[[Module], list[LayerMap]]] = {
+    "Gemma4ForCausalLM": build_gemma4_smoothquant_mappings,
+    "Gemma4ForConditionalGeneration": build_gemma4_smoothquant_mappings,
     "Qwen3_5MoeForConditionalGeneration": build_qwen3_5_moe_smoothquant_mappings,
     "Qwen3_5MoeForCausalLM": build_qwen3_5_moe_smoothquant_mappings,
     "Qwen3_5ForCausalLM": build_qwen3_5_dense_smoothquant_mappings,
