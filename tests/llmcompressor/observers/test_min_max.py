@@ -1,5 +1,6 @@
 import pytest
 import torch
+from compressed_tensors.quantization import preset_name_to_scheme
 from compressed_tensors.quantization.quant_args import QuantizationArgs
 
 from llmcompressor.observers import Observer
@@ -84,3 +85,23 @@ def test_min_max_observer_value_update():
         else:
             assert abs(curr_max - 2.2600) < delta
             assert abs(curr_min - (-0.2900)) < delta
+
+
+def test_nvfp4_global_scale_is_independent_of_token_axes():
+    first = torch.zeros(2, 32)
+    first[:, :16] = 32.0
+    second = first.flip(dims=(-1,))
+
+    def calibrate(batches):
+        args = preset_name_to_scheme("NVFP4", ["Linear"]).input_activations
+        observer = Observer.load_from_registry(
+            "minmax", base_name="input", args=args, averaging_constant=0.5
+        )
+        for batch in batches:
+            observer(batch)
+        return observer.get_global_scale()
+
+    torch.testing.assert_close(
+        calibrate([first, second]),
+        calibrate([first.unsqueeze(0), second.unsqueeze(0)]),
+    )

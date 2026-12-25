@@ -119,9 +119,9 @@ def _flatten_activation(value: torch.Tensor, args: QuantizationArgs):
         raise ValueError("Channel quantization cannot be applied to activations")
 
     if args.strategy in (QuantizationStrategy.GROUP, QuantizationStrategy.TENSOR_GROUP):
-        # (batch_size * seq_len, num_groups, group_size)
+        # (num_tokens, num_groups, group_size)
         # warning: group activation quantization uses compute_dynamic_scales_and_zp
-        return value.flatten(0, 1).unflatten(-1, (-1, args.group_size))
+        return value.reshape(-1, value.size(-1)).unflatten(-1, (-1, args.group_size))
 
     if args.strategy == QuantizationStrategy.BLOCK:
         raise ValueError("Block quantization cannot be applied to activations")
