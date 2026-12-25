@@ -60,16 +60,23 @@ children, and source forward methods are not used.
 The handler owns one pending entry per live target:
 
 ```python
-handler.mapping[target] = {
-    "source": source_holder,
-    "restructures": [],  # ordered operations registered during meta restructuring
-}
+entry = handler.mapping[target]
+entry["source"]        # retained source holder (deleted after transfer)
+entry["restructures"]  # ordered operations registered during meta restructuring
 ```
+
+`handler.mapping` itself is read-only; the entries are the handler's internal
+dictionaries, so entry mutation is likewise reserved for the restructures.
+First-party code that hands entries back to restructures uses
+`pending_entries(modules)`; entries are removed from the handler once their
+subgraph materializes.
 
 `apply_restructuring()` then invokes each operation's `restructure_targets()`.
 An operation may change a module in place or replace it. Replacements update the
 model and the shared mapping; MoE conversion also accounts for its generated
 children. No restructuring metadata is attached to live modules.
+`apply_restructuring()` and `restore_modules()` return the (possibly replaced)
+model root.
 
 The current order is:
 
@@ -97,8 +104,7 @@ The sequential pipeline submits final offloads through its writer, flushes befor
 set_onload_device(model, onload_device)
 handler = RestructureHandler(model, layerwise_decompression=enabled)
 handler.convert_model_to_meta()
-handler.apply_restructuring()
-model = handler.model
+model = handler.apply_restructuring()
 initialize_modifiers(model)
 
 # Trace the calibration structure, keeping registered state on meta.
@@ -155,7 +161,7 @@ objects. It leaves already-real target state and state absent from the source
 alone, checks compatible shapes, and empties the source state dictionaries.
 
 Permanent conversions release their source after transfer. Offset-norm conversion
-keeps the original native norm in its own `original_modules` mapping until restore;
+keeps the original native norm behind its read-only `original_modules` view until restore;
 it is no longer pending in the handler. Restoration converts the calibrated weight
 back to the native representation, replaces module references, and updates the
 caller's module dictionary so the following offload sees the restored modules.
@@ -180,8 +186,8 @@ Implement these contracts:
 
 | Method | Contract |
 | --- | --- |
-| `restructure_targets(model, mapping)` | Operate on meta tensors, register affected entries, update replacement references and mappings, and return the model. |
-| `restructure_and_transfer_sources(targets, device, offload_kwargs)` | Convert onloaded source values, transfer into existing targets, and remove consumed `source` entries. Update offload settings if generating children. |
+| `restructure_targets(model, mapping)` | Operate on meta tensors, register affected entries with `entry["restructures"].append(self)`, update replacement references and mappings, and return the model. |
+| `restructure_and_transfer_sources(targets)` | Convert onloaded source values, transfer into existing targets, and release each source with `del entry["source"]`. |
 | `restore(model, modules)` | Optional; undo temporary conversions only for supplied modules, update both model and dictionary references, and return the model. The default is a no-op. |
 
 For a conversion that preserves each module's children and edits its direct
@@ -199,7 +205,7 @@ class ExampleRestructure(ModuleRestructure):
                 convert(module)  # must also work on meta
         return model
 
-    def restructure_and_transfer_sources(self, targets, device, offload_kwargs):
+    def restructure_and_transfer_sources(self, targets):
         for target, entry in targets.items():
             convert(entry["source"])
             transfer_module_state(target, entry["source"])

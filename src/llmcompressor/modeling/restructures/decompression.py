@@ -29,11 +29,15 @@ class DecompressionRestructure(ModuleRestructure):
             self._decompress(module)
         return model
 
-    def restructure_and_transfer_sources(self, targets, device, offload_kwargs):
+    def restructure_and_transfer_sources(
+        self,
+        targets: dict[Module, dict],
+    ) -> None:
         """Decompress sources, transfer their weights, and release them."""
         for target, entry in targets.items():
-            self._decompress(entry["source"])
-            transfer_module_state(target, entry["source"])
+            source = entry["source"]
+            self._decompress(source)
+            transfer_module_state(target, source)
             del entry["source"]
 
     @staticmethod

@@ -127,11 +127,7 @@ def onload_and_restructure_modules(
     ``modules`` includes the live descendants owned by the subgraph, as returned by
     ``Subgraph.submodule_dict``. Retained source trees can have a different structure.
     """
-    pending = {
-        module: restructure_handler.mapping[module]
-        for module in modules.values()
-        if module in restructure_handler.mapping
-    }
+    pending = restructure_handler.pending_entries(modules.values())
 
     # 1. Onload the source modules, use offload cache implementation for shared tensors
     offload_kwargs = {}
@@ -154,7 +150,7 @@ def onload_and_restructure_modules(
             for target, entry in pending.items()
             if restructure in entry["restructures"]
         }
-        restructure.restructure_and_transfer_sources(selected, device, offload_kwargs)
+        restructure.restructure_and_transfer_sources(selected)
 
     # 3. Transfer unchanged modules and remove all pending entries from the handler.
     for target, entry in pending.items():
@@ -162,7 +158,7 @@ def onload_and_restructure_modules(
         if not entry["restructures"]:
             transfer_module_state(target, entry["source"])
             del entry["source"]
-        del restructure_handler.mapping[target]
+        restructure_handler.pop_entry(target)
 
     # 4. qparams are initialized as meta and don't exist on source modules,
     # make these real

@@ -7,6 +7,12 @@ from abc import ABC, abstractmethod
 import torch
 from torch.nn import Module
 
+__all__ = [
+    "ModuleRestructure",
+    "replace_module_references",
+    "transfer_module_state",
+]
+
 
 class ModuleRestructure(ABC):
     """Define a conversion on meta targets and their retained real sources.
@@ -25,26 +31,26 @@ class ModuleRestructure(ABC):
     ) -> Module:
         """Restructure the meta model and return its possibly replaced root.
 
-        ``mapping`` is the handler's shared target-to-source dictionary. Register
-        this operation in an entry's ``restructures`` list. A replacement must
-        move its entry to the new target and update any child entries it replaces.
+        ``mapping`` is the handler's internal target-to-entry dictionary. An
+        entry is ``{"source": module, "restructures": [...]}``; register this
+        operation by appending to the entry's ``restructures`` list. A
+        replacement must move its entry to the new target and update any
+        child entries it replaces.
         """
 
     @abstractmethod
     def restructure_and_transfer_sources(
         self,
         targets: dict[Module, dict],
-        device: torch.device,
-        offload_kwargs: dict[str, dict],
     ) -> None:
-        """Restructure onloaded sources and transfer state to initialized targets.
+        """Restructure onloaded sources and transfer state into live targets.
 
-        ``targets`` contains only pending entries registered for this operation.
-        Modify their sources, then transfer direct tensor state into the existing
-        live targets, preserving modifier hooks and target module identities.
-        Delete each entry's ``source`` after transfer; temporary restructures own
-        any sources they retain for restoration. ``offload_kwargs`` carries cache
-        settings keyed by FQN, including settings for newly generated children.
+        ``targets`` contains only the pending entries registered for this
+        operation. Modify their sources, then transfer direct tensor state into
+        the existing live targets, preserving modifier hooks and target module
+        identities. Remove each entry's ``source`` after transfer
+        (``del entry["source"]``); temporary restructures own any sources they
+        retain for restoration.
         """
 
     def restore(

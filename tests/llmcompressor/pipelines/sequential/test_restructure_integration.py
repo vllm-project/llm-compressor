@@ -437,14 +437,12 @@ def test_independent_reuses_handler_without_replaying_restructures(
 
         def count_transfers(
             targets,
-            device,
-            offload_kwargs,
             *,
             original=original,
             kind=type(restructure),
         ):
             converted[kind] += len(targets)
-            return original(targets, device, offload_kwargs)
+            return original(targets)
 
         monkeypatch.setattr(
             restructure, "restructure_and_transfer_sources", count_transfers

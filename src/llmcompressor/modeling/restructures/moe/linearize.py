@@ -177,14 +177,17 @@ class MoELinearizationRestructure(ModuleRestructure):
     tree on both the meta model and the onloaded real source.
     """
 
+    def __init__(self) -> None:
+        self._config: PreTrainedConfig | None = None
+
     def restructure_targets(
         self,
         model: torch.nn.Module,
         mapping: dict[torch.nn.Module, dict],
     ) -> torch.nn.Module:
-        self.config = getattr(model, "config", None)
+        self._config = getattr(model, "config", None)
         for _, module in get_non_linearized_moes(model):
-            target = self._linearize(module, self.config)
+            target = self._linearize(module, self._config)
             entry = mapping[module]
             entry["restructures"].append(self)
             # Linearization consumes the entire original experts tree.
@@ -194,10 +197,13 @@ class MoELinearizationRestructure(ModuleRestructure):
             model = replace_module_references(model, module, target)
         return model
 
-    def restructure_and_transfer_sources(self, targets, device, offload_kwargs):
+    def restructure_and_transfer_sources(
+        self,
+        targets: dict[torch.nn.Module, dict],
+    ) -> None:
         for target, entry in targets.items():
             source = entry["source"]
-            converted = self._linearize(source, self.config)
+            converted = self._linearize(source, self._config)
             for name, module in converted.named_modules():
                 transfer_module_state(target.get_submodule(name), module)
             for child in source.modules():
