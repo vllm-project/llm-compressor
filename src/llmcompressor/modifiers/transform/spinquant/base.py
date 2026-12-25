@@ -137,6 +137,15 @@ class SpinQuantModifier(Modifier, use_enum_values=True):
 
         config_groups = {}
         if SpinquantRotation.R1 in self.rotations:
+            for name, _ in state.model.named_modules():
+                if name.endswith("post_feedforward_layernorm"):
+                    raise ValueError(
+                        "R1 is not supported for models that normalize the outputs "
+                        f"of attention and MLP blocks (found `{name}`). These norms "
+                        "scale each channel before the residual stream, so rotating "
+                        "it would change the model's outputs. Remove R1 from "
+                        "`rotations`."
+                    )
             config_groups["R1"] = self._create_r1_scheme()
 
         if SpinquantRotation.R2 in self.rotations:

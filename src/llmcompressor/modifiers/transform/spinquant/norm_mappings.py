@@ -55,9 +55,28 @@ _cohere2_moe_mappings = [
     ),
 ]
 
+# Gemma 2 and 3 apply post_attention_layernorm to the attention output; the MLP
+# input norm is pre_feedforward_layernorm.
+_gemma2_mappings = [
+    NormMapping(
+        norm="re:.*input_layernorm$",
+        linears=["re:.*q_proj$", "re:.*k_proj$", "re:.*v_proj$"],
+    ),
+    NormMapping(
+        norm="re:.*pre_feedforward_layernorm$",
+        linears=["re:.*up_proj$", "re:.*gate_proj$"],
+    ),
+    NormMapping(
+        norm="model.norm",
+        linears=["lm_head"],
+    ),
+]
+
 NORM_MAPPING_REGISTRY: dict[str, list[NormMapping]] = {
     "LlamaForCausalLM": _default_mappings,
     "Cohere2MoeForCausalLM": _cohere2_moe_mappings,
+    "Gemma2ForCausalLM": _gemma2_mappings,
+    "Gemma3ForCausalLM": _gemma2_mappings,
 }
 
 
