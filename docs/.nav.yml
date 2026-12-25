@@ -71,6 +71,7 @@ nav:
     - developer-tutorials/index.md
     - Adding a New Modifier: developer-tutorials/add-modifier.md
     - Adding a New Observer: developer-tutorials/add-observer.md
+    - Model Restructuring Lifecycle: developer-tutorials/model-restructuring.md
     - Adding MoE Calibration Support for a New Model: developer-tutorials/add-moe-support.md
     - Adding Custom Transformers Modeling Support: developer-tutorials/add-custom-model.md
   - Open Research Hub:

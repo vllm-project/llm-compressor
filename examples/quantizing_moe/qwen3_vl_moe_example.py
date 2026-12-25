@@ -18,7 +18,7 @@ from llmcompressor.utils import load_context
 model_id = "Qwen/Qwen3-VL-30B-A3B-Instruct"
 with load_context(Qwen3VLMoeForConditionalGeneration):
     model = Qwen3VLMoeForConditionalGeneration.from_pretrained(model_id)
-processor = AutoProcessor.from_pretrained(model_id)
+    processor = AutoProcessor.from_pretrained(model_id)
 
 # Oneshot arguments
 DATASET_ID = "lmms-lab/flickr30k"

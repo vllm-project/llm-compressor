@@ -11,7 +11,7 @@ with load_context():
     model = AutoModelForCausalLM.from_pretrained(
         model_id, device_map="disk", offload_folder="offload_folder"
     )
-tokenizer = AutoTokenizer.from_pretrained(model_id)
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
 
 recipe = RazorPruningModifier(sparsity=0.25, report_path="qwen3_report.json")
 

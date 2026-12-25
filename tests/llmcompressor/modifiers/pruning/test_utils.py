@@ -7,7 +7,7 @@ layer pruning, which slices the expert module list and reorders the router.
 import pytest
 import torch
 
-from llmcompressor.modeling.moe.linear_experts import ExpertMLP
+from llmcompressor.modeling.restructures.moe.linear_experts import ExpertMLP
 from llmcompressor.modifiers.pruning.expert_sparsity.utils import prune_moe_layer
 from tests.llmcompressor.modifiers.pruning.fake_moe import FakeMoEConfig, FakeMoEModel
 

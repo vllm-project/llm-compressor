@@ -580,7 +580,11 @@ def torchrun(world_size: int = 1, init_dist: bool = False):
                     raise RuntimeError(
                         f"Module {func.__module__} has no __file__ attribute"
                     )
-                func_name = func.__name__
+                # Preserve parameter IDs so each launch runs one test case and
+                # initializes its process group only once.
+                test_id = os.environ.get(
+                    "PYTEST_CURRENT_TEST", f"{file_path}::{func.__name__}"
+                ).rsplit(" (", 1)[0]
 
                 cmd = [
                     sys.executable,
@@ -596,7 +600,7 @@ def torchrun(world_size: int = 1, init_dist: bool = False):
                     "torchrun",
                     "-m",
                     "pytest",
-                    f"{file_path}::{func_name}",
+                    test_id,
                     "-sx",
                 ]
 

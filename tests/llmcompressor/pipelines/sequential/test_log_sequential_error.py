@@ -9,7 +9,8 @@ from torch.utils.data import DataLoader
 
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import active_session
-from llmcompressor.modeling.moe.context import (
+from llmcompressor.modeling.restructures import RestructureHandler
+from llmcompressor.modeling.restructures.moe.context import (
     get_calibrate_all_experts_flag,
     moe_calibration_context,
 )
@@ -126,6 +127,7 @@ def test_enabled_propagate_true(
         model,
         fake_dataloader,
         DatasetArguments(log_sequential_error=True, propagate_error=True),
+        RestructureHandler(model),
     )
 
     sqnr_values = _sqnr_values(messages)
@@ -147,6 +149,7 @@ def test_enabled_propagate_false(
         model,
         fake_dataloader,
         DatasetArguments(log_sequential_error=True, propagate_error=False),
+        RestructureHandler(model),
     )
 
     sqnr_values = _sqnr_values(messages)
@@ -167,6 +170,7 @@ def test_disabled_propagate_true(
         model,
         fake_dataloader,
         DatasetArguments(log_sequential_error=False, propagate_error=True),
+        RestructureHandler(model),
     )
 
     assert _sqnr_values(messages) == []
@@ -185,6 +189,7 @@ def test_disabled_propagate_false(
         model,
         fake_dataloader,
         DatasetArguments(log_sequential_error=False, propagate_error=False),
+        RestructureHandler(model),
     )
 
     assert _sqnr_values(messages) == []
@@ -192,7 +197,7 @@ def test_disabled_propagate_false(
 
 @pytest.mark.parametrize(
     ("propagate_error", "log_sequential_error"),
-    [(True, False), (False, True)],
+    [(True, False), (False, True), (True, True), (False, False)],
 )
 def test_propagation_uses_router_without_changing_calibration(
     monkeypatch,
@@ -223,10 +228,14 @@ def test_propagation_uses_router_without_changing_calibration(
                 propagate_error=propagate_error,
                 log_sequential_error=log_sequential_error,
             ),
+            RestructureHandler(model),
         )
         assert get_calibrate_all_experts_flag()
 
-    expected = [True] * NUM_BATCHES + [False] * NUM_BATCHES
+    calibration = [True] * NUM_BATCHES
+    second_pass = propagate_error or log_sequential_error
+    expected = calibration + ([False] * NUM_BATCHES if second_pass else [])
     for subgraph in fake_subgraphs[:-1]:
         assert calls[id(subgraph)] == expected
-    assert calls[id(fake_subgraphs[-1])][:NUM_BATCHES] == [True] * NUM_BATCHES
+    # The last subgraph has no downstream consumer and may skip propagation.
+    assert calls[id(fake_subgraphs[-1])] in (calibration, expected)

@@ -3,8 +3,8 @@ from compressed_tensors.utils import patch_attr
 from transformers.core_model_loading import WeightRenaming
 
 from llmcompressor.modeling import patch_moe_mappings
-from llmcompressor.modeling.moe import conversion_mappings
-from llmcompressor.modeling.moe.conversion_mappings import (
+from llmcompressor.modeling.restructures.moe import conversion_mappings
+from llmcompressor.modeling.restructures.moe.conversion_mappings import (
     ARCH_TO_2D_MAPPINGS,
     get_linearize_load_mappings,
     has_linearize_load_mappings,

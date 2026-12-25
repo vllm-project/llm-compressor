@@ -40,8 +40,8 @@ with load_context():
         MODEL_ID,
         device_map="auto_offload",
     )
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
 # ---------------------------------------------------------------------------
 # Recipe: SmoothQuant (distributed-aware) + GPTQ W8A8

@@ -81,9 +81,8 @@ model_id = args.model
 init_dist()
 with load_context():
     model = AutoModelForCausalLM.from_pretrained(model_id, device_map="auto_offload")
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
 ##################################
-
-tokenizer = AutoTokenizer.from_pretrained(model_id)
 
 # Select calibration dataset.
 NUM_CALIBRATION_SAMPLES = args.nsamples

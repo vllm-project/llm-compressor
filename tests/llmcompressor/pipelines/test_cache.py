@@ -114,7 +114,7 @@ def test_iter_prefetch_onloads_accelerator_tensors(monkeypatch):
     """Regression test: prefetching tensors which onload to a device without
     record_stream support (e.g. MPS) must not crash."""
     accel = torch.accelerator.current_accelerator()
-    if accel is None:
+    if accel is None or not torch.accelerator.is_available():
         pytest.skip("No accelerator available")
 
     monkeypatch.setattr(

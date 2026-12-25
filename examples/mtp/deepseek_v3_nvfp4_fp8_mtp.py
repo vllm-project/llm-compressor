@@ -26,6 +26,7 @@ with load_context(DeepseekV3ForCausalLM, load_mtp=True):
         max_memory={"cpu": "500GiB"},
         offload_folder="offload_folder",
     )
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 assert hasattr(model, "mtp"), "This example requires Transformers MTP loading support."
 set_onload_device(model, "cuda")
 
@@ -51,7 +52,7 @@ recipe = [
 ]
 oneshot(
     model=model,
-    processor=AutoTokenizer.from_pretrained(MODEL_ID),
+    processor=tokenizer,
     recipe=recipe,
     dataset="perfectblend",
     splits="train[:512]",

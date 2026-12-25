@@ -63,7 +63,8 @@ _default_mappings = SpinQuantMapping(
 
 # Cohere2MoE: parallel block with batched MoE experts. Experts must be linearized and
 # the router converted to an nn.Linear before use; see
-# `llmcompressor.modeling.moe.cohere2_moe.prepare_cohere2_moe_for_spinquant`. The router
+# `prepare_cohere2_moe_for_spinquant` in `modeling.restructures.moe.cohere2_moe`.
+# The router
 # (`mlp.gate.linear`) is in `mlp_in` so R1 applies to it, keeping routing invariant.
 _cohere2_moe_mappings = SpinQuantMapping(
     embedding="re:.*embed_tokens$",

@@ -21,7 +21,7 @@ with load_context():
         max_memory={},
         offload_folder="offload_folder",
     )
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
 recipe = [
     REAPPruningModifier(sparsity=0.25),

@@ -11,7 +11,7 @@ MODEL_ID = "Qwen/Qwen3.8-27B"
 # Load model.
 with load_context(Qwen3_5ForConditionalGeneration):
     model = Qwen3_5ForConditionalGeneration.from_pretrained(MODEL_ID)
-processor = AutoProcessor.from_pretrained(MODEL_ID)
+    processor = AutoProcessor.from_pretrained(MODEL_ID)
 
 
 recipe = [

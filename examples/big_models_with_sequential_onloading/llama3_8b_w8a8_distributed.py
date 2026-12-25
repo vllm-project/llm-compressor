@@ -18,8 +18,8 @@ MODEL_ID = "meta-llama/Meta-Llama-3-8B-Instruct"
 init_dist()
 with load_context():
     model = AutoModelForCausalLM.from_pretrained(MODEL_ID, device_map="auto_offload")
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
 # QuantizationModifier automatically detects torch.distributed and
 # all-reduces activation observer statistics at layer boundaries

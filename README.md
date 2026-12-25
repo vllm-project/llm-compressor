@@ -49,23 +49,25 @@
 
 Big updates have landed in LLM Compressor! To get a more in-depth look, check out the [LLM Compressor overview](https://docs.google.com/presentation/d/1WNkYBKv_CsrYs69lb7bJKjh2dWt8U1HXUw7Gr4Wn3gE/edit?usp=sharing).
 
-Since the v0.14.0 release, a number of meaningful improvements have landed:
+Since the v0.15.0 release, a number of meaningful improvements have landed:
 
-* **HIGGS mixed-precision quantization**: [HIGGS](https://arxiv.org/pdf/2411.17525) collects layer-wise MSE sensitivity data and formulates an integer linear program to select an optimal mixed-precision configuration for a target average bitwidth. The resulting config can be passed to `oneshot` or `model_free_ptq`.
-* **Block-wise QAD**: A new `QADModifier` runs quantization-aware distillation after a weight-quantization modifier in the same recipe. It caches calibration inputs and the unquantized subgraph output as the teacher, then trains the quantized weights through compressed-tensors fake quantization, without loading a separate teacher model.
-* **Layerwise compression and sequential offloading**: The sequential pipeline can now decompress and compress one layer at a time, avoiding upfront whole-model conversion for large checkpoints. Onload/offload is managed manually with optional CPU staging and pinned memory.
-* **REAP reports and non-uniform pruning**: REAP now writes per-expert saliency reports, supports calibration-only report generation with `sparsity=0.0`, and accepts per-layer non-uniform expert sparsity. `n_routed_experts` is now recorded in config names, and GPT-OSS is skipped.
-* **MoNe expert pruning**: MoNe collapses low-saliency experts into constant "novice" vectors instead of removing them, keeping the router at full width while reducing expert compute.
-* **Faster observers for E8M0 formats**: The MSE and iMatrix observers gained exponential grid search and magnitude normalization for E8M0 scales, and the iMatrix observer now shares the MSE Triton kernel, with roughly 1.2-3.4x end-to-end speedups on tested models.
-* **MFPTQ SpinQuant rotations**: `SpinQuantConverter` applies offline R1/R2 Hadamard rotations directly to safetensors before model-free quantization, and `model_free_ptq` now accepts converter chains.
-* **MXFP6 and MXFP4xFP8 support**: Added MXFP6A8/MXFP6A16 schemes and examples, plus an MXFP4xFP8 example and refreshed quantization documentation.
-* **Broader hardware and model support**: The fused GPTQ Triton kernel now runs on Intel XPU, MTP layers load through Transformers `MtpModel`, and new checkpoints and examples include Nemotron 3.5 Super VL FP8, Zyphra Zaya1, Muse Spark, and Qwen3.6 MXFP4xFP8.
-* **Docs and community**: Added the Open Research Hub for community experiment results and a full Simplified Chinese README translation.
+* **Three new expert pruning algorithms**: HOPE is a second-order pruner that minimizes pairwise expert-interaction mass rather than first-order saliency, which matters most at 40-50% sparsity. AIMER is a calibration-free pruner that ranks experts from their weights alone and runs directly on the safetensors checkpoint. RAZOR scores experts by the damage their deletion would do to the layer's routed mixture output, accounting for the experts and router-promoted replacements that compensate. All three build on the new `ExpertPruningModifierBase` framework alongside REAP and MoNe.
+* **Token-masked calibration**: GPTQ's Hessian, REAP's saliency statistics, and MoNe's fusion statistics now all honor `use_loss_mask=True`, restricting calibration to selected tokens such as assistant responses instead of the full sequence. Shared helpers keep the masking behavior consistent across algorithms.
+* **iMatrix as the default weight observer**: When a calibration dataset is available, the iMatrix observer is now selected by default, with centralized defaults tuned from ablations (norm 2.8, magnitude normalization, 200-point grid, and `maxshrink=0.95`). Block-wise QAD keeps the RTN observer because it must reobserve, and the observer Triton kernels now also run on Intel XPU and support the FP8 grid search on SM80.
+* **MTP quantization support**: Multi-token prediction layers can now be quantized and exported across more architectures, including Qwen3.5/Qwen3.8, Qwen4 MoE, and GLM-MoE-DSA, with the corresponding MTP weight remappings and examples.
+* **Automatic sequential partitioning**: `sequential_targets_per_subgraph="auto"` groups consecutive sequential targets into subgraphs that fit in GPU memory, using per-modifier memory estimates for the Hessian, quantization scratch, and cached activations. It accounts for `gpu_memory_utilization`, offloaded calibration caches, DDP, and layerwise compression, and falls back to one target per subgraph when memory cannot be measured.
+* **Experimental LUT-B quantization**: Lookup-table (codebook) quantization is now available under `llmcompressor.modifiers.experimental.lutb`. Codebook observers fit the lookup tables with dynamic programming for single-scale and coordinate descent for block32 scales, and both GPTQ and delayed GPTQ variants are supported. Delayed GPTQ postpones codebook fitting until after GPTQ shifts the weights, improving accuracy.
 
-### Model highlights
+### Model Highlights
 
 The Red Hat AI team has been using LLM Compressor to produce a fresh batch of production-ready quantized checkpoints:
 
+* **Ergo NVFP4**: A mixed NVFP4/FP8 quantized checkpoint for [Ergo](https://huggingface.co/Amazon-FMR/Ergo-bf16). The routed experts are quantized to NVFP4 with GPTQ, while attention and the shared expert are quantized to FP8, reducing the checkpoint from ~2.22 TB to ~598 GB (~73% smaller).
+  - [RedHatAI/Ergo-NVFP4](https://huggingface.co/RedHatAI/Ergo-NVFP4)
+  - [Ergo NVFP4 MoE GPTQ Example](https://github.com/vllm-project/llm-compressor/pull/3622)
+* **Qwen4-35B-A3B FP4 Checkpoints**: FP4 quantized checkpoints for [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), with a format tailored to each GPU generation:
+  - [RedHatAI/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RedHatAI/Qwen4-35B-A3B-NVFP4): NVFP4, optimal for Blackwell GPUs.
+  - [RedHatAI/Qwen4-35B-A3B-MXFP4xFP8](https://huggingface.co/RedHatAI/Qwen4-35B-A3B-MXFP4xFP8): MXFP4xFP8, optimal for Hopper GPUs.
 * **MXFP4xFP8 Checkpoints**: Mixed-precision quantized checkpoints for [Muse Spark Open](https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B), [GLM-5.3](https://huggingface.co/zai-org/GLM-5.3), and [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) that assign MXFP4 or FP8 precision per layer. MXFP4 layers use MXFP4 weights with per-group FP8 dynamic activations, while the remaining quantized layers are FP8 block-wise. The checkpoints are optimized for Hopper GPUs.
   - [RedHatAI/Muse-Spark-Open-816B-A42B-MXFP4xFP8](https://huggingface.co/RedHatAI/Muse-Spark-Open-816B-A42B-MXFP4xFP8): Routed experts are MXFP4, while attention and the dense projections around the expert block remain FP8, averaging ~4.2 bits per parameter. This reduces the checkpoint from ~1644 GB to ~428 GB (~74% smaller). Supported in vLLM via [vllm-project/vllm#64389](https://github.com/vllm-project/vllm/pull/64389) until it is merged.
   - [RedHatAI/GLM-5.3-MXFP4xFP8](https://huggingface.co/RedHatAI/GLM-5.3-MXFP4xFP8): Routed experts and dense MLPs are MXFP4, while attention, shared experts, and the multi-token prediction layer remain FP8, averaging ~4.5 bits per parameter. This reduces the checkpoint from ~1507 GB to ~415 GB (~72% smaller). Supported in vLLM v0.32+.

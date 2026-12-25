@@ -56,7 +56,7 @@ with load_context(Glm5NextForConditionalGeneration):
         MODEL_ID,
         device_map="auto_offload",
     )
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
 # Configure the quantization algorithm to run.
 recipe = QuantizationModifier(

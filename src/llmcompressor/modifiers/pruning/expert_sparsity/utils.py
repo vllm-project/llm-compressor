@@ -9,7 +9,10 @@ import torch
 import torch.nn as nn
 from compressed_tensors.offload.utils import to_tensor
 
-from llmcompressor.modeling.moe.linear_experts import ExpertMLP, LinearExperts2D
+from llmcompressor.modeling.restructures.moe.linear_experts import (
+    ExpertMLP,
+    LinearExperts2D,
+)
 
 __all__ = [
     "get_experts_router",
@@ -31,8 +34,8 @@ def get_experts_router(
     :param moe_module: moe module with router and expert children
     """
 
-    from llmcompressor.modeling.moe.gpt_oss import GptOssLinearExperts
-    from llmcompressor.modeling.moe.llama4 import Llama4LinearExperts
+    from llmcompressor.modeling.restructures.moe.gpt_oss import GptOssLinearExperts
+    from llmcompressor.modeling.restructures.moe.llama4 import Llama4LinearExperts
 
     experts = None
     router = None
