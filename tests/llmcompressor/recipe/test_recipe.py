@@ -40,6 +40,18 @@ def test_recipe_create_instance_accepts_valid_recipe_file(recipe_str, tmp_path):
     assert recipe is not None, "Recipe could not be created from file"
 
 
+def test_recipe_create_instance_accepts_path_object(tmp_path):
+    content = yaml.safe_load(valid_recipe_strings()[0])
+    recipe_path = tmp_path / "recipe.yaml"
+    recipe_path.write_text(yaml.safe_dump(content), encoding="utf-8")
+    recipe = Recipe.create_instance(recipe_path)
+    expected = Recipe.create_instance(str(recipe_path))
+    assert len(recipe.modifiers) > 0
+    assert [type(mod) for mod in recipe.modifiers] == [
+        type(mod) for mod in expected.modifiers
+    ]
+
+
 @pytest.mark.parametrize("recipe_str", valid_recipe_strings())
 def test_serialization(recipe_str):
     recipe_instance = Recipe.create_instance(recipe_str)
