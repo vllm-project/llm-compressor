@@ -54,7 +54,8 @@ quant_stage:
                     targets: ["re:.*down_proj.*", "re:.*gate_proj.*", "re:.*up_proj.*"]
 """
 # Apply quantization.
-oneshot(model=model, recipe=recipe)
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-FP8-Dynamic-MultStrat"
+oneshot(model=model, recipe=recipe, processor=tokenizer, output_dir=SAVE_DIR)
 
 print("\n\n")
 print("========== SAMPLE GENERATION ==============")
@@ -65,9 +66,3 @@ input_ids = tokenizer("Hello my name is", return_tensors="pt").input_ids.to(
 output = model.generate(input_ids, max_new_tokens=100)
 print(tokenizer.decode(output[0]))
 print("==========================================\n\n")
-
-
-# Save to disk in compressed-tensors format.
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-FP8-Dynamic-MultStrat"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

@@ -256,6 +256,7 @@ def test_oneshot_expert_selection(
         pipeline="sequential",
         moe_calibrate_all_experts=False,
         propagate_error=False,
+        output_dir=str(tmp_path / "oneshot"),
     )
 
     # 1a. the pruning oneshot applied to the model

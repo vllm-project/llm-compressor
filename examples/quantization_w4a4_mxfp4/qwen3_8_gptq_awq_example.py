@@ -39,6 +39,7 @@ recipe = [
 ]
 
 # Apply quantization.
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-MXFP4"
 oneshot(
     model=model,
     processor=processor,
@@ -48,9 +49,5 @@ oneshot(
     max_seq_length=4096,
     num_calibration_samples=512,
     moe_calibrate_all_experts=True,
+    output_dir=SAVE_DIR,
 )
-
-# Save to disk in compressed-tensors format.
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-MXFP4"
-model.save_pretrained(SAVE_DIR)
-processor.save_pretrained(SAVE_DIR)

@@ -53,7 +53,14 @@ recipe = [
     ),
 ]
 
-oneshot(model=model, recipe=recipe, pipeline="datafree")
+SAVE_DIR = MODEL_ID.split("/")[1] + "-spinquantR1R2R4-nvfp4"
+oneshot(
+    model=model,
+    recipe=recipe,
+    pipeline="datafree",
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
+)
 
 # Set the uncalibrated `input_global_scale` to 1.0 (see module docstring).
 with torch.no_grad():
@@ -66,7 +73,6 @@ with torch.no_grad():
 
 # Sample generation skipped: R4 online rotation is unavailable in HF transformers.
 
-SAVE_DIR = MODEL_ID.split("/")[1] + "-spinquantR1R2R4-nvfp4"
 model.save_pretrained(SAVE_DIR, save_compressed=True)
 tokenizer.save_pretrained(SAVE_DIR)
 print(f"Saved compressed model to {SAVE_DIR}")

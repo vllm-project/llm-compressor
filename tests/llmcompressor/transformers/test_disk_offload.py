@@ -80,7 +80,7 @@ def _assert_weights_changed(before, after, targets):
 @pytest.mark.smoke
 @pytest.mark.integration
 class TestDiskOffloadQuantization:
-    def test_quantization_modifier(self, offloaded_model, dataset):
+    def test_quantization_modifier(self, tmp_path, offloaded_model, dataset):
         """QuantizationModifier computes weight_scale and weight_zero_point
         via update_offload_parameter during calibration."""
         oneshot(
@@ -104,6 +104,7 @@ class TestDiskOffloadQuantization:
             ),
             num_calibration_samples=NUM_CALIBRATION_SAMPLES,
             max_seq_length=MAX_SEQ_LENGTH,
+            output_dir=str(tmp_path / "oneshot"),
         )
 
         q_proj = offloaded_model.model.layers[0].self_attn.q_proj
@@ -116,7 +117,7 @@ class TestDiskOffloadQuantization:
             q_proj_3, "weight_scale"
         ), "weight_scale not found on disk-offloaded layer"
 
-    def test_gptq_modifier(self, offloaded_model, dataset):
+    def test_gptq_modifier(self, tmp_path, offloaded_model, dataset):
         """GPTQModifier updates weight, weight_scale, weight_zero_point
         via update_offload_parameter after hessian-based quantization."""
         before = _get_weight_snapshot(offloaded_model)
@@ -139,6 +140,7 @@ class TestDiskOffloadQuantization:
             recipe=recipe,
             num_calibration_samples=NUM_CALIBRATION_SAMPLES,
             max_seq_length=MAX_SEQ_LENGTH,
+            output_dir=str(tmp_path / "oneshot"),
         )
 
         after = _get_weight_snapshot(offloaded_model)
@@ -151,7 +153,7 @@ class TestDiskOffloadQuantization:
 @pytest.mark.smoke
 @pytest.mark.integration
 class TestDiskOffloadTransforms:
-    def test_smoothquant_modifier(self, offloaded_model, dataset):
+    def test_smoothquant_modifier(self, tmp_path, offloaded_model, dataset):
         """SmoothQuantModifier updates weight and bias on both smooth_layer and
         balance_layers via update_offload_parameter."""
         before = _get_weight_snapshot(offloaded_model)
@@ -162,12 +164,13 @@ class TestDiskOffloadTransforms:
             recipe=SmoothQuantModifier(smoothing_strength=0.5),
             num_calibration_samples=NUM_CALIBRATION_SAMPLES,
             max_seq_length=MAX_SEQ_LENGTH,
+            output_dir=str(tmp_path / "oneshot"),
         )
 
         after = _get_weight_snapshot(offloaded_model)
         _assert_weights_changed(before, after, ["input_layernorm", "q_proj"])
 
-    def test_awq_modifier(self, offloaded_model, dataset):
+    def test_awq_modifier(self, tmp_path, offloaded_model, dataset):
         """AWQModifier updates weight and bias via update_offload_parameter
         after grid search finds optimal smoothing scales."""
         before = _get_weight_snapshot(offloaded_model)
@@ -198,12 +201,13 @@ class TestDiskOffloadTransforms:
             recipe=recipe,
             num_calibration_samples=NUM_CALIBRATION_SAMPLES,
             max_seq_length=MAX_SEQ_LENGTH,
+            output_dir=str(tmp_path / "oneshot"),
         )
 
         after = _get_weight_snapshot(offloaded_model)
         _assert_weights_changed(before, after, ["q_proj", "k_proj", "v_proj"])
 
-    def test_smoothquant_with_quantization(self, offloaded_model, dataset):
+    def test_smoothquant_with_quantization(self, tmp_path, offloaded_model, dataset):
         """SmoothQuant followed by quantization: both transforms and quantization
         parameters must be persisted to the disk offload."""
         before = _get_weight_snapshot(offloaded_model)
@@ -234,6 +238,7 @@ class TestDiskOffloadTransforms:
             recipe=recipe,
             num_calibration_samples=NUM_CALIBRATION_SAMPLES,
             max_seq_length=MAX_SEQ_LENGTH,
+            output_dir=str(tmp_path / "oneshot"),
         )
 
         after = _get_weight_snapshot(offloaded_model)
@@ -272,6 +277,7 @@ class TestDiskOffloadSaveLoad:
             ),
             num_calibration_samples=NUM_CALIBRATION_SAMPLES,
             max_seq_length=MAX_SEQ_LENGTH,
+            output_dir=str(tmp_path / "oneshot"),
         )
 
         save_dir = tmp_path / "saved_model"

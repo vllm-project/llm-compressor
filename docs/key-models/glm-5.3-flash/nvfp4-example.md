@@ -70,7 +70,10 @@ recipe = QuantizationModifier(
     ],
 )
 
-# Apply algorithms.
+# Apply algorithms and save the compressed model. MTP tensors are copied
+# automatically by the save utility.
+model.generation_config.top_p = None
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4"
 oneshot(
     model=model,
     processor=tokenizer,
@@ -79,14 +82,8 @@ oneshot(
     splits="train[:512]",
     max_seq_length=2048,
     num_calibration_samples=512,
+    output_dir=SAVE_DIR,
 )
-
-# Save to disk compressed. MTP tensors (not built by transformers) are copied
-# over automatically by the save utility.
-model.generation_config.top_p = None
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)
 
 torch.distributed.destroy_process_group()
 ```

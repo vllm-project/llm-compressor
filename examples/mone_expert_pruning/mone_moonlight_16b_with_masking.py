@@ -99,6 +99,7 @@ recipe = MoNePruningModifier(
 # use_loss_mask=True restricts the fusion statistics to loss_mask=1 tokens:
 # masked-out tokens contribute to neither the routing score nor the output
 # fluctuation.
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-MoNe-25-masked"
 oneshot(
     model=model,
     tokenizer=tokenizer,
@@ -108,6 +109,7 @@ oneshot(
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
     use_loss_mask=True,
     moe_calibrate_all_experts=False,  # Disable calibrating all experts for MoNe
+    output_dir=SAVE_DIR,
 )
 
 # Confirm generations of the compressed model look sane.
@@ -119,8 +121,3 @@ sample = {key: value.to(model.device) for key, value in sample.items()}
 output = model.generate(**sample, max_new_tokens=100)
 print(tokenizer.decode(output[0].tolist()))
 print("==========================================\n\n")
-
-# Save to disk compressed.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-MoNe-25-masked"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

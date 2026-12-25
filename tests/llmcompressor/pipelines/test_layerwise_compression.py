@@ -49,7 +49,7 @@ def calibration_model(tmp_path, request):
     return model, data
 
 
-def test_oneshot_compresses_by_default(calibration_model):
+def test_oneshot_compresses_by_default(tmp_path, calibration_model):
     model, data = calibration_model
     oneshot(
         model=model,
@@ -58,12 +58,28 @@ def test_oneshot_compresses_by_default(calibration_model):
         recipe=GPTQModifier(scheme="W8A8", ignore=["lm_head"]),
         sequential_targets=["LlamaDecoderLayer"],
         stage_weights_in_pinned_memory=False,
+        output_dir=str(tmp_path / "oneshot"),
     )
 
     projection = model.model.layers[0].self_attn.q_proj
     assert projection.quantization_status == QuantizationStatus.COMPRESSED
     assert projection.weight.dtype == torch.int8
     assert model.ct_decompress_hook.id in model._forward_pre_hooks
+
+
+def test_oneshot_passes_save_options_to_transformers(tmp_path, calibration_model):
+    model, _ = calibration_model
+    output = tmp_path / "checkpoint"
+    oneshot(
+        model=model,
+        processor=Mock(),
+        recipe=[],
+        output_dir=str(output),
+        save_pretrained_kwargs={"max_shard_size": "1KB"},
+    )
+
+    index = json.loads((output / "model.safetensors.index.json").read_text())
+    assert len(set(index["weight_map"].values())) > 1
 
 
 @pytest.mark.parametrize("transform_cls", [None, SmoothQuantModifier, AWQModifier])
@@ -131,18 +147,13 @@ def test_returned_model_decompresses_and_can_be_saved_again(
         layerwise_compression=layerwise_compression,
         sequential_targets=["LlamaDecoderLayer"],
         stage_weights_in_pinned_memory=False,
+        output_dir=str(tmp_path / "oneshot"),
     )
     projection = model.model.layers[0].self_attn.q_proj
-    if layerwise_compression:
-        assert projection.quantization_status == QuantizationStatus.COMPRESSED
-        assert model.ct_decompress_hook.id in model._forward_pre_hooks
-        assert len(model._forward_pre_hooks) == 1
-    else:
-        assert projection.quantization_status == QuantizationStatus.FROZEN
-        assert not hasattr(model, "ct_decompress_hook")
-        # An unpacked model must remain usable before its first save.
-        with torch.no_grad():
-            assert torch.isfinite(model(**next(iter(data))).logits).all()
+    # Saving at the end of oneshot packs weights even when calibration did not.
+    assert projection.quantization_status == QuantizationStatus.COMPRESSED
+    assert model.ct_decompress_hook.id in model._forward_pre_hooks
+    assert len(model._forward_pre_hooks) == 1
 
     first = tmp_path / "first"
     compress = ModelCompressor.compress_model
@@ -211,11 +222,13 @@ def test_calibration_without_weight_quantization(
         layerwise_compression=layerwise_compression,
         sequential_targets=["LlamaDecoderLayer"],
         stage_weights_in_pinned_memory=False,
+        output_dir=str(tmp_path / "oneshot"),
     )
     torch.testing.assert_close(
         model.model.layers[0].self_attn.q_proj.weight.cpu(), expected
     )
-    assert hasattr(model, "ct_decompress_hook") == layerwise_compression
+    # Saving installs the decompression hook even without layerwise compression.
+    assert hasattr(model, "ct_decompress_hook")
     with torch.no_grad():
         assert torch.isfinite(model(**next(iter(data))).logits).all()
     assert not hasattr(model, "ct_decompress_hook")
@@ -263,6 +276,7 @@ def test_checkpoint_roundtrip(
             scheme=scheme, ignore=["lm_head"], weight_observer="memoryless_minmax"
         ),
         layerwise_compression=layerwise_compression,
+        output_dir=str(tmp_path / "oneshot"),
     )
 
     checkpoint = tmp_path / "checkpoint"
@@ -296,7 +310,7 @@ def test_checkpoint_roundtrip(
 
 
 @pytest.mark.parametrize("calibration_model", [128], indirect=True)
-def test_compression_skips_packed_and_duplicate_modules(calibration_model):
+def test_compression_skips_packed_and_duplicate_modules(tmp_path, calibration_model):
     model, _ = calibration_model
     oneshot(
         model=model,
@@ -305,6 +319,8 @@ def test_compression_skips_packed_and_duplicate_modules(calibration_model):
             scheme="W4A16", ignore=["lm_head"], weight_observer="memoryless_minmax"
         ),
         layerwise_compression=False,
+        save_compressed=False,
+        output_dir=str(tmp_path / "oneshot"),
     )
     packed = model.model.layers[0].self_attn.q_proj
     unpacked = model.model.layers[0].self_attn.k_proj
@@ -341,6 +357,7 @@ def test_save_format_override(
             scheme=scheme, ignore=["lm_head"], weight_observer="memoryless_minmax"
         ),
         layerwise_compression=layerwise_compression,
+        output_dir=str(tmp_path / "oneshot"),
     )
 
     checkpoint = tmp_path / "checkpoint"
@@ -377,6 +394,7 @@ def test_distributed_checkpoint_roundtrip(tmp_path, calibration_model):
                 scheme="W4A16", ignore=["lm_head"], weight_observer="memoryless_minmax"
             ),
             layerwise_compression=True,
+            output_dir=str(tmp_path / "oneshot"),
         )
         # Remove shared checkpoints before either rank's file-leak check runs.
         with TemporaryDirectory(dir=tmp_path) as local_directory:

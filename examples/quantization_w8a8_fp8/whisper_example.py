@@ -24,7 +24,8 @@ recipe = QuantizationModifier(
 )
 
 # Apply quantization.
-oneshot(model=model, recipe=recipe)
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-FP8-Dynamic"
+oneshot(model=model, recipe=recipe, processor=processor, output_dir=SAVE_DIR)
 
 # Confirm generations of the quantized model look sane.
 print("========== SAMPLE GENERATION ==============")
@@ -41,8 +42,3 @@ output_ids = model.generate(input_features, language="en", forced_decoder_ids=No
 print(processor.batch_decode(output_ids, skip_special_tokens=False)[0])
 # Mr. Quilter is the apostle of the middle classes and we are glad to welcome his gospel
 print("==========================================")
-
-# Save to disk in compressed-tensors format.
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-FP8-Dynamic"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-processor.save_pretrained(SAVE_DIR)

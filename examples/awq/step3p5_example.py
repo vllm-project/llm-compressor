@@ -31,6 +31,7 @@ recipe = [
 ]
 
 # Apply algorithms.
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-awq-sym"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -39,6 +40,8 @@ oneshot(
     max_seq_length=512,
     num_calibration_samples=256,
     trust_remote_code_model=True,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 
 # Confirm generations of the quantized model look sane.
@@ -51,8 +54,3 @@ input_ids = tokenizer("Hello my name is", return_tensors="pt").input_ids.to(
 output = model.generate(input_ids, max_new_tokens=100)
 print(tokenizer.decode(output[0]))
 print("==========================================\n\n")
-
-# Save to disk compressed.
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-awq-sym"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

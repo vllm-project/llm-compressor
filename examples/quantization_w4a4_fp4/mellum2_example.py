@@ -21,6 +21,7 @@ with load_context():
 recipe = QuantizationModifier(targets="Linear", scheme="NVFP4", ignore=["lm_head"])
 
 # Apply quantization.
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -28,6 +29,8 @@ oneshot(
     recipe=recipe,
     max_seq_length=2048,
     num_calibration_samples=20,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 
 print("\n\n")
@@ -39,9 +42,3 @@ input_ids = tokenizer("Hello my name is", return_tensors="pt").input_ids.to(
 output = model.generate(input_ids, max_new_tokens=100)
 print(tokenizer.decode(output[0]))
 print("==========================================\n\n")
-
-
-# Save to disk in compressed-tensors format.
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

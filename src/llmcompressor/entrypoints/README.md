@@ -32,7 +32,7 @@ recipe = QuantizationModifier(
 )
 
 # compress the model
-oneshot(model=model, recipe=recipe)
+oneshot(model=model, processor=tokenizer, recipe=recipe, output_dir="./oneshot_model")
 ```
 
 ### Input Arguments
@@ -51,7 +51,7 @@ For more information, please check the [README.md](../../llmcompressor/args/READ
 
 ### Saving the Compressed Model
 
-To save the compressed model, the recommended approach is to specify `output_dir` as the desired destination directory. By default, the model will be saved in a compressed format, reducing its disk space usage upon saving.
+Specify the required `output_dir` as the destination directory. By default, the model will be saved in a compressed format, reducing its disk space usage upon saving.
 
 ```python
 oneshot(

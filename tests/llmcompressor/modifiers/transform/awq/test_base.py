@@ -648,7 +648,7 @@ def test_block_strategy_compute_layer_means(rows, cols, block_height, block_widt
 
 @requires_gpu(1)
 @pytest.mark.smoke
-def test_awq_with_kv_cache_quantization():
+def test_awq_with_kv_cache_quantization(tmp_path):
     """Test AWQModifier with kv_cache_scheme runs without errors"""
     model_id = "nm-testing/tinysmokellama-3.2"
     model = AutoModelForCausalLM.from_pretrained(model_id, device_map="cuda")
@@ -686,6 +686,7 @@ def test_awq_with_kv_cache_quantization():
         recipe=recipe,
         max_seq_length=16,
         num_calibration_samples=1,
+        output_dir=str(tmp_path / "oneshot"),
     )
 
     # Verify quantization was applied
@@ -694,7 +695,7 @@ def test_awq_with_kv_cache_quantization():
 
 @requires_gpu(1)
 @pytest.mark.smoke
-def test_awq_raises_on_non_finite_identity_grid_loss():
+def test_awq_raises_on_non_finite_identity_grid_loss(tmp_path):
     """Test AWQModifier raises when the identity grid loss is non-finite"""
     model_id = "nm-testing/tinysmokellama-3.2"
     model = AutoModelForCausalLM.from_pretrained(model_id, device_map="cuda")
@@ -744,6 +745,7 @@ def test_awq_raises_on_non_finite_identity_grid_loss():
                 recipe=recipe,
                 max_seq_length=16,
                 num_calibration_samples=1,
+                output_dir=str(tmp_path / "oneshot"),
             )
     finally:
         handle.remove()

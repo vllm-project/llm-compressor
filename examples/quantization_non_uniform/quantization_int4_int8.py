@@ -46,6 +46,7 @@ quant_stage:
                         "re:.*gate_proj.*", "re:.*up_proj.*"]
 """
 # Apply quantization.
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-W4A16-W8A16"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -53,6 +54,8 @@ oneshot(
     recipe=recipe,
     max_seq_length=2048,
     num_calibration_samples=512,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 
 print("\n\n")
@@ -64,9 +67,3 @@ input_ids = tokenizer("Hello my name is", return_tensors="pt").input_ids.to(
 output = model.generate(input_ids, max_new_tokens=100)
 print(tokenizer.decode(output[0]))
 print("==========================================\n\n")
-
-
-# Save to disk in compressed-tensors format.
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-W4A16-W8A16"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

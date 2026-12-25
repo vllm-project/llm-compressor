@@ -30,6 +30,7 @@ recipe = GPTQModifier(
 )
 
 # Apply quantization.
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-NVFP4"
 oneshot(
     model=model,
     processor=tokenizer,
@@ -39,11 +40,8 @@ oneshot(
     max_seq_length=512,
     num_calibration_samples=256,
     batch_size=16,
+    output_dir=SAVE_DIR,
 )
 
-# Save to disk in compressed-tensors format.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-NVFP4"
-model.save_pretrained(SAVE_DIR)
-tokenizer.save_pretrained(SAVE_DIR)
 
 torch.distributed.destroy_process_group()

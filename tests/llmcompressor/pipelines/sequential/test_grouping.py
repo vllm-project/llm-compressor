@@ -647,6 +647,7 @@ def _run_oneshot(tmp_path, recipe, targets_per_subgraph="auto"):
             recipe=recipe,
             num_calibration_samples=num_samples,
             sequential_targets_per_subgraph=targets_per_subgraph,
+            output_dir=str(tmp_path / "oneshot"),
         )
     finally:
         logger.remove(sink)

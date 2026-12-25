@@ -52,6 +52,7 @@ recipe = [
 ]
 
 # Perform oneshot
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W4A16-G128"
 oneshot(
     model=model,
     tokenizer=model_id,
@@ -62,6 +63,7 @@ oneshot(
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
     data_collator=data_collator,
     sequential_targets=["MistralDecoderLayer"],
+    output_dir=SAVE_DIR,
 )
 
 # Confirm generations of the quantized model look sane.
@@ -86,7 +88,4 @@ output = model.generate(**inputs, max_new_tokens=100)
 print(processor.decode(output[0], skip_special_tokens=True))
 print("==========================================")
 
-# Save to disk compressed.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W4A16-G128"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
 processor.save_pretrained(SAVE_DIR)

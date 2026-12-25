@@ -10,10 +10,11 @@ from llmcompressor import oneshot
 model = ...
 recipe = ...
 dataset = ...
-oneshot(model=model, recipe=recipe, dataset=dataset)
+oneshot(model=model, recipe=recipe, dataset=dataset, output_dir="./compressed-model")
 ```
 
-In addition, users can futher control execution by providing additional arguments. For example, to save the optimized model after completion, the `output_dir` parameter can be specified:
+The required `output_dir` specifies where the optimized model is saved. Users can
+also control execution with additional arguments:
 
 ```python
 oneshot(
