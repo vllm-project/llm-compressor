@@ -169,11 +169,15 @@ class IntermediatesCache:
         """
         Pin CPU tensors in-place for a batch so that subsequent onloads can use
         non-blocking H2D transfers. Only tensors matching the given keys are
-        pinned; other entries in the batch are left untouched.
+        pinned; other entries in the batch are left untouched. Without an
+        accelerator there is no H2D transfer to speed up, so nothing is pinned.
 
         :param batch_index: index of batch whose values should be pinned
         :param input_names: list of keys whose values should be pinned
         """
+        if not torch.accelerator.is_available():
+            return
+
         intermediates = self.batch_intermediates[batch_index]
 
         for key, intermediate in intermediates.items():
