@@ -1,7 +1,8 @@
 import contextlib
 import enum
+import heapq
 import inspect
-from collections import UserDict, deque
+from collections import UserDict
 from dataclasses import dataclass
 from functools import wraps
 from types import FunctionType, MethodType
@@ -689,15 +690,23 @@ def topological_partition(
     targets_seen = 0  # number of targets encountered so far
     partition_memory = 0  # memory of the partition being filled, with "auto"
 
+    # Visit ready nodes in their traced (execution) order rather than breadth first.
+    # Breadth first visits every sibling target (for example all experts of an MoE
+    # layer, which share one input) before any of their users, so the outputs of
+    # every target in a partition would be cached until a later partition
+    # consumes them
+    node_order = {node: index for index, node in enumerate(graph.graph.nodes)}
+
     # start with graph input nodes,
     # but delay the `get_attr` nodes as long as possible
-    queue = deque(
-        node
+    queue = [
+        (node_order[node], node)
         for node in graph.graph.nodes
         if remaining_indegrees[node] == 0 and node.op != "get_attr"
-    )
+    ]
+    heapq.heapify(queue)
     while len(queue) > 0:
-        node = queue.popleft()
+        _, node = heapq.heappop(queue)
 
         is_target = node in target_nodes
         cost = node_memory.get(node, 0) if use_memory else 0
@@ -736,7 +745,7 @@ def topological_partition(
         for user in node.users:
             remaining_indegrees[user] -= 1
             if remaining_indegrees[user] == 0:
-                queue.append(user)
+                heapq.heappush(queue, (node_order[user], user))
 
     # an ideal implementation would involve implicitly consolidating partition indices
     # so that each node is assigned to the maximum partition possible (in order to delay
