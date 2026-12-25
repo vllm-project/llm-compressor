@@ -10,6 +10,7 @@ from auto_round.schemes import PRESET_SCHEMES as AR_PRESET_SCHEMES
 from auto_round.schemes import QuantizationScheme as ARQuantizationScheme
 from auto_round.utils import check_to_quantized
 from auto_round.wrapper import WrapperWALayer
+from compressed_tensors.compressors import NVFP4PackedCompressor
 from compressed_tensors.offload import get_execution_device, get_offloaded_device
 from compressed_tensors.offload.cache.base import OffloadCache
 from compressed_tensors.offload.module import offload_module, remove_module_offload
@@ -19,6 +20,7 @@ from compressed_tensors.quantization import (
     QuantizationStrategy,
     enable_quantization,
 )
+from compressed_tensors.quantization.utils.mxfp_utils import should_generate_mx_scales
 from compressed_tensors.utils import align_module_device, match_named_modules
 from loguru import logger
 from pydantic import PrivateAttr
@@ -617,6 +619,7 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
                     continue
 
             # Mapping qparams from AutoRound to LLMC naming
+            module_scheme = getattr(module, "quantization_scheme", None)
             for ar_param_name, llmc_param_name in qparams_mapping.items():
                 if hasattr(
                     module, ar_param_name
@@ -625,13 +628,24 @@ class AutoRoundModifier(Modifier, QuantizationMixin):
                     ar_value = getattr(module, ar_param_name)
                     if ar_value is None:
                         continue
-                    if self.scheme in ("MXFP4", "MXFP8") and ar_param_name == "scale":
+                    if (
+                        ar_param_name == "scale"
+                        and module_scheme is not None
+                        and module_scheme.weights is not None
+                        and should_generate_mx_scales(module_scheme.weights)
+                    ):
                         # Convert log2 scale back to normal scale for MXFP4 and MXFP8
                         ar_value = torch.exp2(ar_value.float())
                     if not isinstance(ar_value, torch.Tensor):
                         ar_value = torch.tensor(ar_value)
                     # Handle a special case that act_max -> input_global_scale
-                    if ar_param_name == "act_max" and self.scheme == "NVFP4":
+                    if (
+                        ar_param_name == "act_max"
+                        and module_scheme is not None
+                        and NVFP4PackedCompressor.can_compress(
+                            type(module), module_scheme
+                        )
+                    ):
                         from auto_round.data_type.nvfp import (
                             FLOAT4_E2M1_MAX,
                             FLOAT8_E4M3_MAX,
