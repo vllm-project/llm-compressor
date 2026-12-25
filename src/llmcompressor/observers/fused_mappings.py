@@ -52,6 +52,8 @@ FUSED_MODULE_MAPPINGS: tuple[FusedMapping, ...] = (
     # Attention q/k/v. Gemma 4 `attention_k_eq_v` layers have no v_proj, and
     # vLLM loads k_proj into both the k and v shards of qkv_proj
     FusedMapping("qkv_proj", ("q_proj", "k_proj"), optional_names=("v_proj",)),
+    # BERT and RoBERTa attention
+    FusedMapping("qkv_proj", ("query", "key", "value")),
     # Kimi delta attention. g_proj is packed only with `use_full_rank_gate`
     FusedMapping(
         "in_proj_qkvgfab",

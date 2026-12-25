@@ -35,6 +35,8 @@ def test_fused_mappings_well_formed():
 @pytest.mark.parametrize(
     "present,expected",
     [
+        # bert and roberta attention
+        ({"query", "key", "value"}, [("query", "key", "value")]),
         # llama attention and mlp
         ({"q_proj", "k_proj", "v_proj", "o_proj"}, [("q_proj", "k_proj", "v_proj")]),
         ({"gate_proj", "up_proj", "down_proj"}, [("gate_proj", "up_proj")]),
@@ -168,6 +170,17 @@ def test_fuse_weight_observers_exaone_mlp():
     assert _fused_partners(model.c_fc_0) == {model.c_fc_1}
     assert _fused_partners(model.c_fc_1) == {model.c_fc_0}
     assert not model.c_proj.weight_observer.fusion_handler.is_fused
+
+
+def test_fuse_weight_observers_bert_attention():
+    model = _module_with("query", "key", "value")
+
+    fuse_weight_observers(model)
+
+    for name in ("query", "key", "value"):
+        layer = getattr(model, name)
+        expected = {getattr(model, n) for n in ("query", "key", "value") if n != name}
+        assert _fused_partners(layer) == expected, name
 
 
 def test_fuse_weight_observers_bailing_delta_attention():
@@ -430,5 +443,47 @@ def test_bailing_moe_v3_oneshot_and_model_free_agree():
     assert module_groups == checkpoint_groups
     assert (
         frozenset(f"model.layers.0.self_attn.{name}.weight" for name in BAILING_KDA)
+        in checkpoint_groups
+    )
+
+
+@pytest.mark.parametrize(
+    "config_cls,model_cls",
+    [
+        ("BertConfig", "BertModel"),
+        ("RobertaConfig", "RobertaModel"),
+    ],
+)
+def test_bert_roberta_oneshot_and_model_free_agree(config_cls, model_cls):
+    import transformers
+
+    from llmcompressor.entrypoints.model_free.microscale import get_fused_names
+
+    config = getattr(transformers, config_cls)(
+        vocab_size=128,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+    )
+    with torch.device("meta"):
+        model = getattr(transformers, model_cls)(config)
+
+    module_groups = {
+        frozenset(f"{name}.{layer_name}.weight" for layer_name in fused_layers)
+        for name, module in model.named_modules()
+        for fused_layers in get_fused_layers(module)
+    }
+    weight_names = [name for name, _ in model.named_parameters()]
+    checkpoint_groups = {
+        frozenset(group.values()) for group in get_fused_names(weight_names)
+    }
+
+    assert module_groups == checkpoint_groups
+    assert (
+        frozenset(
+            f"encoder.layer.0.attention.self.{n}.weight"
+            for n in ("query", "key", "value")
+        )
         in checkpoint_groups
     )
