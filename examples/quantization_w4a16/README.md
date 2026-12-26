@@ -106,6 +106,27 @@ tokenizer.save_pretrained(SAVE_DIR)
 
 We have successfully created an `int4` model!
 
+#### Optional low-rank calibration
+
+Set `hessian_rank` to approximate the GPTQ Hessian with a low-rank
+Nyström factor and a diagonal correction. Dense GPTQ remains the default.
+To try the [W4A16 recipe](gptq_nystrom.yaml), run step 3 from this directory
+with `recipe="gptq_nystrom.yaml"`. The recipe sets `hessian_seed` for the
+random projection. Remove the three `hessian_` options for a dense baseline.
+
+A layer with `n` inputs and rank `r` retains `2nr + n` FP32 values during
+calibration. For 9,728 inputs at rank 128, this is 9.54 MiB per layer,
+compared with 361 MiB for the full matrix. Total peak memory also includes
+the model, activations, solver workspace and packed output. The example
+uses `hessian_min_width: 9728` for Qwen3-4B. Set this to the input width
+of the wide projections in your model. Layers with `n <= 2r + 1` always use
+the full matrix, since the sketch would be at least as large.
+
+This option supports single-process Linear calibration. It changes the
+rounding decisions and can increase perplexity. Compare held-out quality
+with the dense recipe before deploying. Both recipes produce standard
+W4A16 weights with the same inference format.
+
 ### 4) Evaluate Accuracy
 
 With the model created, we can now load and run in vLLM (after installing).

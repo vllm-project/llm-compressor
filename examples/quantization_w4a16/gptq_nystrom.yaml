@@ -1,0 +1,12 @@
+quant_stage:
+  quant_modifiers:
+    GPTQModifier:
+      targets: Linear
+      ignore: [lm_head]
+      scheme: W4A16
+      hessian_rank: 128
+      hessian_min_width: 9728
+      hessian_seed: 20261127
+      actorder: weight
+      block_size: 128
+      dampening_frac: 0.01
