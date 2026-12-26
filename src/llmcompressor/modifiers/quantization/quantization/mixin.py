@@ -26,6 +26,7 @@ from compressed_tensors.quantization import (
 )
 from compressed_tensors.quantization.utils import KV_CACHE_TARGETS
 from compressed_tensors.utils import match_named_modules
+from compressed_tensors.utils.match import is_match
 from loguru import logger
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 from torch.utils.hooks import RemovableHandle
@@ -242,6 +243,34 @@ class QuantizationMixin(HooksMixin):
         # disable quantization until calibration
         model.apply(disable_quantization)
 
+    def _get_calibration_modules(
+        self, model: torch.nn.Module
+    ) -> dict[str, torch.nn.Module]:
+        """
+        Modules to calibrate: those matching the resolved targets, plus any
+        cached-attention modules carrying a KV cache scheme.
+
+        ``apply_quantization_config`` attaches the KV cache scheme to
+        attention modules discovered via ``is_cached_attention_module``
+        (name-agnostic), while ``resolved_targets`` only matches attention
+        modules whose names match ``KV_CACHE_TARGETS``
+        (``re:.*(self_attn|attention)$``). Attention modules named
+        differently (e.g. ``attn``) would otherwise receive a scheme but
+        never be calibrated or frozen, silently leaving placeholder
+        k/v scales in the checkpoint.
+        """
+        modules = dict(match_named_modules(model, self.resolved_targets, self.ignore))
+        if self.kv_cache_scheme is not None:
+            for name, module in model.named_modules():
+                if (
+                    name not in modules
+                    and hasattr(module, "quantization_scheme")
+                    and is_cached_attention_module(module)
+                    and not is_match(name, module, self.ignore)
+                ):
+                    modules[name] = module
+        return modules
+
     def start_calibration(self, model: torch.nn.Module):
         """
         Attach observers, register activation calibration hooks (including
@@ -249,12 +278,12 @@ class QuantizationMixin(HooksMixin):
 
         :param model: model to prepare for calibration
         """
-        targets = match_named_modules(model, self.resolved_targets, self.ignore)
-        if targets_embeddings(model, targets):
+        modules = self._get_calibration_modules(model)
+        if targets_embeddings(model, modules.items()):
             untie_word_embeddings(model)
         warn_inference_mode_forwards(model)
 
-        for _, module in match_named_modules(model, self.resolved_targets, self.ignore):
+        for module in modules.values():
             self._initialize_observers(module)
             self._calibration_hooks |= self._initialize_hooks(module)
             apply_calibration_status(module)
@@ -270,7 +299,7 @@ class QuantizationMixin(HooksMixin):
         :param model: model to end calibration for
         """
         self.remove_hooks(self._calibration_hooks)
-        modules = dict(match_named_modules(model, self.resolved_targets, self.ignore))
+        modules = self._get_calibration_modules(model)
 
         # observer statistics are consumed when qparams are updated. Modules which
         # still have statistics were never passed to `on_sequential_epoch_end`, for
