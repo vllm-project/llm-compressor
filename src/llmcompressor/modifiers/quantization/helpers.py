@@ -1,7 +1,5 @@
 """Helpers for quantization formats and default weight observers."""
 
-from weakref import WeakSet
-
 from compressed_tensors.quantization import QuantizationScheme
 from compressed_tensors.quantization.utils.mxfp_utils import should_generate_mx_scales
 from torch.nn import Module
@@ -10,9 +8,8 @@ from llmcompressor.observers.base import Observer
 from llmcompressor.observers.imatrix import IMatrixMSEObserver
 from llmcompressor.observers.mse import MemorylessMSEObserver, MovingAverageMSEObserver
 
-# Roots of model subtrees that the calibration pipelines never forward, such as
-# the MTP draft that ``load_context(load_mtp=True)`` attaches as ``model.mtp``.
-_not_calibrated: WeakSet[Module] = WeakSet()
+# Attribute set on a module (and its submodules) that calibration never forwards.
+_NOT_CALIBRATED = "_llmcompressor_not_calibrated"
 
 
 def mark_not_calibrated(root: Module) -> None:
@@ -26,16 +23,13 @@ def mark_not_calibrated(root: Module) -> None:
 
     :param root: the top-level module of the subtree
     """
-    _not_calibrated.add(root)
+    for module in root.modules():
+        setattr(module, _NOT_CALIBRATED, True)
 
 
-def not_calibrated_module_ids() -> set[int]:
-    """The ``id`` of every module in a subtree marked by ``mark_not_calibrated``.
-
-    The ids are collected once per call, so that the membership of many modules
-    can be tested cheaply.
-    """
-    return {id(module) for root in _not_calibrated for module in root.modules()}
+def is_not_calibrated(module: Module) -> bool:
+    """Whether ``mark_not_calibrated`` marked ``module``."""
+    return getattr(module, _NOT_CALIBRATED, False)
 
 
 def is_nvfp4(scheme: QuantizationScheme) -> bool:

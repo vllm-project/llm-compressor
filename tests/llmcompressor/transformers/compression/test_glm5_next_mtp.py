@@ -6,6 +6,7 @@ layout of the released GLM-5.3-Flash model (draft layer stored as
 runs it through ``oneshot``.
 """
 
+import copy
 import json
 import re
 
@@ -20,8 +21,8 @@ from llmcompressor import oneshot, reset_session
 from llmcompressor.core import Data, Event, EventType, State
 from llmcompressor.modifiers.quantization import QuantizationModifier
 from llmcompressor.modifiers.quantization.helpers import (
+    is_not_calibrated,
     mark_not_calibrated,
-    not_calibrated_module_ids,
 )
 from llmcompressor.observers.imatrix import IMatrixMSEObserver
 from llmcompressor.observers.min_max import MemorylessMinMaxObserver
@@ -74,14 +75,42 @@ def test_not_calibrated_modules_are_the_marked_subtree_only():
     model = _ModelWithDraft()
     mark_not_calibrated(model.mtp)
 
-    marked = not_calibrated_module_ids()
-    assert id(model.mtp) in marked
-    assert id(model.mtp.layers[0]) in marked
-    assert id(model.layers[0]) not in marked
-    assert id(model.layers[1]) not in marked
-    # The same names in another model are not marked.
-    other = _ModelWithDraft()
-    assert id(other.mtp.layers[0]) not in marked
+    assert is_not_calibrated(model.mtp)
+    assert is_not_calibrated(model.mtp.layers[0])
+    assert not is_not_calibrated(model.layers[0])
+    assert not is_not_calibrated(model.layers[1])
+    # The mark is carried by the modules themselves.
+    assert is_not_calibrated(copy.deepcopy(model).mtp.layers[0])
+
+
+@pytest.mark.unit
+def test_mtp_weights_reject_static_activation_quantization():
+    """The draft is never forwarded, so its activation scales cannot be calibrated."""
+    model = _ModelWithDraft()
+    mark_not_calibrated(model.mtp)
+    static = QuantizationArgs(
+        num_bits=8, type="int", symmetric=True, strategy="tensor", dynamic=False
+    )
+    modifier = QuantizationModifier(
+        config_groups={
+            "w8a8_static": QuantizationScheme(
+                targets=["Linear"],
+                weights=QuantizationArgs(
+                    num_bits=8, type="int", symmetric=True, strategy="channel"
+                ),
+                input_activations=static,
+            )
+        }
+    )
+    state = State(model=model, data=Data(calib=[torch.randn(2, 8)]))
+    modifier.initialize(state)
+    modifier.update_event(state, Event(EventType.CALIBRATION_START))
+
+    with torch.no_grad():
+        model.layers[0](torch.randn(2, 8))  # only the backbone is forwarded
+
+    with pytest.raises(ValueError, match="never forwarded during calibration"):
+        modifier.update_event(state, Event(EventType.CALIBRATION_END))
 
 
 @pytest.mark.unit
@@ -321,12 +350,17 @@ def test_oneshot_quantizes_the_glm5_next_mtp_draft(checkpoint, tmp_path, model_c
     # Transformers alone does not build this draft; the adapter does.
     assert hasattr(model, "mtp")
     # Loading marks the draft as never forwarded during calibration. The
-    # embedding and head that the draft shares with the backbone are not part
-    # of the mark.
-    marked = not_calibrated_module_ids()
-    assert id(model.mtp.layers[0].mtp_block) in marked
-    assert id(model.model.language_model.layers[0]) not in marked
-    assert id(model.lm_head) not in marked
+    # embedding and head that the draft shares with the backbone are not marked.
+    assert is_not_calibrated(model.mtp.layers[0].mtp_block)
+    assert not is_not_calibrated(model.model.language_model.layers[0])
+    assert not is_not_calibrated(model.lm_head)
+    # Quantization never runs the draft layer's forward, but it has to work with
+    # the current Transformers API. The indexer takes a padding mask.
+    block = copy.deepcopy(model.mtp.layers[0].mtp_block).float()
+    hidden = torch.zeros(1, 4, HIDDEN)
+    with torch.no_grad():
+        output = block(hidden, attention_mask=torch.ones(1, 4, dtype=torch.bool))
+    assert output.shape == hidden.shape and torch.isfinite(output).all()
 
     oneshot(
         model=model,
