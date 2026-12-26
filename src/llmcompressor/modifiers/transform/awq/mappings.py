@@ -370,6 +370,27 @@ _qwen2_5_vl_mappings = [
         [r"re:.*language_model\.layers\.\d+\.mlp\.down_proj$"],
     ),
 ]
+# Whisper encoder and decoder layers share these names. The q/k/v_proj patterns are
+# scoped to self_attn because decoder layers also have a cross-attention block
+# (encoder_attn) with identically named projections. Those read from
+# encoder_attn_layer_norm (q_proj) and the encoder output (k_proj, v_proj), so
+# scaling them with self_attn_layer_norm would change the model's output.
+# Cross-attention, v_proj -> out_proj and fc1 -> fc2 are not smoothed.
+_whisper_mappings = [
+    AWQMapping(
+        "re:.*self_attn_layer_norm$",
+        [
+            "re:.*self_attn\\.k_proj$",
+            "re:.*self_attn\\.v_proj$",
+            "re:.*self_attn\\.q_proj$",
+        ],
+    ),
+    AWQMapping(
+        "re:.*final_layer_norm$",
+        ["re:.*fc1$"],
+    ),
+]
+
 AWQ_MAPPING_REGISTRY: dict[str, list[AWQMapping]] = {
     "AfmoeForCausalLM": _afmoe_mappings,
     "BloomForCausalLM": _bloom_mappings,
@@ -409,6 +430,7 @@ AWQ_MAPPING_REGISTRY: dict[str, list[AWQMapping]] = {
     "Qwen3ForCausalLM": default_mappings,
     "Qwen3MoeForCausalLM": _moe_default_mappings,
     "SeedOssForCausalLM": default_mappings,
+    "WhisperForConditionalGeneration": _whisper_mappings,
     "Ernie4_5_MoeForCausalLM": default_mappings,
 }
 

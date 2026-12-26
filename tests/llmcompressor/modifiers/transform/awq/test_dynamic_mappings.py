@@ -18,6 +18,7 @@ from llmcompressor.modifiers.transform.awq.dynamic_mappings import (
 from llmcompressor.modifiers.transform.awq.mappings import (
     AWQ_MAPPING_REGISTRY,
     _qwen2_5_vl_mappings,
+    _whisper_mappings,
     default_mappings,
 )
 from llmcompressor.modifiers.transform.utils.hybrid_attention import (
@@ -819,3 +820,79 @@ class TestQwen2_5_VLMappings:
                         assert not re.search(
                             r"visual\.", name
                         ), f"vision module was included: {name}"
+
+    def test_whisper_model_uses_static_whisper_mappings(self):
+        model = _make_standard_model()
+        model.__class__ = type(
+            "WhisperForConditionalGeneration", (model.__class__,), {}
+        )
+
+        model_name = model.__class__.__name__
+
+        assert AWQ_MAPPING_REGISTRY[model_name] == _whisper_mappings
+        assert get_layer_mappings_from_model(model) == _whisper_mappings
+
+
+def test_whisper_mapping_regex_matches_real_module_tree():
+    """Check _whisper_mappings against the module names of a tiny Whisper model,
+    built on the meta device (no download, no weight allocation).
+
+    Without a registry entry, Whisper falls back to `default_mappings`, which
+    raises in match_modules_set: q/k/v_proj match but input_layernorm does not.
+    """
+    import re
+
+    import torch
+    from transformers import WhisperConfig, WhisperForConditionalGeneration
+
+    config = WhisperConfig(
+        vocab_size=100,
+        d_model=32,
+        encoder_layers=1,
+        decoder_layers=1,
+        encoder_attention_heads=2,
+        decoder_attention_heads=2,
+        encoder_ffn_dim=64,
+        decoder_ffn_dim=64,
+        num_mel_bins=10,
+        max_source_positions=20,
+        max_target_positions=20,
+        pad_token_id=0,
+        bos_token_id=0,
+        eos_token_id=0,
+        decoder_start_token_id=0,
+    )
+    with torch.device("meta"):
+        model = WhisperForConditionalGeneration(config)
+
+    module_names = [name for name, _ in model.named_modules()]
+
+    for mapping in _whisper_mappings:
+        smooth_pat = mapping.smooth_layer.removeprefix("re:")
+        smooth_hits = [n for n in module_names if re.search(smooth_pat, n)]
+        assert smooth_hits, (
+            f"Whisper: smooth pattern {smooth_pat!r} matched no modules; "
+            f"sample names: {module_names[:20]}"
+        )
+        for balance_pat_raw in mapping.balance_layers:
+            balance_pat = balance_pat_raw.removeprefix("re:")
+            balance_hits = [n for n in module_names if re.search(balance_pat, n)]
+            assert balance_hits, (
+                f"Whisper: balance pattern {balance_pat!r} matched no "
+                f"modules; sample names: {module_names[:20]}"
+            )
+
+    # Decoder layers have q/k/v_proj in both self_attn and encoder_attn, and
+    # match_modules_set groups them by shared parent. Resolve the real groups to
+    # check that cross-attention is not balanced against self_attn_layer_norm.
+    attn_mapping = _whisper_mappings[0]
+    targets = (attn_mapping.smooth_layer, *attn_mapping.balance_layers)
+    for group in match_modules_set(model, targets):
+        for balance_matches in group[1:]:
+            for mod in balance_matches:
+                mod_name = next(n for n, m in model.named_modules() if m is mod)
+                assert "encoder_attn" not in mod_name, (
+                    f"Whisper: self_attn_layer_norm's match_modules_set group "
+                    f"incorrectly includes a cross-attention module: "
+                    f"{mod_name!r}"
+                )
