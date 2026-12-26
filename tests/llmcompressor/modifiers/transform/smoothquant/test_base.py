@@ -1,7 +1,14 @@
 import pytest
 import torch
 from compressed_tensors.utils import getattr_chain
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from torch.utils.data import DataLoader
+from transformers import (
+    AutoModelForCausalLM,
+    AutoTokenizer,
+    WhisperConfig,
+    WhisperFeatureExtractor,
+    WhisperForConditionalGeneration,
+)
 
 from llmcompressor import oneshot
 from llmcompressor.core import State
@@ -311,3 +318,74 @@ def test_estimate_sequential_memory():
     # modules outside the mappings keep nothing
     assert sq.estimate_sequential_memory(model["o_proj"], 10) == (0, 0)
     assert sq.estimate_sequential_memory(model, 10) == (0, 0)
+
+
+@pytest.mark.unit
+def test_smoothquant_preserves_whisper_outputs(tmp_path):
+    """
+    SmoothQuant alone must not change a model's outputs. Whisper decoder layers have
+    q/k/v_proj in both self_attn and encoder_attn, and only the self_attn ones read
+    from self_attn_layer_norm.
+    """
+    torch.manual_seed(0)
+    config = WhisperConfig(
+        vocab_size=64,
+        d_model=32,
+        encoder_layers=1,
+        decoder_layers=2,
+        encoder_attention_heads=2,
+        decoder_attention_heads=2,
+        encoder_ffn_dim=64,
+        decoder_ffn_dim=64,
+        num_mel_bins=8,
+        max_source_positions=16,
+        max_target_positions=16,
+        pad_token_id=0,
+        bos_token_id=1,
+        eos_token_id=2,
+        decoder_start_token_id=1,
+    )
+    model = WhisperForConditionalGeneration(config)
+    # spread the norm weights so that smoothing scales differ per channel
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if name.endswith("layer_norm.weight"):
+                param.copy_(torch.rand_like(param) * 2 + 0.5)
+    model.save_pretrained(tmp_path)
+    model = WhisperForConditionalGeneration.from_pretrained(
+        tmp_path, dtype=torch.float32
+    ).eval()
+
+    batches = [
+        {
+            "input_features": torch.randn(2, 8, 32),
+            "decoder_input_ids": torch.randint(3, 64, (2, 12)),
+        }
+        for _ in range(2)
+    ]
+    projs = ("q_proj", "k_proj", "v_proj")
+    smoothed = {"self_attn_layer_norm", *(f"self_attn.{p}" for p in projs)}
+    names = [*smoothed, *(f"encoder_attn.{p}" for p in projs)]
+    layer = model.model.decoder.layers[1]
+    weights = {n: layer.get_submodule(n).weight.detach().cpu().clone() for n in names}
+    with torch.no_grad():
+        before = model(**batches[0], use_cache=False).logits.cpu()
+
+    oneshot(
+        model=model,
+        processor=WhisperFeatureExtractor(feature_size=8),
+        dataset=DataLoader(batches, batch_size=None),
+        recipe=SmoothQuantModifier(smoothing_strength=0.8),
+        pipeline="basic",
+    )
+
+    changed = {
+        n
+        for n in names
+        if not torch.equal(layer.get_submodule(n).weight.cpu(), weights[n])
+    }
+    assert changed == smoothed
+    inputs = {k: v.to(model.device) for k, v in batches[0].items()}
+    with torch.no_grad():
+        after = model(**inputs, use_cache=False).logits.cpu()
+    torch.testing.assert_close(after, before, atol=1e-4, rtol=1e-4)
