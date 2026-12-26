@@ -11,7 +11,10 @@ init_dist()
 
 # Load the model. Swap to "RedHatAI/GLM-5.3-Flash-BF16" after confirming small model
 MODEL_ID = "inference-optimization/GLM-5.3-Flash-0.1B-A0.1B"
-with load_context(Glm5NextForConditionalGeneration):
+# NVFP4 calibrates static activations, which needs forward passes that skip the
+# MTP draft layer. Leave the draft layer out so it is copied unchanged, or
+# quantize it with a data-free scheme as in examples/mtp/glm5_3_flash_mtp.py.
+with load_context(Glm5NextForConditionalGeneration, load_mtp=False):
     # GLM-5.3-Flash is a vision-language MoE model, so it must be loaded with its
     # `Glm5NextForConditionalGeneration` class (not `AutoModelForCausalLM`) in order
     # to keep the vision tower.
