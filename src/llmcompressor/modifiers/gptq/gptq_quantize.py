@@ -1,5 +1,6 @@
 import os
 from copy import copy
+from functools import partial
 
 import torch
 from compressed_tensors.quantization import (
@@ -18,6 +19,7 @@ from compressed_tensors.utils.triton import (
     triton_req,
 )
 
+from llmcompressor.modifiers.gptq.factor import FactorHessian
 from llmcompressor.modifiers.gptq.helpers import (
     GPTQ_PRECISION,
     apply_activation_ordering,
@@ -36,19 +38,19 @@ __all__ = [
 
 def quantize_weight(
     weights: torch.Tensor,
-    hessians: torch.Tensor,
+    hessians: torch.Tensor | FactorHessian,
     scale: torch.Tensor,
     zero_point: torch.Tensor,
     global_scale: torch.Tensor | None,
     quant_args: QuantizationArgs,
     blocksize: int = 128,
     percdamp: float = 0.01,
-) -> tuple[torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """
     Quantize a batch of weights according to the GPTQ algorithm.
 
     :param weights: weights with shape [batch, rows, columns]
-    :param hessians: normalized Hessians with shape [batch, columns, columns]
+    :param hessians: normalized dense Hessians or batched diagonal/low-rank factors
     :param scale: stacked observer scales
     :param zero_point: stacked observer zero points
     :param global_scale: optional stacked observer global scales
@@ -57,9 +59,10 @@ def quantize_weight(
     :param percdamp: dampening factor on hessian diagonal
     :return: quantized weights, per-batch losses, and RTN fallback flags
     """
-    if weights.ndim != 3 or hessians.ndim != 3:
+    h_tensor = hessians.factor if isinstance(hessians, FactorHessian) else hessians
+    if weights.ndim != 3 or h_tensor.ndim != 3:
         raise ValueError("weights and hessians must have shape [batch, ...]")
-    if weights.shape[0] != hessians.shape[0]:
+    if weights.shape[0] != h_tensor.shape[0]:
         raise ValueError("weights and hessians must have matching batch sizes")
 
     batch_size, num_rows, num_columns = weights.shape
@@ -71,8 +74,8 @@ def quantize_weight(
     # working buffer when it is already FP32 instead of allocating another copy.
     W = weights.to(device=device, dtype=GPTQ_PRECISION)
     # The stacked Hessian is the disposable working buffer.
-    H = hessians.to(device=device, dtype=GPTQ_PRECISION)
-    del weights, hessians
+    H = hessians.to(W)
+    del weights, hessians, h_tensor
     scale = scale.to(device=device)
     zero_point = zero_point.to(device=device)
     if global_scale is not None:
@@ -96,6 +99,22 @@ def quantize_weight(
 
         if actorder == ActivationOrdering.WEIGHT:
             g_idx = torch.gather(g_idx.unsqueeze(0).expand(batch_size, -1), 1, perm)
+
+    if isinstance(H, FactorHessian):
+        update = partial(
+            gptq_block_update,
+            scale=scale,
+            zero_point=zero_point,
+            global_scale=global_scale,
+            g_idx=g_idx,
+            quant_args=quant_args,
+        )
+        with torch.autocast(device.type, enabled=False):
+            losses, fallback = H.solve(W, blocksize, percdamp, update)
+        if perm is not None:
+            invperm = torch.argsort(perm, dim=-1)
+            W = torch.gather(W, -1, invperm.unsqueeze(-2).expand_as(W))
+        return W.to(final_dtype), losses, fallback
 
     losses = torch.zeros(batch_size, num_rows, device=device)
     used_rtn_fallback = torch.zeros(batch_size, dtype=torch.bool, device=device)

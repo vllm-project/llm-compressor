@@ -19,11 +19,12 @@ from compressed_tensors.utils import (
     match_named_modules,
 )
 from loguru import logger
-from pydantic import PrivateAttr, StrictInt, field_validator
+from pydantic import Field, PrivateAttr, StrictInt, field_validator
 from torch import distributed as dist
 
 from llmcompressor.core import Event, State
 from llmcompressor.modifiers import Modifier
+from llmcompressor.modifiers.gptq.factor import NystromSketch, effective_rank
 from llmcompressor.modifiers.gptq.gptq_quantize import quantize_weight
 from llmcompressor.modifiers.gptq.helpers import (
     GPTQ_PRECISION,
@@ -112,6 +113,14 @@ class GPTQModifier(Modifier, QuantizationMixin):
         available CUDA memory. A positive integer sets a maximum batch size without
         consulting available memory. ``None`` disables batching.
 
+    :param hessian_rank: For single-process Linear quantization, collect a
+        streaming Nyström approximation with this rank and the empirical diagonal.
+        The default ``None`` collects the full empirical second moment.
+    :param hessian_seed: Seed for the local Gaussian projection generator.
+    :param hessian_min_width: Only sketch Linear layers with at least this many
+        input features. Narrower layers and layers where a sketch would
+        retain as many values as the full matrix stay dense.
+
     :param config_groups: dictionary specifying quantization schemes to apply to target
         modules. Modules not matching a scheme target will NOT be quantized.
     :param targets: list of layer names to quantize if a scheme is provided. Defaults
@@ -168,9 +177,15 @@ class GPTQModifier(Modifier, QuantizationMixin):
     actorder: ActivationOrdering | Sentinel | None = Sentinel("static")
     batched_quantization: Literal["auto"] | StrictInt | None = "auto"
 
+    hessian_rank: StrictInt | None = Field(default=None, gt=0)
+    hessian_seed: StrictInt = Field(default=0, ge=-(2**63), lt=2**64)
+    hessian_min_width: StrictInt = Field(default=1, gt=0)
+
     # private variables
     _module_names: dict[torch.nn.Module, str] = PrivateAttr(default_factory=dict)
-    _hessians: dict[torch.nn.Module, torch.Tensor] = PrivateAttr(default_factory=dict)
+    _hessians: dict[torch.nn.Module, torch.Tensor | NystromSketch] = PrivateAttr(
+        default_factory=dict
+    )
     _num_tokens: dict[torch.nn.Module, torch.Tensor] = PrivateAttr(default_factory=dict)
     _num_compressed_modules: int = PrivateAttr(default=0)
     _rtn_fallback_module_names: list[str] = PrivateAttr(default_factory=list)
@@ -231,6 +246,8 @@ class GPTQModifier(Modifier, QuantizationMixin):
 
         :param state: session state storing input model and calibration data
         """
+        if self.hessian_rank is not None and is_distributed():
+            raise ValueError("Nyström GPTQ requires single-process calibration")
         # apply config to model and prepare calibration hooks
         if QuantizationMixin.has_config(self):
             QuantizationMixin.initialize_quantization(self, state)
@@ -256,6 +273,10 @@ class GPTQModifier(Modifier, QuantizationMixin):
             state.model, self.resolved_targets, self.ignore
         ):
             if self._is_calibrated(module):
+                if self.hessian_rank is not None and not isinstance(
+                    module, torch.nn.Linear
+                ):
+                    raise ValueError("Nyström GPTQ requires Linear targets")
                 self.register_hook(module, self.calibrate_module, "forward")
                 added_hook = True
 
@@ -281,6 +302,13 @@ class GPTQModifier(Modifier, QuantizationMixin):
         QuantizationMixin.end_calibration(self, state.model)
         self.remove_hooks()  # remove gptq hooks
 
+    def _sketch_rank(self, module: torch.nn.Module) -> int | None:
+        if self.hessian_rank is None or not isinstance(module, torch.nn.Linear):
+            return None
+        if module.in_features < self.hessian_min_width:
+            return None
+        return effective_rank(module.in_features, self.hessian_rank)
+
     def estimate_sequential_memory(
         self, module: torch.nn.Module, num_tokens: int
     ) -> tuple[int, int]:
@@ -298,7 +326,13 @@ class GPTQModifier(Modifier, QuantizationMixin):
         # the Hessian is allocated from the weight's second dimension whatever its
         # shape, see `make_empty_hessian`
         num_columns = module.weight.shape[1]
-        held = num_columns * num_columns * GPTQ_PRECISION.itemsize
+        rank = self._sketch_rank(module)
+        # Each sketch holds Ω, HΩ, and the exact diagonal.
+        held = (
+            num_columns
+            * (2 * rank + 1 if rank else num_columns)
+            * GPTQ_PRECISION.itemsize
+        )
 
         # batched_quantization="auto" sizes batches to the memory left over at
         # compression time, so only a batch of one module has to fit
@@ -307,7 +341,7 @@ class GPTQModifier(Modifier, QuantizationMixin):
             if isinstance(self.batched_quantization, int)
             else 1
         )
-        scratch = batch_size * quantization_peak_bytes(module, self.block_size)
+        scratch = batch_size * quantization_peak_bytes(module, self.block_size, rank)
 
         return held, scratch
 
@@ -341,12 +375,16 @@ class GPTQModifier(Modifier, QuantizationMixin):
 
         # Initialize hessian if not present
         if module not in self._num_tokens:
-            self._hessians[module] = make_empty_hessian(
-                module, device=get_execution_device(module)
+            device = get_execution_device(module)
+            rank = self._sketch_rank(module)
+            self._hessians[module] = (
+                NystromSketch.create(
+                    module.in_features, rank, self.hessian_seed, device
+                )
+                if rank
+                else make_empty_hessian(module, device=device)
             )
-            self._num_tokens[module] = torch.zeros(
-                tuple(), device=get_execution_device(module)
-            )
+            self._num_tokens[module] = torch.zeros(tuple(), device=device)
 
         self._hessians[module], self._num_tokens[module] = accumulate_hessian(
             inp,
@@ -386,7 +424,7 @@ class GPTQModifier(Modifier, QuantizationMixin):
 
     def compress_module_list(self, module_list):
         for batch in assign_batches(
-            module_list, self.batched_quantization, self.block_size
+            module_list, self.batched_quantization, self.block_size, self._sketch_rank
         ):
             quant_args = getattr_chain(batch[0], "quantization_scheme.weights")
             batch_qparams = [module.weight_observer.get_qparams() for module in batch]

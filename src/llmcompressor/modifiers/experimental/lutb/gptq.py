@@ -41,6 +41,8 @@ class GPTQLutBModifier(GPTQModifier):
     # LUT-B uses 2D block tiling; activation ordering would scatter a tile's
     # columns, so it is unsupported and defaults to off (base default is static).
     actorder: ActivationOrdering | None = None
+    # The codebook solver requires a dense Hessian.
+    hessian_rank: None = None
 
     # Reuse GPTQ's accumulated input Hessian diagonal as per-column E[x^2].
     use_imatrix: bool = False
