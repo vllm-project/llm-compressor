@@ -52,7 +52,13 @@ PHI3_VISION_SMOOTHQUANT_MAPPINGS: list[LayerMap] = [
 ]
 WHISPER_V2_SMOOTHQUANT_MAPPINGS: list[LayerMap] = [
     LayerMap(
-        balance_layers=["re:.*k_proj", "re:.*v_proj", "re:.*q_proj"],
+        # self_attn only: decoder cross-attention (encoder_attn) has the same
+        # projection names, but does not read from self_attn_layer_norm
+        balance_layers=[
+            "re:.*self_attn\\.k_proj$",
+            "re:.*self_attn\\.v_proj$",
+            "re:.*self_attn\\.q_proj$",
+        ],
         smooth_layers="re:.*self_attn_layer_norm",
     ),
     LayerMap(
