@@ -834,18 +834,11 @@ class TestQwen2_5_VLMappings:
 
 
 def test_whisper_mapping_regex_matches_real_module_tree():
-    """WhisperForConditionalGeneration had no AWQ mapping entry, so it silently
-    fell back to `default_mappings`, whose balance layers (q_proj/k_proj/v_proj,
-    gate_proj/up_proj, down_proj) never match Whisper's actual layer names --
-    Whisper's MLP is a plain fc1/fc2 pair (no gate_proj/up_proj/down_proj at
-    all), so smoothing was a complete no-op for this arch, not just a naming
-    mismatch on part of it.
+    """Check _whisper_mappings against the module names of a tiny Whisper model,
+    built on the meta device (no download, no weight allocation).
 
-    Construct a tiny WhisperForConditionalGeneration on the meta device (no HF
-    Hub download, no weight allocation) and confirm the newly-registered
-    _whisper_mappings regex actually matches its real module names -- this is
-    a mechanical port of the already-validated WHISPER_V2_SMOOTHQUANT_MAPPINGS
-    (smoothquant/utils.py) into the AWQMapping dataclass shape.
+    Without a registry entry, Whisper falls back to `default_mappings`, which
+    raises in match_modules_set: q/k/v_proj match but input_layernorm does not.
     """
     import re
 
@@ -889,26 +882,9 @@ def test_whisper_mapping_regex_matches_real_module_tree():
                 f"modules; sample names: {module_names[:20]}"
             )
 
-    # The previous fallback (default_mappings) never fully pairs against
-    # Whisper -- its input_layernorm/post_attention_layernorm/gate_proj/
-    # up_proj/down_proj patterns all have zero matches here -- but a
-    # standalone regex check of default_mappings' pieces in isolation isn't a
-    # reliable proxy for "the real resolution fails": default_mappings also
-    # has a v_proj->o_proj entry, and v_proj genuinely exists in Whisper too
-    # (it's just paired with o_proj, which doesn't -- Whisper's is out_proj).
-    # Confirming the real match_modules_set resolution is a no-op is left to
-    # the smoothquant precedent's proven evidence, not re-derived by regex
-    # here; the positive checks above are this test's real contribution.
-
-    # Regression test for a real bug caught in review: the decoder layer has
-    # both self_attn and encoder_attn (cross-attention) blocks with
-    # identically-named q/k/v_proj children under the same layer's parent
-    # context, so match_modules_set (which groups by shared parent context)
-    # would incorrectly pull encoder_attn's projections into the same group
-    # as self_attn_layer_norm if the balance patterns weren't scoped to
-    # self_attn.*. Call the real resolution function, not a regex
-    # approximation of it -- a prior version of this test's regex-only
-    # checks couldn't have caught this.
+    # Decoder layers have q/k/v_proj in both self_attn and encoder_attn, and
+    # match_modules_set groups them by shared parent. Resolve the real groups to
+    # check that cross-attention is not balanced against self_attn_layer_norm.
     attn_mapping = _whisper_mappings[0]
     targets = (attn_mapping.smooth_layer, *attn_mapping.balance_layers)
     for group in match_modules_set(model, targets):

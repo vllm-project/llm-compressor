@@ -370,21 +370,12 @@ _qwen2_5_vl_mappings = [
         [r"re:.*language_model\.layers\.\d+\.mlp\.down_proj$"],
     ),
 ]
-# Whisper (encoder + decoder self-attention share this naming). Mechanical port of
-# WHISPER_V2_SMOOTHQUANT_MAPPINGS (smoothquant/utils.py), which is already validated
-# in production. Deliberately does NOT add a v_proj->out_proj or activation_fn->fc2
-# "second matmul" chain the way most other architectures' mappings do (see
-# _bloom_mappings above): Whisper's attention output projection is out_proj, not
-# o_proj, and there's no existing evidence (SmoothQuant precedent or otherwise) this
-# repo has validated such a chain for Whisper specifically -- Bloom's own mapping
-# shows this chain is sometimes deliberately excluded per empirical AutoAWQ findings,
-# not a universal requirement. Also does not cover the decoder's cross-attention
-# block (encoder_attn / encoder_attn_layer_norm), matching the existing SmoothQuant
-# mapping's scope exactly. The q/k/v_proj balance patterns are explicitly scoped to
-# self_attn.* : the decoder layer has both self_attn and encoder_attn blocks with
-# identically-named q/k/v_proj children, and match_modules_set groups by shared
-# parent context, so an unscoped q_proj$ pattern would incorrectly pull the
-# cross-attention projections into the same group as self_attn_layer_norm.
+# Whisper encoder and decoder layers share these names. The q/k/v_proj patterns are
+# scoped to self_attn because decoder layers also have a cross-attention block
+# (encoder_attn) with identically named projections. Those read from
+# encoder_attn_layer_norm (q_proj) and the encoder output (k_proj, v_proj), so
+# scaling them with self_attn_layer_norm would change the model's output.
+# Cross-attention, v_proj -> out_proj and fc1 -> fc2 are not smoothed.
 _whisper_mappings = [
     AWQMapping(
         "re:.*self_attn_layer_norm$",
