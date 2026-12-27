@@ -237,5 +237,5 @@ def test_verification_rejects_corrupted_tensors(example, checkpoint, suffix):
     tensors[name] = tensors[name].clone()
     tensors[name].view(-1)[0] += 1
     save_file(tensors, path)
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match=r"model\.proj"):
         example.verify_weights(source, output)

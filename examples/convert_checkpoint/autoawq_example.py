@@ -40,7 +40,7 @@ def unpack_awq_gemm(words: torch.Tensor) -> torch.Tensor:
     """
     if words.ndim != 2 or words.dtype != torch.int32:
         raise ValueError("Expected a two-dimensional int32 AutoAWQ GEMM tensor")
-    unpacked = torch.empty(words.shape[0], words.shape[1] * 8, dtype=torch.int32)
+    unpacked = words.new_empty((words.shape[0], words.shape[1] * 8))
     for slot, output_offset in enumerate((0, 2, 4, 6, 1, 3, 5, 7)):
         unpacked[:, output_offset::8] = (words >> (4 * slot)) & 15
     return unpacked
@@ -72,7 +72,7 @@ def verify_weights(source: Path, output: Path) -> int:
         scales = load_tensor(source_files, f"{module}.scales")
 
         # Reconstruct the source in float32 using AutoAWQ's (K, N) convention.
-        groups = torch.arange(q.shape[0]) // group_size
+        groups = torch.arange(q.shape[0], device=q.device) // group_size
         reference = (q - z[groups]).float() * scales[groups].float()
 
         # Reconstruct the converted layer with the CT consumer, in (N, K) order.
@@ -87,7 +87,9 @@ def verify_weights(source: Path, output: Path) -> int:
         }
         compressed["weight_scale"] = compressed["weight_scale"].float()
         actual = PackedQuantizationCompressor.decompress(compressed, scheme)["weight"]
-        torch.testing.assert_close(actual, reference.T, rtol=0, atol=0)
+        torch.testing.assert_close(
+            actual, reference.T, rtol=0, atol=0, msg=lambda msg: f"{module}: {msg}"
+        )
     return len(modules)
 
 

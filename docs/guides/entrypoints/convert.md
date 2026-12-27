@@ -140,7 +140,15 @@ This walkthrough starts from an already-quantized checkpoint. It preserves the s
 
 #### Prepare the source checkpoint
 
-Follow the [installation guide](../../getting-started/install.md) and run the commands below from a checkout of this repository. The example uses the Converter interface in compressed-tensors 0.19 or newer. The optional CPU loading test requires Transformers 5.16 or newer.
+Follow the [installation guide](../../getting-started/install.md) and run the commands below from the repository root. Use the dependency versions selected by your LLM Compressor installation. The example below uses compressed-tensors 0.21.0 and Transformers 5.27.1.
+
+To check the conversion on CPU before downloading a model, install the development dependencies and run the small single-shard and cross-shard tests:
+
+```bash
+python -m pytest -q tests/unit/test_autoawq_conversion.py
+```
+
+These tests include a layer with just eight output features. All eight INT4 zero-points per group fit in one packed word. If unpacking fails with a stride error, check that your compressed-tensors version includes the [single-word unpacking fix](https://github.com/vllm-project/compressed-tensors/pull/987) released in 0.21.0.
 
 Download a fixed revision of the public [Qwen2.5-0.5B-Instruct-AWQ checkpoint](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-AWQ):
 
@@ -185,6 +193,8 @@ python examples/convert_checkpoint/autoawq_example.py \
     --output ./qwen2.5-0.5b-ct \
     --run-inference
 ```
+
+For the pinned checkpoint, expect `Verified 168 AWQ layers against the source checkpoint` followed by a short completion. If conversion or verification fails, keep the source checkpoint and retry with a fresh output directory.
 
 The conversion itself uses the existing entrypoint:
 
