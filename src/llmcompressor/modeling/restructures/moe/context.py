@@ -8,10 +8,10 @@ def get_calibrate_all_experts_flag() -> bool:
 
 
 @contextlib.contextmanager
-def moe_calibration_context():
+def moe_calibration_context(enabled: bool = True):
     global _CALIBRATE_ALL_EXPERTS
 
-    restore_value, _CALIBRATE_ALL_EXPERTS = _CALIBRATE_ALL_EXPERTS, True
+    restore_value, _CALIBRATE_ALL_EXPERTS = _CALIBRATE_ALL_EXPERTS, enabled
     try:
         yield
     finally:
