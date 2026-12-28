@@ -149,8 +149,9 @@ def build_recipe() -> list:
                 r"re:.*self_attn\.forget_gate\.(f_a_proj|f_b_proj)$",
                 # Sparse MLA layers: the up-projection kv_b_proj stays in BF16, and
                 # so do the indexer's wk and weights_proj (its wq_b is quantized).
+                # weights_proj sits under a `selector` module on newer Transformers.
                 r"re:.*self_attn\.kv_b_proj$",
-                r"re:.*self_attn\.indexer\.(wk|weights_proj)$",
+                r"re:.*self_attn\.indexer\.(wk|(selector\.)?weights_proj)$",
             ],
         ),
     ]
