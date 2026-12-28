@@ -45,7 +45,9 @@ recipe = QuantizationModifier(
         r"re:.*self_attn\.(?:q_proj|k_proj|v_proj|b_proj|g_a_proj|g_b_proj)$",
         r"re:.*self_attn\.forget_gate\.(?:f_a_proj|f_b_proj)$",
         r"re:.*self_attn\.kv_b_proj$",
-        r"re:.*self_attn\.indexer\.(?:wk|weights_proj)$",
+        # `weights_proj` sits directly under the indexer, or under a `selector`
+        # module on newer Transformers versions.
+        r"re:.*self_attn\.indexer\.(?:wk|(?:selector\.)?weights_proj)$",
     ],
 )
 
