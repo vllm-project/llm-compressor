@@ -23,6 +23,9 @@ from pydantic import PrivateAttr, StrictInt, field_validator
 from torch import distributed as dist
 
 from llmcompressor.core import Event, State
+from llmcompressor.modeling.restructures.moe.context import (
+    get_calibrate_all_experts_flag,
+)
 from llmcompressor.modifiers import Modifier
 from llmcompressor.modifiers.gptq.gptq_quantize import quantize_weight
 from llmcompressor.modifiers.gptq.helpers import (
@@ -107,6 +110,9 @@ class GPTQModifier(Modifier, QuantizationMixin):
     :param actorder: order in which weight columns are quantized. Defaults to "static"
         activation ordering, which achieves best accuracy recovery with no runtime cost.
         For more information, see https://github.com/vllm-project/vllm/pull/8135.
+    :param reuse_identical_hessians: Opt in to factoring a batched prefix when
+        every normalized, ordered Hessian is bitwise identical during all-expert
+        calibration. Batch size can affect floating-point results.
     :param batched_quantization: Controls batching of same-shape modules (e.g.
         linearized MoE experts). ``"auto"`` (the default) limits batches to 75% of
         available CUDA memory. A positive integer sets a maximum batch size without
@@ -166,6 +172,7 @@ class GPTQModifier(Modifier, QuantizationMixin):
     block_size: int = 128
     dampening_frac: float | None = 0.01
     actorder: ActivationOrdering | Sentinel | None = Sentinel("static")
+    reuse_identical_hessians: bool = False
     batched_quantization: Literal["auto"] | StrictInt | None = "auto"
 
     # private variables
@@ -424,6 +431,10 @@ class GPTQModifier(Modifier, QuantizationMixin):
                     quant_args=quant_args,
                     blocksize=self.block_size,
                     percdamp=self.dampening_frac,
+                    reuse_identical_hessians=(
+                        self.reuse_identical_hessians
+                        and get_calibrate_all_experts_flag()
+                    ),
                 )
                 for index, comp_logger in enumerate(comp_loggers):
                     comp_logger.set_results(name="GPTQ", loss=losses[index].item())

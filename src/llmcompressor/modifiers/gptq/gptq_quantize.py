@@ -20,6 +20,7 @@ from compressed_tensors.utils.triton import (
 
 from llmcompressor.modifiers.gptq.helpers import (
     GPTQ_PRECISION,
+    _try_reuse_identical_hessians,
     apply_activation_ordering,
     column_scale_window,
     factorize_hessian,
@@ -43,6 +44,7 @@ def quantize_weight(
     quant_args: QuantizationArgs,
     blocksize: int = 128,
     percdamp: float = 0.01,
+    reuse_identical_hessians: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """
     Quantize a batch of weights according to the GPTQ algorithm.
@@ -54,6 +56,7 @@ def quantize_weight(
     :param global_scale: optional stacked observer global scales
     :param quant_args: quantization arguments used to find quantization parameters
     :param blocksize: chunk size of quantization updates
+    :param reuse_identical_hessians: Allow sharing factors within identical batches.
     :param percdamp: dampening factor on hessian diagonal
     :return: quantized weights, per-batch losses, and RTN fallback flags
     """
@@ -99,7 +102,16 @@ def quantize_weight(
 
     losses = torch.zeros(batch_size, num_rows, device=device)
     used_rtn_fallback = torch.zeros(batch_size, dtype=torch.bool, device=device)
-    Hinv = factorize_hessian(W, H, percdamp, used_rtn_fallback)
+    if (
+        reuse_identical_hessians
+        and H.is_cuda
+        and H.dtype == torch.float32
+        and num_columns >= 512
+        and _try_reuse_identical_hessians(W, H, percdamp, used_rtn_fallback)
+    ):
+        Hinv = H
+    else:
+        Hinv = factorize_hessian(W, H, percdamp, used_rtn_fallback)
     # See section 3.4 of https://arxiv.org/abs/2203.07259
     for i1 in range(0, num_columns, blocksize):
         i2 = min(i1 + blocksize, num_columns)
