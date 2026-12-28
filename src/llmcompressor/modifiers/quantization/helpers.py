@@ -2,10 +2,34 @@
 
 from compressed_tensors.quantization import QuantizationScheme
 from compressed_tensors.quantization.utils.mxfp_utils import should_generate_mx_scales
+from torch.nn import Module
 
 from llmcompressor.observers.base import Observer
 from llmcompressor.observers.imatrix import IMatrixMSEObserver
 from llmcompressor.observers.mse import MemorylessMSEObserver, MovingAverageMSEObserver
+
+# Attribute set on a module (and its submodules) that calibration never forwards.
+_NOT_CALIBRATED = "_llmcompressor_not_calibrated"
+
+
+def mark_not_calibrated(root: Module) -> None:
+    """Mark ``root`` and all of its submodules as never forwarded during calibration.
+
+    The calibration pipelines only forward the subgraphs traced from the model's
+    forward. A subtree that this forward never reaches, such as an MTP draft,
+    collects no activation statistics. Its weight observers must therefore work
+    from the weights alone, which ``QuantizationMixin`` arranges for the modules
+    marked here.
+
+    :param root: the top-level module of the subtree
+    """
+    for module in root.modules():
+        setattr(module, _NOT_CALIBRATED, True)
+
+
+def is_not_calibrated(module: Module) -> bool:
+    """Whether ``mark_not_calibrated`` marked ``module``."""
+    return getattr(module, _NOT_CALIBRATED, False)
 
 
 def is_nvfp4(scheme: QuantizationScheme) -> bool:

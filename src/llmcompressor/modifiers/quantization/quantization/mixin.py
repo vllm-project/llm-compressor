@@ -48,6 +48,7 @@ from llmcompressor.modifiers.quantization.group_size_validation import (
 from llmcompressor.modifiers.quantization.helpers import (
     get_default_weight_observer,
     get_weight_observer_defaults,
+    is_not_calibrated,
 )
 from llmcompressor.modifiers.utils.hooks import HooksMixin
 from llmcompressor.observers import ACTIVATION_OBS, fuse_weight_observers
@@ -255,7 +256,13 @@ class QuantizationMixin(HooksMixin):
         warn_inference_mode_forwards(model)
 
         for _, module in match_named_modules(model, self.resolved_targets, self.ignore):
-            self._initialize_observers(module)
+            # Calibration never forwards the modules marked by
+            # `mark_not_calibrated`, such as the MTP draft attached as
+            # `model.mtp`. A data-dependent weight observer (the default
+            # `imatrix_mse`) collects no activation statistics for them and
+            # produces a degenerate scale, so their weight observers must work
+            # from the weights alone.
+            self._initialize_observers(module, force_datafree=is_not_calibrated(module))
             self._calibration_hooks |= self._initialize_hooks(module)
             apply_calibration_status(module)
 
@@ -296,6 +303,44 @@ class QuantizationMixin(HooksMixin):
                 active_session().state,
                 Event(type_=EventType.SEQUENTIAL_EPOCH_END),
                 modules=remaining,
+            )
+
+        # The modules that calibration never forwards (see `mark_not_calibrated`),
+        # such as the MTP draft, have no statistics to consume above. A scheme with
+        # static activations cannot be calibrated for them at all: fail loudly
+        # instead of saving empty activation scales.
+        not_calibratable = [
+            name
+            for name, module in modules.items()
+            if is_not_calibrated(module)
+            and any(
+                getattr(module, f"{obs}_observer", None) is not None
+                for obs in ACTIVATION_OBS
+            )
+        ]
+        if not_calibratable:
+            raise ValueError(
+                "Static activation quantization needs calibration forwards, but "
+                "these modules are never forwarded during calibration: "
+                f"{not_calibratable[:5]}. Use a scheme with dynamic activations "
+                "for them, or leave them out of the targets."
+            )
+
+        # Their data-free weight observers have not been used yet. Finish them
+        # through the regular path, which also splits them across ranks and
+        # broadcasts the resulting qparams in a distributed run.
+        unobserved = {
+            name: module
+            for name, module in modules.items()
+            if is_not_calibrated(module)
+            and getattr(module, "weight_observer", None) is not None
+            and not _has_observer_statistics(module)
+        }
+        if unobserved:
+            self.on_sequential_epoch_end(
+                active_session().state,
+                Event(type_=EventType.SEQUENTIAL_EPOCH_END),
+                modules=unobserved,
             )
 
         for module in modules.values():
@@ -532,7 +577,9 @@ class QuantizationMixin(HooksMixin):
         observer_kwargs.update(args.observer_kwargs or {})
         args.observer_kwargs = observer_kwargs
 
-    def _initialize_observers(self, module: torch.nn.Module):
+    def _initialize_observers(
+        self, module: torch.nn.Module, force_datafree: bool = False
+    ):
         if not hasattr(module, "quantization_scheme"):
             return
 
@@ -558,7 +605,9 @@ class QuantizationMixin(HooksMixin):
 
         # weight observers (used by child modifier or `observe` and `update_qparams`)
         if weight:
-            initialize_observer(module, base_name="weight")
+            initialize_observer(
+                module, base_name="weight", force_datafree=force_datafree
+            )
 
         # output activations
         if output:
