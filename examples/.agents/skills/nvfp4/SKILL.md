@@ -48,9 +48,9 @@ Name the file `{model_name_slug}_nvfp4.py` (e.g. `llama3_nvfp4.py`, `gemma4_nvfp
 Run `make style` after writing the file.
 
 ## Notes
-- NVFP4 **requires** calibration data — unlike FP8 schemes, you cannot use `oneshot(model=model, recipe=recipe)` without a dataset.
+- NVFP4 **requires** calibration data — unlike FP8 schemes, you cannot use `oneshot(model=model, recipe=recipe, output_dir=SAVE_DIR)` without a dataset.
 - `model_free_ptq` is **not supported** for NVFP4 — always use the `oneshot` path with calibration data.
 - NVFP4 targets NVIDIA hardware for W4A4 quantization with per-group weight scaling and calibrated activation scaling.
-- The `oneshot` call must include `dataset`, `max_seq_length`, and `num_calibration_samples` parameters.
+- The `oneshot` call must include `dataset`, `max_seq_length`, `num_calibration_samples`, and `output_dir` parameters.
 - `save_compressed=True` is optional — the checkpoint saves in compressed-tensors format either way. Omit unless explicitly requested.
 - For MoE models, expert calibration is handled automatically by the `CalibrationAfmoeMoE` module during the calibration phase.

@@ -95,10 +95,10 @@ def main():
         recipe=recipe,
         max_seq_length=MAX_SEQUENCE_LENGTH,
         num_calibration_samples=NUM_CALIBRATION_SAMPLES,
+        processor=tokenizer,
         output_dir=save_dir,
     )
 
-    tokenizer.save_pretrained(save_dir)
     print(f"\nSaved to: {save_dir}")
 
 

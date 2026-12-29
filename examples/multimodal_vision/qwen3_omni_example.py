@@ -11,9 +11,6 @@ from transformers import (
 from llmcompressor import oneshot
 from llmcompressor.modeling.patch.qwen3_omni_patch import fast_pos_embed_interpolate
 from llmcompressor.modifiers.gptq import GPTQModifier
-from llmcompressor.transformers.compression.compressed_tensors_utils import (
-    modify_save_pretrained,
-)
 from llmcompressor.utils import load_context
 
 # Load model.
@@ -100,6 +97,3 @@ if audio is not None:
         samplerate=24000,
     )
 print("==========================================")
-
-# Save to disk compressed.
-modify_save_pretrained(model)

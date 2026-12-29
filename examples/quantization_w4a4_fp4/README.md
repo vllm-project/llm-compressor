@@ -75,10 +75,9 @@ oneshot(
     recipe=recipe,
     max_seq_length=MAX_SEQUENCE_LENGTH,
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
+    processor=tokenizer,
     output_dir=SAVE_DIR,
 )
-
-tokenizer.save_pretrained(SAVE_DIR)
 ```
 
 We have successfully created an `nvfp4` model!

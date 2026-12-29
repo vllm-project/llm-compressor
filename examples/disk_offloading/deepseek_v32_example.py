@@ -107,5 +107,3 @@ oneshot(
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
     output_dir=SAVE_DIR,
 )
-
-# Save to disk compressed.

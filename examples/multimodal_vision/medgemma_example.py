@@ -65,5 +65,3 @@ inputs = processor(images=raw_image, text=prompt, return_tensors="pt").to("cuda"
 output = model.generate(**inputs, max_new_tokens=100, disable_compile=True)
 print(processor.decode(output[0], skip_special_tokens=True))
 print("==========================================")
-
-processor.save_pretrained(SAVE_DIR)

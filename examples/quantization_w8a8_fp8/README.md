@@ -62,9 +62,7 @@ recipe = QuantizationModifier(
 
 # Apply the quantization algorithm.
 SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-FP8-Dynamic"
-oneshot(model=model, recipe=recipe, output_dir=SAVE_DIR)
-
-tokenizer.save_pretrained(SAVE_DIR)
+oneshot(model=model, recipe=recipe, processor=tokenizer, output_dir=SAVE_DIR)
 ```
 
 We have successfully created an `fp8` model!

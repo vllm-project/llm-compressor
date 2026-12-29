@@ -84,5 +84,5 @@ oneshot(
     output_dir=SAVE_DIR,
 )
 
-# Save to disk compressed.
+# The model is saved inside oneshot; save the processor explicitly here.
 processor.save_pretrained(SAVE_DIR)

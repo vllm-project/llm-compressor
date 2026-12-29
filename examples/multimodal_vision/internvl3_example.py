@@ -88,5 +88,3 @@ inputs = processor(images=raw_image, text=prompt, return_tensors="pt").to(model.
 output = model.generate(**inputs, max_new_tokens=100)
 print(processor.decode(output[0], skip_special_tokens=True))
 print("==========================================")
-
-processor.save_pretrained(SAVE_DIR)

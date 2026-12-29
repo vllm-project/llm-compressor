@@ -59,6 +59,7 @@ oneshot(
     output_dir=SAVE_DIR,
 )
 
+# The model and tokenizer are saved inside oneshot; save the full processor here.
 processor.save_pretrained(SAVE_DIR)
 
 dist.destroy_process_group()

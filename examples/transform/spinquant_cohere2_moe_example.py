@@ -73,6 +73,7 @@ with torch.no_grad():
 
 # Sample generation skipped: R4 online rotation is unavailable in HF transformers.
 
+# Re-save after patching input_global_scale above; oneshot saved before the patch.
 model.save_pretrained(SAVE_DIR, save_compressed=True)
 tokenizer.save_pretrained(SAVE_DIR)
 print(f"Saved compressed model to {SAVE_DIR}")

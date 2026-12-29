@@ -96,12 +96,6 @@ logger.info(
     f"[Rank {rank}] Quantization done in {time.perf_counter() - quant_start:.1f}s"
 )
 
-###### SAVE #####
-# Both ranks must participate — save_pretrained internally calls
-# collectives (broadcast_object_list). Only rank 0 writes to disk.
-logger.info(f"[Rank {rank}] Saving to {save_dir}...")
-if rank == 0:
-    tokenizer.save_pretrained(save_dir)
 logger.info(f"[Rank {rank}] Saved to {save_dir}")
 
 if dist.is_initialized():

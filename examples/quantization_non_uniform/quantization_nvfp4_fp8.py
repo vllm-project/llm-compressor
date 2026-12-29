@@ -61,10 +61,7 @@ output = model.generate(input_ids, max_new_tokens=100)
 print(tokenizer.decode(output[0]))
 print("==========================================\n\n")
 
-
-# Save to disk in compressed-tensors format.
-
-# The model produced is compressed using two different compressors
+# The saved model is compressed using two different compressors
 # with two different formats: nvfp4-pack-quantized and float-quantized.
 # The presence of multiple compressors is indicated by the
 # `mixed-precision` format in the model's config.json.

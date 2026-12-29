@@ -294,6 +294,7 @@ Use the shared template at `examples/.agents/skills/templates/oneshot_with_data.
   3. Keep the `tokenize` function and the `ds.map(...)` calls as-is.
 - **Swap to a registered dataset (by name):** if the user opts to swap, omit the manual `load_dataset` / `preprocess` / `tokenize` block entirely and pass the name directly, e.g.:
   ```python
+  SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-<SCHEME>"
   oneshot(
       model=model,
       dataset="perfectblend",
@@ -301,6 +302,8 @@ Use the shared template at `examples/.agents/skills/templates/oneshot_with_data.
       recipe=recipe,
       max_seq_length=MAX_SEQUENCE_LENGTH,
       num_calibration_samples=NUM_CALIBRATION_SAMPLES,
+      processor=tokenizer,
+      output_dir=SAVE_DIR,
   )
   ```
 

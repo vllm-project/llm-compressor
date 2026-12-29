@@ -72,5 +72,4 @@ output = model.generate(input_ids, max_new_tokens=100)
 print(tokenizer.decode(output[0]))
 print("==========================================\n\n")
 
-
 torch.distributed.destroy_process_group()

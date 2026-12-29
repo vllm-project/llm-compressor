@@ -148,7 +148,6 @@ output = model.generate(**sample, max_new_tokens=100)
 logger.info(tokenizer.decode(output[0]))
 logger.info("==========================================\n\n")
 
-logger.info("Saving...")
 logger.info(f"Saved to {SAVE_DIR}")
 
 dist.destroy_process_group()

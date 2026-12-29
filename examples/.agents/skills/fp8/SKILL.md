@@ -60,6 +60,6 @@ Run `make style` after writing the file.
 - `FP8_BLOCK` is preferred for Hopper/Blackwell throughput, but check that the model's weight shapes are compatible with 128x128 block tiling before choosing it.
 - `FP8_DYNAMIC` is the fallback when FP8_BLOCK is not suitable — broad hardware support (Ampere+), no calibration required.
 - `MXFP8` targets AMD MI300X.
-- Neither scheme requires a calibration dataset with plain `QuantizationModifier`; `oneshot(model=model, recipe=recipe)` with no `dataset` argument is correct. Calibration data is only needed when using GPTQ or a transform.
+- Neither scheme requires a calibration dataset with plain `QuantizationModifier`; `oneshot(model=model, recipe=recipe, processor=tokenizer, output_dir=SAVE_DIR)` with no `dataset` argument is correct. Calibration data is only needed when using GPTQ or a transform.
 - Use `model_free_ptq` when the model has no transformers class definition, or when the model is ~1TB+ and you want to quantize directly from safetensors without loading the full model.
 - `save_compressed=True` is optional — the checkpoint saves in compressed-tensors format either way. Omit unless explicitly requested.

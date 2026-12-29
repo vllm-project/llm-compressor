@@ -56,7 +56,9 @@ Alternatively, if you pass a `Dataset` object directly to `oneshot`, the sampler
 
 Now, your script is ready to run using distributed processes. To start, simply run your script using `torchrun --nproc_per_node=2 YOUR_EXAMPLE.py` to run with two GPU devices.
 
-### 5. Post-quantization: Sample Generation and Save ###
+### 5. Post-quantization: Sample Generation ###
+
+`oneshot` requires `output_dir` and saves the model, tokenizer/processor, recipe, and config there automatically when it returns. The distributed save is rank-aware — all ranks participate in the save, but only rank 0 writes to disk — so pass the same `output_dir` on every rank and pass `processor=tokenizer` to include the tokenizer in the save.
 
 After `oneshot` returns, you can perform sample generation to verify that everything worked as expected and model output looks sane. If the model is small enough, you can speed up sample generation by dispatching to GPU before running generation with `dispatch_model`. If the model is not small enough, it will remain offloaded.
 
@@ -67,15 +69,12 @@ sample = {key: value.to(model.device) for key, value in sample.items()}
 output = model.generate(**sample, max_new_tokens=100)
 ```
 
-For larger models, consider skipping this step or using just a few tokens, as onloading offloaded weights can take a long time.
+For larger models, consider skipping this step or using just a few tokens, as onloading offloaded weights can take a long time. Note that the model returned by `oneshot` has already been packed by the automatic save, so its weights are compressed in memory; the first forward pass decompresses them.
 
-To save the model, `save_pretrained` handles distributed internals automatically — only rank 0 writes to disk. You should still call it from all ranks and call `destroy_process_group()` at the end:
+Call `destroy_process_group()` at the end:
 
 ```python
 import torch.distributed as dist
-
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)
 
 dist.destroy_process_group()
 ```

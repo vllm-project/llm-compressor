@@ -90,11 +90,9 @@ oneshot(
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
     # disable shuffling to get slightly better mmlu score
     shuffle_calibration_samples=False,
+    processor=tokenizer,
     output_dir=SAVE_DIR,
 )
-
-
-tokenizer.save_pretrained(SAVE_DIR)
 ```
 
 We have successfully created an `int4` model!
