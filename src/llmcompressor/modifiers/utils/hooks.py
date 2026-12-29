@@ -1,5 +1,5 @@
 import contextlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from functools import partial, wraps
 from typing import Any, ClassVar
 
@@ -109,7 +109,7 @@ class HooksMixin(BaseModel):
 
         return handle
 
-    def remove_hooks(self, handles: set[RemovableHandle] | None = None):
+    def remove_hooks(self, handles: Iterable[RemovableHandle] | None = None):
         """
         Removes hooks registered by this modifier
 
