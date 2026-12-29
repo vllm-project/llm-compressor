@@ -50,6 +50,7 @@ NVFP4 = dict(
 recipe = GPTQModifier(config_groups={"group_0": NVFP4}, ignore=["lm_head"])
 
 # Apply algorithms.
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-NVFP4-GPTQ"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -57,6 +58,8 @@ oneshot(
     recipe=recipe,
     max_seq_length=2048,
     num_calibration_samples=512,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 
 # Confirm generations of the quantized model look sane.
@@ -68,8 +71,3 @@ sample = {key: value.to(model.device) for key, value in sample.items()}
 output = model.generate(**sample, max_new_tokens=100)
 print(tokenizer.decode(output[0]))
 print("==========================================\n\n")
-
-# Save to disk compressed.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-NVFP4-GPTQ"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

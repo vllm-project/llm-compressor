@@ -33,6 +33,7 @@ recipe = GPTQModifier(
 # Apply algorithms.
 # due to the large size of DeepSeekV3, we specify sequential targets such that
 # only one MLP is loaded into GPU memory at a time
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W4A16-G128"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -41,9 +42,6 @@ oneshot(
     max_seq_length=2048,
     num_calibration_samples=512,
     sequential_targets=["DeepseekV3Attention", "DeepseekV3MLP"],
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
-
-# Save to disk compressed.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W4A16-G128"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

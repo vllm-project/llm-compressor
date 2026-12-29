@@ -180,6 +180,7 @@ def test_dense_save_removes_packed_weight_metadata(tmp_path):
         model=model,
         recipe=QuantizationModifier(scheme="W4A16", ignore=["lm_head"]),
         layerwise_compression=True,
+        output_dir=str(tmp_path / "oneshot"),
     )
     assert hasattr(model.model.layers[0].self_attn.q_proj, "weight_packed")
 
@@ -263,7 +264,7 @@ def test_tied_quantized_embedding_no_duplicate_head(tmp_path):
             "output": {"targets": ["re:.*lm_head$"], "weights": dict(weights)},
         }
     )
-    oneshot(model=model, recipe=recipe)
+    oneshot(model=model, recipe=recipe, output_dir=str(tmp_path / "oneshot"))
 
     modify_save_pretrained(model)
     model.save_pretrained(save_path, safe_serialization=True)

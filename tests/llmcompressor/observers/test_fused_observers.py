@@ -1,5 +1,7 @@
 """Fused observer groups share global scales within a sequential subgraph."""
 
+from unittest.mock import Mock
+
 import torch
 from torch.utils.data import DataLoader
 from transformers import AutoModelForCausalLM, LlamaConfig
@@ -32,11 +34,12 @@ def test_fused_observers_with_decoder_sequential_targets(tmp_path):
     # A decoder owns each complete Q/K/V and gate/up fusion group.
     oneshot(
         model=model,
-        processor=object(),
+        processor=Mock(),
         dataset=data,
         recipe=recipe,
         sequential_targets=["LlamaDecoderLayer"],
         stage_weights_in_pinned_memory=False,
+        output_dir=str(tmp_path / "oneshot"),
     )
     model.save_pretrained(output, save_compressed=True)
 

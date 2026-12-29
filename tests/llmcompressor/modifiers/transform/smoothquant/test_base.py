@@ -234,7 +234,7 @@ def test_ignore_behavior():
 
 @pytest.mark.smoke
 @pytest.mark.integration
-def test_smoothquant_e2e():
+def test_smoothquant_e2e(tmp_path):
     """
     Test that SmoothQuant applied via oneshot actually transforms weights correctly.
 
@@ -265,6 +265,7 @@ def test_smoothquant_e2e():
         recipe=SmoothQuantModifier(smoothing_strength=0.5),
         num_calibration_samples=4,
         max_seq_length=128,
+        output_dir=str(tmp_path / "oneshot"),
     )
 
     # 1. Verify weights actually changed

@@ -118,6 +118,13 @@ recipe = AutoRoundModifier(
 )
 
 # Apply algorithms.
+SAVE_DIR = (
+    model_id.rstrip("/").split("/")[-1]
+    + f"-{args.scheme}-AutoRound"
+    + f"-iters{args.iters}-nsamples{args.nsamples}"
+    + "-DDP"
+    + str(dist.get_world_size())
+)
 oneshot(
     model=model,
     dataset=ds,
@@ -125,6 +132,8 @@ oneshot(
     max_seq_length=MAX_SEQUENCE_LENGTH,
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
     shuffle_calibration_samples=False,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 
 rank = dist.get_rank()
@@ -139,17 +148,6 @@ output = model.generate(**sample, max_new_tokens=100)
 logger.info(tokenizer.decode(output[0]))
 logger.info("==========================================\n\n")
 
-logger.info("Saving...")
-# Save to disk compressed.
-SAVE_DIR = (
-    model_id.rstrip("/").split("/")[-1]
-    + f"-{args.scheme}-AutoRound"
-    + f"-iters{args.iters}-nsamples{args.nsamples}"
-    + "-DDP"
-    + str(dist.get_world_size())
-)
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)
 logger.info(f"Saved to {SAVE_DIR}")
 
 dist.destroy_process_group()

@@ -71,7 +71,8 @@ recipe = QuantizationModifier(
 )
 
 # Weight-only -> data-free; no calibration dataset needed.
-oneshot(model=model, recipe=recipe)
+SAVE_DIR = "Meta-Llama-3-8B-Instruct-embedding-W4A16-G64"
+oneshot(model=model, recipe=recipe, processor=tokenizer, output_dir=SAVE_DIR)
 ```
 
 Use `"strategy": "channel"` (and drop `group_size`) for per-row channel scales,
@@ -79,11 +80,7 @@ or `"num_bits": 8` for a more conservative, effectively lossless setting.
 
 ### 3) Save the compressed model
 
-```python
-SAVE_DIR = "Meta-Llama-3-8B-Instruct-embedding-W4A16-G64"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)
-```
+The model and tokenizer are saved to `SAVE_DIR` by `oneshot`.
 
 ## Composing with weight quantization
 

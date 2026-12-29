@@ -88,12 +88,13 @@ recipe = QuantizationModifier(
     ignore=["lm_head", "re:.*block_sparse_moe.router"],
 )
 
-# Apply the quantization algorithm.
-oneshot(model=model, recipe=recipe)
-
-# Save the model.
-model.save_pretrained(SAVE_DIR)
-tokenizer.save_pretrained(SAVE_DIR)
+# Apply the quantization algorithm and save the model.
+oneshot(
+    model=model,
+    processor=tokenizer,
+    recipe=recipe,
+    output_dir="./ibm-granite-4-tiny-fp8-dynamic-skipMoeRouter",
+)
 ```
 
 We have successfully created an `fp8` model!

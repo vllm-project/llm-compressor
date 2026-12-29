@@ -42,6 +42,7 @@ oneshot(
     max_seq_length=2048,
     propagate_error=False,
     batch_size=32,
+    output_dir="GLM-5.3-Flash-RAZOR-report",
 )
 
 torch.distributed.destroy_process_group()

@@ -50,6 +50,7 @@ recipe = [
 ]
 
 # Apply algorithms.
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-NVFP4-FP8-REAP-25"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -58,9 +59,6 @@ oneshot(
     max_seq_length=2048,
     num_calibration_samples=1024,
     pipeline="sequential",
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
-
-# Save to disk compressed.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-NVFP4-FP8-REAP-25"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

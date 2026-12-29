@@ -63,9 +63,10 @@ recipe = QuantizationModifier(
     weight_observer="imatrix_mse",
 )
 
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4"
 oneshot(
     model=model,
-    tokenizer=processor.tokenizer,
+    processor=processor,
     dataset="perfectblend",
     splits=get_rank_partition("train", 512),
     recipe=recipe,
@@ -73,11 +74,8 @@ oneshot(
     trust_remote_code_model=True,
     batch_size=16,
     shuffle_calibration_samples=False,
+    output_dir=SAVE_DIR,
 )
-
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4"
-model.save_pretrained(SAVE_DIR)
-processor.save_pretrained(SAVE_DIR)
 
 dist.destroy_process_group()
 

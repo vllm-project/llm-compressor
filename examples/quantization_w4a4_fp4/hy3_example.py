@@ -42,6 +42,7 @@ recipe = QuantizationModifier(
 )
 
 # Apply algorithms.
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4-FP8"
 oneshot(
     model=model,
     processor=tokenizer,
@@ -51,11 +52,8 @@ oneshot(
     batch_size=4,
     num_calibration_samples=512,
     shuffle_calibration_samples=False,
+    output_dir=SAVE_DIR,
 )
 
-# Save to disk compressed.
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4-FP8"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)
 
 torch.distributed.destroy_process_group()

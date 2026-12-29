@@ -70,6 +70,7 @@ def _run_single_gpu(
     model_id: str,
     recipe,
     num_samples: int,
+    output_dir,
     device: str = "cuda:0",
     return_model: bool = False,
 ):
@@ -100,6 +101,7 @@ def _run_single_gpu(
         num_calibration_samples=num_samples,
         max_seq_length=MAX_SEQ_LENGTH,
         shuffle_calibration_samples=False,
+        output_dir=str(output_dir),
     )
 
     weights = _extract_effective_weights(model)
@@ -213,6 +215,7 @@ def _compare_outputs(ref_model, ddp_model, dataset, num_samples: int = 5):
 
 
 def _test_ddp_modifier(
+    tmp_path,
     test_id,
     recipe_factory,
     pipeline,
@@ -250,7 +253,7 @@ def _test_ddp_modifier(
 
     # Single-GPU reference (run BEFORE init_dist)
     ref_weights, ref_model, ref_dataset = _run_single_gpu(
-        MODEL, recipe_factory(), NUM_SAMPLES, return_model=True
+        MODEL, recipe_factory(), NUM_SAMPLES, tmp_path / "reference", return_model=True
     )
 
     # Initialize distributed
@@ -288,6 +291,7 @@ def _test_ddp_modifier(
         max_seq_length=MAX_SEQ_LENGTH,
         pipeline=pipeline,
         shuffle_calibration_samples=False,
+        output_dir=str(tmp_path / "distributed"),
     )
 
     # Decode packed weights before comparison. Comparing weight_packed int32
@@ -305,7 +309,7 @@ def _test_ddp_modifier(
         )
 
         print(
-            f"[Rank {rank}] Results: top1_match={100*top1_match_rate:.1f}%, "
+            f"[Rank {rank}] Results: top1_match={100 * top1_match_rate:.1f}%, "
             f"kl_div={kl_div:.6f}",
             flush=True,
         )
@@ -314,8 +318,8 @@ def _test_ddp_modifier(
         errors = []
         if top1_match_rate < min_top1_match:
             errors.append(
-                f"  Top-1 match rate: {100*top1_match_rate:.1f}% "
-                f"(expected >= {100*min_top1_match:.0f}%)"
+                f"  Top-1 match rate: {100 * top1_match_rate:.1f}% "
+                f"(expected >= {100 * min_top1_match:.0f}%)"
             )
         if kl_div > max_kl_div:
             errors.append(
@@ -391,8 +395,9 @@ w8a8_static_mse = {
 @pytest.mark.multi_gpu
 @requires_gpu(2)
 @torchrun(world_size=2)
-def test_ddp_smoke_smoothquant():
+def test_ddp_smoke_smoothquant(tmp_path):
     _test_ddp_modifier(
+        tmp_path,
         "smoothquant",
         lambda: SmoothQuantModifier(smoothing_strength=0.8),
         "independent",
@@ -405,8 +410,9 @@ def test_ddp_smoke_smoothquant():
 @pytest.mark.multi_gpu
 @requires_gpu(2)
 @torchrun(world_size=2)
-def test_ddp_smoke_imatrix():
+def test_ddp_smoke_imatrix(tmp_path):
     _test_ddp_modifier(
+        tmp_path,
         "imatrix",
         lambda: QuantizationModifier(
             scheme={"W4A16": ["Linear"]},
@@ -425,8 +431,9 @@ def test_ddp_smoke_imatrix():
 @pytest.mark.multi_gpu
 @requires_gpu(2)
 @torchrun(world_size=2)
-def test_ddp_smoke_mse_cpu_offload():
+def test_ddp_smoke_mse_cpu_offload(tmp_path):
     _test_ddp_modifier(
+        tmp_path,
         "mse_cpu_offload",
         lambda: QuantizationModifier(
             config_groups=w8a8_static_mse,
@@ -444,7 +451,7 @@ def test_ddp_smoke_mse_cpu_offload():
 @pytest.mark.multi_gpu
 @requires_gpu(2)
 @torchrun(world_size=2)
-def test_ddp_smoke_rtn_disk_offload():
+def test_ddp_smoke_rtn_disk_offload(tmp_path):
     # Use path under pytest's temp directory (excluded from conftest size check)
     offload_folder = os.path.join(
         tempfile.gettempdir(),
@@ -452,6 +459,7 @@ def test_ddp_smoke_rtn_disk_offload():
         "ddp_disk_offload",
     )
     _test_ddp_modifier(
+        tmp_path,
         "rtn_disk_offload",
         lambda: QuantizationModifier(
             config_groups=w8a8_static_rtn,
@@ -470,8 +478,9 @@ def test_ddp_smoke_rtn_disk_offload():
 @pytest.mark.multi_gpu
 @requires_gpu(2)
 @torchrun(world_size=2)
-def test_ddp_smoke_awq():
+def test_ddp_smoke_awq(tmp_path):
     _test_ddp_modifier(
+        tmp_path,
         "awq",
         lambda: [
             AWQModifier(duo_scaling=True),
@@ -492,8 +501,9 @@ def test_ddp_smoke_awq():
 @pytest.mark.multi_gpu
 @requires_gpu(2)
 @torchrun(world_size=2)
-def test_ddp_smoke_gptq():
+def test_ddp_smoke_gptq(tmp_path):
     _test_ddp_modifier(
+        tmp_path,
         "gptq_nvfp4a16",
         lambda: GPTQModifier(
             scheme={"NVFP4A16": ["Linear"]},
@@ -512,8 +522,9 @@ def test_ddp_smoke_gptq():
 @pytest.mark.multi_gpu
 @requires_gpu(2)
 @torchrun(world_size=2)
-def test_ddp_smoke_autoround():
+def test_ddp_smoke_autoround(tmp_path):
     _test_ddp_modifier(
+        tmp_path,
         "autoround",
         lambda: AutoRoundModifier(
             ignore=["lm_head"],

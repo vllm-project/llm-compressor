@@ -97,5 +97,5 @@ In these cases, you can load the model directly onto your GPU devices, and call 
 ```python
 model = AutoModelForCausalLM.from_pretrained(model_stub, device_map="auto")  # model is on devices
 ...
-oneshot(model, ..., pipeline="basic")
+oneshot(model, ..., pipeline="basic", output_dir="./compressed-model")
 ```

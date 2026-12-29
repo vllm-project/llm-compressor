@@ -21,6 +21,7 @@ recipe = QuantizationModifier(
     ignore=["lm_head", "re:.*mlp.gate"],
 )
 
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-FP8"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -28,9 +29,6 @@ oneshot(
     recipe=recipe,
     max_seq_length=2048,
     num_calibration_samples=512,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
-
-# Save to disk in compressed-tensors format.
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-FP8"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

@@ -24,7 +24,8 @@ recipe = QuantizationModifier(
 )
 
 # Apply quantization.
-oneshot(model=model, recipe=recipe)
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-FP8-Dynamic"
+oneshot(model=model, recipe=recipe, processor=tokenizer, output_dir=SAVE_DIR)
 
 # Test the quantized model with a reranking example.
 # Reranker models score query-document pairs
@@ -62,12 +63,7 @@ outputs = model(**inputs)
 scores = outputs.logits[:, -1, :].max(dim=-1).values
 
 for i, (doc, score) in enumerate(zip(documents, scores)):
-    print(f"Document {i+1} score: {score.item():.4f}")
+    print(f"Document {i + 1} score: {score.item():.4f}")
     print(f"  Content: {doc[:80]}...")
 
 print("==========================================")
-
-# Save to disk in compressed-tensors format.
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-FP8-Dynamic"
-model.save_pretrained(SAVE_DIR)
-tokenizer.save_pretrained(SAVE_DIR)

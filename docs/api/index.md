@@ -15,6 +15,7 @@ oneshot(
     model=model,
     dataset=dataset,
     recipe=recipe,
+    output_dir="./compressed-model",
 )
 ```
 

@@ -41,6 +41,7 @@ recipe = AutoRoundModifier(
 
 
 # Apply algorithms.
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W8A8-Dynamic-AutoRound"
 oneshot(
     model=model,
     dataset=ds,
@@ -51,6 +52,8 @@ oneshot(
     # Avoid calibrating all experts in this single-GPU example path to reduce
     # OOM risk when llmcompressor has already linearized MoE experts.
     moe_calibrate_all_experts=False,
+    processor=processor,
+    output_dir=SAVE_DIR,
 )
 
 # Confirm generations of the quantized model look sane.
@@ -62,8 +65,3 @@ sample = {key: value.to(model.device) for key, value in sample.items()}
 output = model.generate(**sample, max_new_tokens=1)
 print(processor.decode(output[0]))
 print("==========================================\n\n")
-
-# Save to disk compressed.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W8A8-Dynamic-AutoRound"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-processor.save_pretrained(SAVE_DIR)

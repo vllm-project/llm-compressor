@@ -52,6 +52,7 @@ oneshot(
     num_calibration_samples=512,
     max_seq_length=2048,
     moe_calibrate_all_experts=False,
+    output_dir="./compressed-model",
 )
 ```
 
@@ -85,6 +86,7 @@ oneshot(
     num_calibration_samples=512,
     max_seq_length=2048,
     moe_calibrate_all_experts=False,
+    output_dir="./compressed-model",
 )
 ```
 
@@ -108,6 +110,7 @@ oneshot(
     num_calibration_samples=512,
     max_seq_length=2048,
     moe_calibrate_all_experts=False,
+    output_dir="./compressed-model",
 )
 ```
 

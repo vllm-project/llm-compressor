@@ -16,6 +16,7 @@ with load_context():
 recipe = RazorPruningModifier(sparsity=0.25, report_path="qwen3_report.json")
 
 # Apply algorithms.
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-RAZOR25"
 oneshot(
     model=model,
     dataset="razorcal",
@@ -23,9 +24,6 @@ oneshot(
     recipe=recipe,
     max_seq_length=2048,
     batch_size=32,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
-
-# Save to disk compressed.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-RAZOR25"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

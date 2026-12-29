@@ -82,6 +82,7 @@ recipe = [
 ```python
 from llmcompressor import oneshot
 
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4-FP8"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -90,13 +91,11 @@ oneshot(
     max_seq_length=2048,
     num_calibration_samples=1024,
     pipeline="sequential",
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 ```
 
 ### 4. Save to Disk
 
-```python
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4-FP8"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)
-```
+The model and processor are saved to `SAVE_DIR` by `oneshot`.

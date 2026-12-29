@@ -24,6 +24,7 @@ recipe = [
     GPTQModifier(targets="Linear", scheme="W8A8", ignore=["lm_head"]),
 ]
 # Apply algorithms.
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W8A8"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -31,9 +32,6 @@ oneshot(
     recipe=recipe,
     max_seq_length=2048,
     num_calibration_samples=256,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
-
-# Save to disk compressed.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W8A8"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

@@ -82,6 +82,7 @@ recipe = QuantizationModifier(
     ignore=RECIPE_IGNORE,
 )
 
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4"
 oneshot(
     model=model,
     tokenizer=tokenizer,
@@ -96,8 +97,5 @@ oneshot(
     ],  # Determines what is selected for subgraphs
     sequential_targets_per_subgraph=1,  # Number of targets for subgraph
     layerwise_decompression=True,
+    output_dir=SAVE_DIR,
 )
-
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

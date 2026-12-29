@@ -179,7 +179,7 @@ def _calibration_dataset(num_samples, seq_len, num_masked):
     )
 
 
-def _quantized_weights(num_masked, use_loss_mask):
+def _quantized_weights(num_masked, use_loss_mask, output_dir):
     reset_session()
     model = AutoModelForCausalLM.from_pretrained("nm-testing/tinysmokellama-3.2")
     oneshot(
@@ -209,6 +209,8 @@ def _quantized_weights(num_masked, use_loss_mask):
         use_loss_mask=use_loss_mask,
         # Compare GPTQ's unpacked weights, independently of checkpoint packing.
         layerwise_compression=False,
+        save_compressed=False,
+        output_dir=str(output_dir),
     )
     weights = {
         name: module.weight.detach().clone()
@@ -220,10 +222,10 @@ def _quantized_weights(num_masked, use_loss_mask):
 
 
 @pytest.mark.integration
-def test_oneshot_loss_mask():
-    unmasked = _quantized_weights(num_masked=0, use_loss_mask=False)
-    all_ones = _quantized_weights(num_masked=0, use_loss_mask=True)
-    prefix_masked = _quantized_weights(num_masked=8, use_loss_mask=True)
+def test_oneshot_loss_mask(tmp_path):
+    unmasked = _quantized_weights(0, False, tmp_path / "unmasked")
+    all_ones = _quantized_weights(0, True, tmp_path / "all-ones")
+    prefix_masked = _quantized_weights(8, True, tmp_path / "masked")
 
     for name, weight in unmasked.items():
         assert torch.equal(weight, all_ones[name]), name

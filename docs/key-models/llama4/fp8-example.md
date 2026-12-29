@@ -46,7 +46,8 @@ recipe = QuantizationModifier(
 ### 3. Apply Quantization
 
 ```python
-oneshot(model=model, recipe=recipe)
+SAVE_DIR = MODEL_ID.split("/")[1] + "-FP8-BLOCK"
+oneshot(model=model, recipe=recipe, processor=tokenizer, output_dir=SAVE_DIR)
 ```
 
 ### 4. Confirm Generations of the Quantized Model Look Sane
@@ -64,8 +65,4 @@ print("==========================================")
 
 ### 5. Save to Disk in Compressed-Tensors Format
 
-```python
-SAVE_DIR = MODEL_ID.split("/")[1] + "-FP8-BLOCK"
-model.save_pretrained(SAVE_DIR)
-tokenizer.save_pretrained(SAVE_DIR)
-```
+The model and processor are saved to `SAVE_DIR` by `oneshot`.

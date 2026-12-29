@@ -24,6 +24,7 @@ with load_context():
 recipe = REAPPruningModifier(sparsity=0.25, report_path="qwen3_report.json")
 
 # Apply algorithms.
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-REAP-25"
 oneshot(
     model=model,
     dataset="perfectblend",
@@ -33,9 +34,6 @@ oneshot(
     num_calibration_samples=1024,
     sequential_targets_per_subgraph=4,
     batch_size=16,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
-
-# Save to disk compressed.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-REAP-25"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

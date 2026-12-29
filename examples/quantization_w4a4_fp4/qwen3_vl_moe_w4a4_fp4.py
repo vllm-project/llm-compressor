@@ -75,6 +75,7 @@ recipe = QuantizationModifier(
 )
 
 # Apply quantization.
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4"
 oneshot(
     model=model,
     recipe=recipe,
@@ -82,9 +83,6 @@ oneshot(
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
     dataset=ds,
     data_collator=data_collator,
+    processor=processor,
+    output_dir=SAVE_DIR,
 )
-
-# Save to disk in compressed-tensors format.
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4"
-model.save_pretrained(SAVE_DIR)
-processor.save_pretrained(SAVE_DIR)

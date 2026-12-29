@@ -107,12 +107,10 @@ def main():
         num_calibration_samples=args.samples,
         max_seq_length=args.max_seq_length,
         shuffle_calibration_samples=False,
+        output_dir=output,
+        # Avoid Transformers' offloaded multi-shard name-conversion issue.
+        save_pretrained_kwargs={"max_shard_size": "4GB", "save_original_format": False},
     )
-    # Avoid Transformers 5.14's offloaded multi-shard name-conversion issue.
-    model.save_pretrained(
-        output, save_compressed=True, max_shard_size="4GB", save_original_format=False
-    )
-    tokenizer.save_pretrained(output)
 
 
 if __name__ == "__main__":

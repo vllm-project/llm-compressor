@@ -106,6 +106,8 @@ if __name__ == "__main__":
         num_calibration_samples=NUM_CALIBRATION_SAMPLES,
         data_collator=data_collator,
         use_loss_mask=True,
+        processor=tokenizer,
+        output_dir=SAVE_DIR,
     )
 
     print("========== SAMPLE GENERATION (thinking mode) ==============")
@@ -120,6 +122,3 @@ if __name__ == "__main__":
     output = model.generate(input_ids, max_new_tokens=4096)
     print(tokenizer.decode(output[0][input_ids.shape[-1] :], skip_special_tokens=False))
     print("==========================================================\n")
-
-    model.save_pretrained(SAVE_DIR, save_compressed=True)
-    tokenizer.save_pretrained(SAVE_DIR)

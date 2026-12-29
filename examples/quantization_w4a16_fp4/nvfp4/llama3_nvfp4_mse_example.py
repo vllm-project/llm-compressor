@@ -26,6 +26,7 @@ recipe = QuantizationModifier(
     ignore=["lm_head"],
 )
 
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4-expanded-mse"
 oneshot(
     model=model,
     recipe=recipe,
@@ -33,8 +34,6 @@ oneshot(
     splits="train[:512]",
     num_calibration_samples=512,
     max_seq_length=2048,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
-
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4-expanded-mse"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

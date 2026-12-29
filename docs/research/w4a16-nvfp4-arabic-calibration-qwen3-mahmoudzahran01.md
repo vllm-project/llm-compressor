@@ -267,10 +267,12 @@ recipe = GPTQModifier(targets="Linear", scheme="W4A16", ignore=["lm_head"])
 #        then oneshot(model=model, recipe=recipe) with no dataset
 samples = en  # or ar, mix, en_s2
 ds = Dataset.from_dict({"input_ids": samples, "attention_mask": [[1] * 2048 for _ in samples]})
-oneshot(model=model, dataset=ds, recipe=recipe, max_seq_length=2048,
-        num_calibration_samples=512, shuffle_calibration_samples=False)
-model.save_pretrained("Qwen3-8B-W4A16-en", save_compressed=True)
-tok.save_pretrained("Qwen3-8B-W4A16-en")
+oneshot(
+    model=model, dataset=ds, recipe=recipe, max_seq_length=2048,
+    processor=tok,
+    output_dir="Qwen3-8B-W4A16-en",
+    num_calibration_samples=512, shuffle_calibration_samples=False,
+)
 ```
 
 **3. Accuracy.** I called `lm_eval.simple_evaluate` once per task on a single loaded model. The

@@ -1,3 +1,5 @@
+from unittest.mock import Mock
+
 import pytest
 import torch
 from torch.utils.data import DataLoader
@@ -35,7 +37,7 @@ def calibration_model(tmp_path):
 @pytest.mark.parametrize("modifier_cls", [QuantizationModifier, GPTQModifier])
 @pytest.mark.parametrize("targets_per_subgraph", [1, "auto"])
 def test_split_fused_group_raises_before_calibration(
-    calibration_model, monkeypatch, modifier_cls, targets_per_subgraph
+    tmp_path, calibration_model, monkeypatch, modifier_cls, targets_per_subgraph
 ):
     model, data = calibration_model
     # Exercise the auto planner's fallback to one target per subgraph too.
@@ -49,7 +51,7 @@ def test_split_fused_group_raises_before_calibration(
     ):
         oneshot(
             model=model,
-            processor=object(),
+            processor=Mock(),
             dataset=data,
             recipe=modifier_cls(
                 targets="Linear", scheme="NVFP4A16", ignore=["lm_head"]
@@ -58,6 +60,7 @@ def test_split_fused_group_raises_before_calibration(
             sequential_targets=["Linear"],
             sequential_targets_per_subgraph=targets_per_subgraph,
             stage_weights_in_pinned_memory=False,
+            output_dir=str(tmp_path / "oneshot"),
         )
 
     assert epochs == []
@@ -81,6 +84,7 @@ def test_split_fused_group_raises_before_calibration(
     ids=["common-parent", "grouped-targets", "whole-model", "unfused"],
 )
 def test_supported_fusion_boundaries(
+    tmp_path,
     calibration_model,
     modifier_cls,
     weight_observer,
@@ -92,7 +96,7 @@ def test_supported_fusion_boundaries(
     model, data = calibration_model
     oneshot(
         model=model,
-        processor=object(),
+        processor=Mock(),
         dataset=data,
         recipe=modifier_cls(
             targets="Linear",
@@ -105,6 +109,7 @@ def test_supported_fusion_boundaries(
         sequential_targets_per_subgraph=targets_per_subgraph,
         stage_weights_in_pinned_memory=False,
         layerwise_compression=True,
+        output_dir=str(tmp_path / "oneshot"),
     )
     assert all(not tensor.is_meta for tensor in model.state_dict().values())
     if scheme == "NVFP4A16":

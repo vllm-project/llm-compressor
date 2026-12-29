@@ -10,6 +10,7 @@ workflows.
 import os
 from pathlib import PosixPath
 
+from compressed_tensors.distributed import is_source_process
 from compressed_tensors.offload import from_accelerate, is_distributed
 from loguru import logger
 from transformers import (
@@ -105,6 +106,7 @@ def post_process(
     model_args: ModelArguments | None = None,
     recipe_args: RecipeArguments | None = None,
     output_dir: str | None = None,
+    save_pretrained_kwargs: dict | None = None,
 ):
     """
     Saves the model and tokenizer/processor to the output directory if model_args,
@@ -123,12 +125,13 @@ def post_process(
             os.makedirs(output_dir, exist_ok=True)
             logger.info(f"[Save] Stage detected. Updating output_dir to {output_dir}")
 
-        # TODO: support general saving parameters, beyond save_compressed
-        model_args.model.save_pretrained(
-            output_dir, save_compressed=model_args.save_compressed
-        )
+        save_kwargs = {
+            **(save_pretrained_kwargs or {}),
+            "save_compressed": model_args.save_compressed,
+        }
+        model_args.model.save_pretrained(output_dir, **save_kwargs)
 
-        if model_args.processor is not None:
+        if model_args.processor is not None and is_source_process():
             model_args.processor.save_pretrained(output_dir)
 
     # Reset the one-time-use session upon completion

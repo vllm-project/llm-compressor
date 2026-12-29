@@ -74,6 +74,7 @@ recipe = GPTQModifier(
 # Apply algorithms.
 # due to the large size of Llama4, we specify sequential targets such that
 # only one MLP is loaded into GPU memory at a time
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W4A16-G128"
 oneshot(
     model=model,
     dataset=ds,
@@ -82,9 +83,6 @@ oneshot(
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
     data_collator=data_collator,
     sequential_targets=["Llama4TextMLP"],
+    processor=processor,
+    output_dir=SAVE_DIR,
 )
-
-# Save to disk compressed.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W4A16-G128"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-processor.save_pretrained(SAVE_DIR)

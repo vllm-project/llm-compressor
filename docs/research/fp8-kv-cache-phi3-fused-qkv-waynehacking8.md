@@ -67,6 +67,7 @@ oneshot(
     shuffle_calibration_samples=False,
     pipeline="basic",
     use_eager_attention=True,
+    output_dir="./compressed-model",
 )
 ```
 

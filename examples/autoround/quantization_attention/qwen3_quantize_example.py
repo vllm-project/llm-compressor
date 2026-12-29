@@ -43,6 +43,7 @@ recipe = [
     ),
 ]
 
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-FP8Attention-MXFP8-AutoRound"
 oneshot(
     model=model,
     dataset=ds,
@@ -50,6 +51,8 @@ oneshot(
     max_seq_length=MAX_SEQUENCE_LENGTH,
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
     shuffle_calibration_samples=False,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 
 print("\n\n========== SAMPLE GENERATION ==============")
@@ -60,7 +63,4 @@ output = model.generate(**sample, max_new_tokens=50)
 print(tokenizer.decode(output[0]))
 print("==========================================\n\n")
 
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-FP8Attention-MXFP8-AutoRound"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)
 print("Saved to", SAVE_DIR)

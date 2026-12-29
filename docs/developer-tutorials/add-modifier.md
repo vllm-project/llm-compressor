@@ -240,10 +240,9 @@ tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen3-0.6B")
 oneshot(
     model=model,
     recipe=[WeightClampModifier(max_weight_magnitude=0.5, targets=["Linear"], ignore=["lm_head"])],
+    processor=tokenizer,
+    output_dir="Qwen3-0.6B-clamped",
 )
-
-model.save_pretrained("Qwen3-0.6B-clamped")
-tokenizer.save_pretrained("Qwen3-0.6B-clamped")
 ```
 
 ### Using the Modifier from a YAML Recipe

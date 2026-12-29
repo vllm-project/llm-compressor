@@ -168,11 +168,12 @@ from llmcompressor.modifiers.transform.awq import AWQModifier
 
 # load a fresh model for each recipe
 # rtn
-oneshot(model=model, recipe=QuantizationModifier(targets="Linear", scheme="W4A16", ignore=["lm_head"]))
+oneshot(model=model, recipe=QuantizationModifier(targets="Linear", scheme="W4A16", ignore=["lm_head"]), output_dir="out-rtn")
 
 # gptq, N = 64 or 512; ds is the tokenized calibration subset described above
 oneshot(model=model, dataset=ds, num_calibration_samples=N, max_seq_length=2048,
-        recipe=GPTQModifier(targets="Linear", scheme="W4A16", ignore=["lm_head"]))
+        recipe=GPTQModifier(targets="Linear", scheme="W4A16", ignore=["lm_head"]),
+        output_dir="out-gptq")
 
 gptq = GPTQModifier(targets="Linear", scheme="W4A16", ignore=["lm_head"])
 # pass the same dataset arguments as above

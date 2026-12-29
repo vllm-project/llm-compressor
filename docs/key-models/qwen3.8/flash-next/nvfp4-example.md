@@ -47,6 +47,7 @@ recipe = QuantizationModifier(
 ```python
 from llmcompressor import oneshot
 
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4"
 oneshot(
     model=model,
     processor=tokenizer,
@@ -56,16 +57,13 @@ oneshot(
     max_seq_length=2048,
     num_calibration_samples=512,
     pipeline="sequential",
+    output_dir=SAVE_DIR,
 )
 ```
 
 ### 4. Save to Disk
 
-```python
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)
-```
+The model and processor are saved to `SAVE_DIR` by `oneshot`.
 
 ### Pre-quantized Checkpoint
 

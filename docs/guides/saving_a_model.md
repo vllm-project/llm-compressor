@@ -24,7 +24,7 @@ When saving your compressed models, you can use the following extra arguments wi
 
 ### Applying Compression with oneshot
 
-The simplest approach is to use `oneshot`, which handles both compression and wrapping `save_pretrained`:
+The simplest approach is to use `oneshot`, which saves the checkpoint to its required `output_dir`:
 
 ```python
 from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -35,25 +35,19 @@ from llmcompressor.modifiers.gptq import GPTQModifier
 model = AutoModelForCausalLM.from_pretrained("your-model")
 tokenizer = AutoTokenizer.from_pretrained("your-model")
 
-# Apply compression - this also wraps save_pretrained
+# Apply compression and save the model and tokenizer.
 oneshot(
     model=model,
+    processor=tokenizer,
     recipe=[GPTQModifier(targets="Linear", scheme="W8A8", ignore=["lm_head"])],
-    # Other oneshot parameters...
+    output_dir="your-model-W8A8-compressed",
 )
-
-# Now you can use the enhanced save_pretrained
-SAVE_DIR = "your-model-W8A8-compressed"
-model.save_pretrained(
-    SAVE_DIR,
-    save_compressed=True
-)
-tokenizer.save_pretrained(SAVE_DIR)
 ```
 
 ### Setting quantization_format Explicitly
 
-You can override the inferred format by passing `quantization_format` directly using `compressed_tensors.QuantizationFormat`. This is useful when you want to control exactly how weights are serialized on disk:
+The `save_pretrained_kwargs` argument passes options to the model's save method.
+For example, override the inferred format with `quantization_format`:
 
 ```python
 from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -66,16 +60,11 @@ tokenizer = AutoTokenizer.from_pretrained("your-model")
 
 oneshot(
     model=model,
+    processor=tokenizer,
     recipe=[QuantizationModifier(targets="Linear", scheme="W4AFP8", ignore=["lm_head"])],
+    output_dir="your-model-W4AFP8",
+    save_pretrained_kwargs={"quantization_format": QuantizationFormat.pack_quantized},
 )
-
-SAVE_DIR = "your-model-W4AFP8"
-model.save_pretrained(
-    SAVE_DIR,
-    save_compressed=True,
-    quantization_format=QuantizationFormat.pack_quantized,
-)
-tokenizer.save_pretrained(SAVE_DIR)
 ```
 
 ## Notes

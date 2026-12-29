@@ -32,6 +32,7 @@ recipe = [
 ]
 
 # Qwen3-30B-A3B uses 32 calibration sequences of up to 512 tokens here.
+save_dir = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4A16-imatrix"
 oneshot(
     model=model,
     tokenizer=tokenizer,
@@ -41,6 +42,7 @@ oneshot(
     max_seq_length=512,
     num_calibration_samples=32,
     moe_calibrate_all_experts=True,
+    output_dir=save_dir,
 )
 
 print("\n\n========== SAMPLE GENERATION ==============")
@@ -50,7 +52,3 @@ sample = {key: value.to(model.device) for key, value in sample.items()}
 output = model.generate(**sample, max_new_tokens=100)
 print(tokenizer.decode(output[0]))
 print("==========================================\n\n")
-
-save_dir = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4A16-imatrix"
-model.save_pretrained(save_dir, save_compressed=True)
-tokenizer.save_pretrained(save_dir)

@@ -56,6 +56,9 @@ if __name__ == "__main__":
     args = parse_args()
 
     # Apply algorithms.
+    SAVE_DIR = (
+        model_id.rstrip("/").split("/")[-1] + "-gptq-w8a8-self_attn-awq-w4a16-mlp"
+    )
     oneshot(
         model=model,
         dataset="perfectblend",
@@ -64,6 +67,8 @@ if __name__ == "__main__":
         max_seq_length=2048,
         num_calibration_samples=512,
         pipeline="independent" if args.independent else "sequential",
+        processor=tokenizer,
+        output_dir=SAVE_DIR,
     )
 
     # Confirm generations of the quantized model look sane.
@@ -75,10 +80,3 @@ if __name__ == "__main__":
     output = model.generate(**sample, max_new_tokens=100)
     print(tokenizer.decode(output[0]))
     print("==========================================\n\n")
-
-    # Save to disk compressed.
-    SAVE_DIR = (
-        model_id.rstrip("/").split("/")[-1] + "-gptq-w8a8-self_attn-awq-w4a16-mlp"
-    )
-    model.save_pretrained(SAVE_DIR, save_compressed=True)
-    tokenizer.save_pretrained(SAVE_DIR)

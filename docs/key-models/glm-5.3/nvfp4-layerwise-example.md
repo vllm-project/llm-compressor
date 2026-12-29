@@ -69,8 +69,8 @@ recipe = QuantizationModifier(
 ```python
 from llmcompressor import oneshot
 
+model.generation_config.top_p = None
 SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4-Layerwise"
-
 oneshot(
     model=model,
     tokenizer=tokenizer,
@@ -85,13 +85,10 @@ oneshot(
     pipeline="sequential",
     sequential_targets=["GlmMoeDsaAttention", "GlmMoeDsaMoE"],
     layerwise_decompression=True,
+    output_dir=SAVE_DIR,
 )
 ```
 
 ### 4. Save to Disk
 
-```python
-model.generation_config.top_p = None
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)
-```
+The model and processor are saved to `SAVE_DIR` by `oneshot`.

@@ -456,7 +456,10 @@ def test_oneshot_rejects_nonsequential_qad_before_calibration(pipeline, tmp_path
     pipeline_kwargs = {} if pipeline == "default" else {"pipeline": pipeline}
     with patch.object(oneshot_module, "pre_process"):
         entrypoint = Oneshot(
-            model=model, recipe=[_quantizer("rtn"), qad], **pipeline_kwargs
+            model=model,
+            recipe=[_quantizer("rtn"), qad],
+            output_dir=str(tmp_path / "checkpoint"),
+            **pipeline_kwargs,
         )
     forward = Mock()
     with create_session(), model.register_forward_pre_hook(forward):
@@ -478,6 +481,7 @@ def test_oneshot_accepts_sequential_qad(pipeline, tmp_path):
             model=model,
             recipe=[_quantizer("rtn"), qad],
             pipeline=pipeline,
+            output_dir=str(tmp_path / "oneshot"),
         )
     with create_session(), _capture_logs() as logs:
         entrypoint.apply_recipe_modifiers(calibration_dataloader=data)
@@ -498,6 +502,7 @@ def test_oneshot_qad_with_and_without_error_propagation(propagate_error, tmp_pat
             recipe=[_quantizer("rtn"), qad],
             pipeline="sequential",
             propagate_error=propagate_error,
+            output_dir=str(tmp_path / "oneshot"),
         )
     with create_session(), _capture_logs() as logs:
         entrypoint.apply_recipe_modifiers(calibration_dataloader=data)
@@ -531,6 +536,7 @@ def test_quantized_weights_outside_targets_keep_quantizer_result(tmp_path, monke
             recipe=[quantizer, qad],
             pipeline="sequential",
             layerwise_compression=True,
+            output_dir=str(tmp_path / "oneshot"),
         )
     with create_session(), _capture_logs() as logs:
         entrypoint.apply_recipe_modifiers(calibration_dataloader=data)

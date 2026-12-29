@@ -1248,7 +1248,7 @@ def _load_report(path):
 @pytest.mark.multi_gpu
 @requires_gpu(2)
 @torchrun(world_size=2)
-def test_reap_ddp_qwen3():
+def test_reap_ddp_qwen3(tmp_path):
     """REAP with DDP on Qwen3.8-1.0B-A0.6B retains the same experts as single-GPU."""
     torch.use_deterministic_algorithms(True)
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -1278,6 +1278,7 @@ def test_reap_ddp_qwen3():
             shuffle_calibration_samples=False,
             pipeline="sequential",
             use_eager_attention=True,
+            output_dir=str(tmp_path / "oneshot-1"),
         )
 
         ref_report_data = _load_report(ref_report)
@@ -1328,6 +1329,7 @@ def test_reap_ddp_qwen3():
             shuffle_calibration_samples=False,
             pipeline="sequential",
             use_eager_attention=True,
+            output_dir=str(tmp_path / "oneshot-2"),
         )
 
         local_debug = _modifier_diagnostics(
@@ -1350,8 +1352,7 @@ def test_reap_ddp_qwen3():
             print(f"REAP_DDP_DIAGNOSTICS={diagnostic_json}", flush=True)
             if not diagnostics["passed"]:
                 diagnostic_message[0] = (
-                    "REAP DDP routing/saliency diagnostics failed:\n"
-                    f"{diagnostic_json}"
+                    f"REAP DDP routing/saliency diagnostics failed:\n{diagnostic_json}"
                 )
 
         dist.broadcast_object_list(diagnostic_message, src=0)

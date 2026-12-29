@@ -91,6 +91,7 @@ ds = ds.map(tokenize, remove_columns=ds.column_names)
 recipe = REAPPruningModifier(sparsity=0.25, report_path="moonlight_report_masked.json")
 
 # use_loss_mask=True restricts saliency accumulation to loss_mask=1 tokens.
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-REAP-25-masked"
 oneshot(
     model=model,
     tokenizer=tokenizer,
@@ -100,6 +101,7 @@ oneshot(
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
     use_loss_mask=True,
     moe_calibrate_all_experts=False,  # Disable calibrating all experts for REAP
+    output_dir=SAVE_DIR,
 )
 
 # Confirm generations of the compressed model look sane.
@@ -111,8 +113,3 @@ sample = {key: value.to(model.device) for key, value in sample.items()}
 output = model.generate(**sample, max_new_tokens=100)
 print(tokenizer.decode(output[0]))
 print("==========================================\n\n")
-
-# Save to disk compressed.
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-REAP-25-masked"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)

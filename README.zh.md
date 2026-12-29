@@ -199,7 +199,8 @@ recipe = QuantizationModifier(
 )
 
 # 应用量化
-oneshot(model=model, recipe=recipe)
+SAVE_DIR = MODEL_ID.split("/")[1] + "-FP8-BLOCK"
+oneshot(model=model, recipe=recipe, processor=tokenizer, output_dir=SAVE_DIR)
 
 # 验证量化模型的文本生成输出是否正常
 print("========== SAMPLE GENERATION ==============")
@@ -211,10 +212,6 @@ output = model.generate(input_ids, max_new_tokens=20)
 print(tokenizer.decode(output[0]))
 print("==========================================")
 
-# 以 compressed-tensors 格式保存至磁盘
-SAVE_DIR = MODEL_ID.split("/")[1] + "-FP8-BLOCK"
-model.save_pretrained(SAVE_DIR)
-tokenizer.save_pretrained(SAVE_DIR)
 ```
 
 ### 使用 vLLM 进行高性能推理 (Inference with vLLM)

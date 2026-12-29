@@ -124,6 +124,7 @@ recipe = QuantizationModifier(
 # due to the large size of DeepSeek-V4, we specify sequential targets such that
 # only one block is loaded into GPU memory at a time
 
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4-FP8"
 oneshot(
     model=model,
     processor=tokenizer,
@@ -131,11 +132,8 @@ oneshot(
     recipe=recipe,
     batch_size=4,
     shuffle_calibration_samples=False,
+    output_dir=SAVE_DIR,
 )
 
-# Save to disk compressed.
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4-FP8"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)
 
 torch.distributed.destroy_process_group()

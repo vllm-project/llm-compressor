@@ -113,12 +113,15 @@ Apply the quantization recipe using the `oneshot` method:
 ```python
 from llmcompressor import oneshot
 
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W4A16-G128"
 oneshot(
     model=model,
     dataset=ds,
     recipe=recipe,
     max_seq_length=MAX_SEQUENCE_LENGTH,
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
+    processor=tokenizer,
+    output_dir=SAVE_DIR,
 )
 ```
 
@@ -129,12 +132,6 @@ The `oneshot` method:
 
 ### Step 5: Save the Quantized Model
 
-Save the compressed model to disk:
-
-```python
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-W4A16-G128"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)
-```
+The model and tokenizer are saved to `SAVE_DIR` by `oneshot`.
 
 The model will be saved in a compressed format with 4-bit weights, ready for vLLM inference.

@@ -110,6 +110,7 @@ ds = ds.map(tokenize, remove_columns=ds.column_names)
 ```python
 from llmcompressor import oneshot
 
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4-FP8"
 oneshot(
     model=model,
     processor=tokenizer,
@@ -117,15 +118,15 @@ oneshot(
     recipe=recipe,
     batch_size=4,
     shuffle_calibration_samples=False,
+    output_dir=SAVE_DIR,
 )
 ```
 
 ### 5. Save to Disk
 
-```python
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-NVFP4-FP8"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-tokenizer.save_pretrained(SAVE_DIR)
+`oneshot` saves the model and tokenizer to `SAVE_DIR`. Close the process group
+afterward:
 
+```python
 torch.distributed.destroy_process_group()
 ```

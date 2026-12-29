@@ -28,6 +28,7 @@ with load_context(Qwen3_5ForConditionalGeneration):
 processor = AutoProcessor.from_pretrained(MODEL_ID)
 
 recipe = GPTQLutBModifier(targets=TARGETS, scheme="LUTB", ignore=IGNORE)
+save_dir = os.environ.get("SAVE_DIR", "Qwen3.8-27B-LUTB-Attn-MLP-GPTQ")
 oneshot(
     model=model,
     processor=processor,
@@ -36,8 +37,5 @@ oneshot(
     recipe=recipe,
     max_seq_length=4096,
     num_calibration_samples=512,
+    output_dir=save_dir,
 )
-
-save_dir = os.environ.get("SAVE_DIR", "Qwen3.8-27B-LUTB-Attn-MLP-GPTQ")
-model.save_pretrained(save_dir, save_compressed=True)
-processor.save_pretrained(save_dir)

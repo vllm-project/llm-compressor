@@ -36,7 +36,7 @@ class TestIMatrixObserverIntegration:
 
     @pytest.mark.smoke
     @pytest.mark.integration
-    def test_pipeline_produces_quantized_model(self):
+    def test_pipeline_produces_quantized_model(self, tmp_path):
         """Observer collects importance and produces a quantized model."""
         model = AutoModelForCausalLM.from_pretrained(MODEL_ID)
 
@@ -70,6 +70,7 @@ class TestIMatrixObserverIntegration:
             recipe=recipe,
             num_calibration_samples=NUM_CALIB_SAMPLES,
             max_seq_length=MAX_SEQ_LEN,
+            output_dir=str(tmp_path / "oneshot-1"),
         )
 
         targeted_names = _get_linear_layer_names(model, ignore=["lm_head"])
@@ -133,6 +134,7 @@ class TestIMatrixObserverIntegration:
             recipe=recipe_uniform,
             num_calibration_samples=NUM_CALIB_SAMPLES,
             max_seq_length=MAX_SEQ_LEN,
+            output_dir=str(tmp_path / "oneshot-2"),
         )
 
         differs = False
@@ -148,7 +150,7 @@ class TestIMatrixObserverIntegration:
             "importance was not collected"
         )
 
-    def test_pipeline_with_regex_targets(self):
+    def test_pipeline_with_regex_targets(self, tmp_path):
         """Observer supports regex targets for specific attention projections."""
         model = AutoModelForCausalLM.from_pretrained(MODEL_ID)
 
@@ -178,6 +180,7 @@ class TestIMatrixObserverIntegration:
             recipe=recipe,
             num_calibration_samples=NUM_CALIB_SAMPLES,
             max_seq_length=MAX_SEQ_LEN,
+            output_dir=str(tmp_path / "oneshot"),
         )
 
         for name, module in model.named_modules():
@@ -187,7 +190,7 @@ class TestIMatrixObserverIntegration:
 
     @pytest.mark.smoke
     @pytest.mark.integration
-    def test_observer_completes_without_separate_gatherer(self):
+    def test_observer_completes_without_separate_gatherer(self, tmp_path):
         """imatrix_mse runs directly through QuantizationModifier."""
         model = AutoModelForCausalLM.from_pretrained(MODEL_ID)
 
@@ -217,4 +220,5 @@ class TestIMatrixObserverIntegration:
             recipe=recipe,
             num_calibration_samples=NUM_CALIB_SAMPLES,
             max_seq_length=MAX_SEQ_LEN,
+            output_dir=str(tmp_path / "oneshot"),
         )

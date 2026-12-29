@@ -83,6 +83,7 @@ def get_calib_dataset(processor):
 ### 4. Apply Quantization
 
 ```python
+SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-NVFP4"
 oneshot(
     model=model,
     processor=processor,
@@ -92,6 +93,7 @@ oneshot(
     shuffle_calibration_samples=False,
     max_seq_length=MAX_SEQUENCE_LENGTH,
     num_calibration_samples=NUM_CALIBRATION_SAMPLES,
+    output_dir=SAVE_DIR,
 )
 ```
 
@@ -125,8 +127,4 @@ print("==========================================")
 
 ### 6. Save to Disk in Compressed-Tensors Format
 
-```python
-SAVE_DIR = model_id.rstrip("/").split("/")[-1] + "-NVFP4"
-model.save_pretrained(SAVE_DIR, save_compressed=True)
-processor.save_pretrained(SAVE_DIR)
-```
+The model and processor are saved to `SAVE_DIR` by `oneshot`.

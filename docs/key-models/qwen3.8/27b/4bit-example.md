@@ -151,6 +151,7 @@ The examples use the prebaked `perfectblend` calibration dataset with 512 sample
 ```python
 from llmcompressor import oneshot
 
+SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-W4A16-GPTQ-AWQ"
 oneshot(
     model=model,
     processor=processor,
@@ -159,16 +160,13 @@ oneshot(
     splits="train[:512]",
     max_seq_length=4096,
     num_calibration_samples=512,
+    output_dir=SAVE_DIR,
 )
 ```
 
 ### 5. Save to Disk in Compressed-Tensors Format
 
-```python
-SAVE_DIR = MODEL_ID.rstrip("/").split("/")[-1] + "-W4A16-GPTQ-AWQ"
-model.save_pretrained(SAVE_DIR)
-processor.save_pretrained(SAVE_DIR)
-```
+The model and processor are saved to `SAVE_DIR` by `oneshot`.
 
 Use the corresponding suffix for the other formats: `-NVFP4-GPTQ-AWQ` for NVFP4 and `-MXFP4` for MXFP4.
 
