@@ -25,7 +25,7 @@ from transformers import LlamaConfig, LlamaForCausalLM, Qwen3MoeConfig
 from transformers.models.gemma2.modeling_gemma2 import Gemma2RMSNorm
 from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
 
-import llmcompressor.modeling.restructures.offload as offload
+import llmcompressor.pipelines.sequential.offload as offload
 import llmcompressor.pipelines.sequential.pipeline as sequential
 from llmcompressor.args.dataset_arguments import DatasetArguments
 from llmcompressor.core import create_session
@@ -140,7 +140,14 @@ def _calibrate(model, handler, recipe, *, recompress=False):
 
 
 @pytest.mark.parametrize("offload_device", ["cpu", "disk"])
-@pytest.mark.parametrize("shared_kind", ["parameter", "buffer", "transform"])
+@pytest.mark.parametrize(
+    "shared_kind",
+    [
+        "parameter",
+        "buffer",
+        "transform",
+    ],
+)
 def test_shared_state_survives_sequential_offload(
     tmp_path, offload_device, shared_kind
 ):
@@ -360,7 +367,7 @@ def test_all_restructures_with_real_sequential_prefetch(
             overlapped.append(True)
         return onload(modules, restructure_handler, device)
 
-    def offload_current(modules, kwargs):
+    def offload_current(modules, kwargs, **writer_kwargs):
         for layer in model.model.layers:
             if layer in modules.values():
                 assert any(layer in epoch for epoch in calibration._epochs)
@@ -374,7 +381,7 @@ def test_all_restructures_with_real_sequential_prefetch(
                         == QuantizationStatus.COMPRESSED
                     )
                 restored_layers.append(layer)
-        return offload_modules(modules, kwargs)
+        return offload_modules(modules, kwargs, **writer_kwargs)
 
     monkeypatch.setattr(offload, "stage_module_offload", stage_source)
     monkeypatch.setattr(sequential, "onload_and_restructure_modules", onload_current)

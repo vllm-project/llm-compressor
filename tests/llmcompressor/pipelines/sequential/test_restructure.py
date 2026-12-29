@@ -22,17 +22,17 @@ from llmcompressor.core import create_session
 from llmcompressor.entrypoints.oneshot import Oneshot, oneshot
 from llmcompressor.modeling.restructures import RestructureHandler
 from llmcompressor.modeling.restructures.moe.linearize import linearize_moe
-from llmcompressor.modeling.restructures.offload import (
-    onload_and_restructure_modules,
-    subgraph_offload_modules,
-    subgraph_stage_modules,
-)
 from llmcompressor.modifiers import Modifier
 from llmcompressor.observers.base import Observer
 from llmcompressor.pipelines.data_free import DataFreePipeline
 from llmcompressor.pipelines.sequential.helpers import (
     partition_subgraphs,
     validate_subgraphs,
+)
+from llmcompressor.pipelines.sequential.offload import (
+    onload_and_restructure_modules,
+    subgraph_offload_modules,
+    subgraph_stage_modules,
 )
 from llmcompressor.utils.dev import get_main_device
 

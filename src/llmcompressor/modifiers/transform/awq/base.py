@@ -11,6 +11,9 @@ from compressed_tensors.quantization import (
     QuantizationStrategy,
     forward_quantize,
 )
+from compressed_tensors.quantization.utils import (
+    maybe_pad_tensor_for_block_quant,
+)
 from compressed_tensors.utils import (
     align_modules,
     get_execution_device,
@@ -1033,6 +1036,10 @@ class AWQModifier(Modifier):
                     chunk_size = q_args.group_size
                 case QuantizationStrategy.BLOCK:
                     block_height, block_width = q_args.block_structure
+                    weight = maybe_pad_tensor_for_block_quant(
+                        weight, q_args.block_structure
+                    )
+                    padded_shape = weight.shape
                     weight = (  # (row, col) = (num_H*block_H, num_W*block_W)
                         weight.unflatten(0, (-1, block_height))
                         .unflatten(-1, (-1, block_width))
@@ -1048,10 +1055,14 @@ class AWQModifier(Modifier):
             weight.div_(weight.amax(dim=1, keepdim=True) + 1e-6)
             # Reshape back to original dimensions
             if q_args.strategy == QuantizationStrategy.BLOCK:
-                weight = weight.view(intermediate_shape).transpose(1, 2)
-
-            # back to (rows, cols)
-            weight = weight.reshape(orig_shape)
+                weight = (
+                    weight.view(intermediate_shape)
+                    .transpose(1, 2)
+                    .reshape(padded_shape)[: orig_shape[0], : orig_shape[1]]
+                )
+            else:
+                # back to (rows, cols)
+                weight = weight.reshape(orig_shape)
             # Gets the average rescaled magnitude for each output channel
             weight_total_count += weight.size(0)
             weight_sum = weight.sum(0, dtype=get_high_precision())

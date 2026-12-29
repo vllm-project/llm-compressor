@@ -131,6 +131,36 @@ The table preserves the PR's reported `+delta` values i.e. increase in PPL above
 | FourOverSix | **+0.230** | +0.098 | +0.128 | +0.183 | +0.261 | +0.300 | +0.200 |
 | Expanded-range MSE (historical) | +0.242 | **+0.028** | **+0.093** | +0.171 | **+0.149** | **+0.149** | **+0.139** |
 
+### MXFP4 ceil_x Observer
+
+#### MXFP4 ceil_x (`mxfp4_ceil_x`)
+
+`mxfp4_ceil_x` is an observer for MXFP4 weight quantization, implemented in
+`src/llmcompressor/observers/min_max.py`.
+
+In MXFP4, each block of 32 values is stored relative to a shared power-of-two exponent.
+`mxfp4_ceil_x` multiplies each observed block's min and max by `scale_factor` before
+the usual qparam generation. The default is `7 / 7.25`, which shifts the minmax
+scale-up cutoff from 7 to 7.25 and keeps a finer step for some blocks at the cost of
+clipping their largest values. Override it through
+`observer_kwargs={"scale_factor": 0.95}`. The observer runs no grid search and needs
+a single pass over the weights.
+
+Best used when:
+- Quantizing weights to MXFP4 without calibration data (RTN)
+- `memoryless_minmax` loses too much accuracy for the target model
+
+**Results** (MXFP4A16 RTN on Qwen3-14B, mean accuracy over 10 rounds; details in the
+[Open Research Hub entry](../research/mxfp4-ceilx-qwen3-14b-yzmkbk.md)). These results
+were measured with the original ceil-log implementation; the scaled-minmax
+implementation has not been reevaluated on these tasks:
+
+| Configuration | GPQA Diamond | AIME |
+|---|---:|---:|
+| BF16 baseline | 62.83% | 71.67% |
+| RTN `memoryless_minmax` | 55.91% | 60.33% |
+| RTN `mxfp4_ceil_x` | **57.43%** | **63.33%** |
+
 ### IMatrix Observer
 
 The IMatrix observer weights quantization error by per-input-channel activation importance (E[x²]), so channels that carry more signal get more careful range optimization.
@@ -205,7 +235,7 @@ Each observer subclass declares an `_act_sync_dict` mapping attribute names to D
 |----------|-------------------|-----------|
 | `static_minmax` | `min_vals`, `max_vals` | MIN, MAX |
 | `minmax` / `mse` | `min_vals`, `max_vals` | AVG |
-| `memoryless_minmax` / `memoryless_mse` | *(none)* | — |
+| `memoryless_minmax` / `memoryless_mse` / `mxfp4_ceil_x` | *(none)* | — |
 | `imatrix_mse` | `_imatrix_sum`, `_imatrix_count` | SUM |
 
 ## Quantization Strategies
@@ -318,7 +348,7 @@ Only **activation** statistics are synchronized. Weight statistics are never syn
 | `minmax` (EMA) | `min_vals`, `max_vals` | AVG | Global min/max across all ranks |
 | `memoryless_minmax` | *(none)* | — | Stateless; each rank's data is independent |
 | `mse` (EMA) | `min_vals`, `max_vals` | AVG | Averages the per-rank MSE-optimal ranges |
-| `memoryless_mse` | *(none)* | — | Stateless; each rank's data is independent |
+| `memoryless_mse` / `mxfp4_ceil_x` | *(none)* | — | Stateless; each rank's data is independent |
 | `imatrix_mse` | `_imatrix_sum`, `_imatrix_count` | SUM | Accumulates importance scores across ranks before normalization |
 
 For more information on the distributed oneshot workflow, see [Distributed Oneshot](./big_models_and_distributed/distributed_oneshot.md).

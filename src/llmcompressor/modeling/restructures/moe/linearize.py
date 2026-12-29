@@ -154,7 +154,7 @@ def linearize_moe(model: PreTrainedModel):
         "https://docs.vllm.ai/projects/llm-compressor/en/latest/developer-tutorials/add-moe-support"  # noqa: E501
     )
 
-    from llmcompressor.modeling.restructures.offload import subgraph_offload_modules
+    from llmcompressor.pipelines.sequential.offload import subgraph_offload_modules
 
     # The standalone path owns dispatch; the converters only restructure tensors.
     # Process one experts tree at a time, leaving other layers offloaded.
