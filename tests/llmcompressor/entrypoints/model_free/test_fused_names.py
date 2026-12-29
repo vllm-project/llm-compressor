@@ -21,6 +21,8 @@ V4_ATTN = "layers.3.attn"
 GDN = "model.language_model.layers.5.linear_attn"
 EXAONE_MLP = "transformer.h.6.mlp"
 BAILING_ATTN = "model.layers.7.attention"
+INKLING_ATTN = "model.llm.layers.8.attn"
+INKLING_TRANSFORMERS_ATTN = "model.layers.9.self_attn"
 
 # fused groups of a checkpoint mixing the layer types that vLLM packs differently
 FUSED_GROUPS = [
@@ -47,6 +49,12 @@ FUSED_GROUPS = [
     [f"{EXAONE_MLP}.c_fc_0", f"{EXAONE_MLP}.c_fc_1"],
     # bailing moe v3 delta attention
     [f"{BAILING_ATTN}.{n}" for n in ("q_proj", "k_proj", "v_proj", "b_proj")],
+    # inkling attention, checkpoint names then transformers names
+    [f"{INKLING_ATTN}.{n}" for n in ("wq_du", "wk_dv", "wv_dv", "wr_du")],
+    [
+        f"{INKLING_TRANSFORMERS_ATTN}.{n}"
+        for n in ("q_proj", "k_proj", "v_proj", "r_proj")
+    ],
 ]
 UNFUSED = [
     f"{KDA_ATTN}.f_b_proj",
@@ -60,6 +68,8 @@ UNFUSED = [
     f"{BAILING_ATTN}.f_proj",
     f"{BAILING_ATTN}.g_proj",
     f"{BAILING_ATTN}.o_proj",
+    f"{INKLING_ATTN}.wo_ud",
+    f"{INKLING_TRANSFORMERS_ATTN}.o_proj",
 ]
 MODULE_NAMES = [name for group in FUSED_GROUPS for name in group] + UNFUSED
 
@@ -120,11 +130,13 @@ def test_model_free_ptq_shares_global_scale(tmp_path):
     src.mkdir()
 
     generator = torch.Generator().manual_seed(0)
+    base_weight = torch.randn(32, 32, generator=generator)
+    base_weight = base_weight / base_weight.abs().max()
     shards = {"model-00001.safetensors": {}, "model-00002.safetensors": {}}
     for index, name in enumerate(MODULE_NAMES):
-        # distinct absmax per layer, so that unfused layers get distinct global scales
-        weight = torch.randn(32, 32, generator=generator)
-        weight = weight / weight.abs().max() * (index + 1)
+        # geometrically distinct scales per layer so unfused layers get distinct
+        # global scales under NVFP4's default MSE observer
+        weight = base_weight * (1.05**index)
         shard = list(shards)[index % 2]
         shards[shard][f"{name}.weight"] = weight.to(torch.bfloat16)
     for shard, tensors in shards.items():
@@ -204,6 +216,23 @@ def test_model_free_ptq_shares_global_scale(tmp_path):
                     "v_proj": "model.layers.0.self_attn.v_proj.weight",
                     "b_proj": "model.layers.0.self_attn.b_proj.weight",
                     "f_a_proj": "model.layers.0.self_attn.f_a_proj.weight",
+                }
+            ],
+        ),
+        # Inkling q/k/v/r is larger than q/k/v and must win over it
+        (
+            [
+                "model.layers.0.self_attn.q_proj.weight",
+                "model.layers.0.self_attn.k_proj.weight",
+                "model.layers.0.self_attn.v_proj.weight",
+                "model.layers.0.self_attn.r_proj.weight",
+            ],
+            [
+                {
+                    "q_proj": "model.layers.0.self_attn.q_proj.weight",
+                    "k_proj": "model.layers.0.self_attn.k_proj.weight",
+                    "v_proj": "model.layers.0.self_attn.v_proj.weight",
+                    "r_proj": "model.layers.0.self_attn.r_proj.weight",
                 }
             ],
         ),

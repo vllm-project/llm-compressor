@@ -91,6 +91,11 @@ FUSED_MODULE_MAPPINGS: tuple[FusedMapping, ...] = (
         ("q_proj", "k_proj", "v_proj", "b_proj"),
         context_names=("forget_gate.f_proj",),
     ),
+    # Inkling attention, checkpoint names then transformers names
+    # (vLLM inkling/nvidia/model.py: qkvr in packed_modules_mapping and
+    # hf_to_vllm_mapper.orig_to_new_stacked)
+    FusedMapping("qkvr", ("wq_du", "wk_dv", "wv_dv", "wr_du")),
+    FusedMapping("qkvr", ("q_proj", "k_proj", "v_proj", "r_proj")),
     # Multi-latent attention (DeepSeek V2/V3/V3.2, Kimi). Kimi MLA layers with
     # `mla_use_output_gate` also pack g_proj, into fused_qkv_a_g_proj
     FusedMapping(
