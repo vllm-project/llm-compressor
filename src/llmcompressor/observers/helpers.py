@@ -158,7 +158,11 @@ def _flatten_attention(value: torch.Tensor, args: QuantizationArgs):
     raise ValueError(f"Unknown strategy {args.strategy}")
 
 
-def fuse_weight_observers(model: Module, modules: list[Module] | None = None):
+def fuse_weight_observers(
+    model: Module,
+    modules: list[Module] | None = None,
+    allow_partial: bool = False,
+):
     """
     Link weight observers across fused layer groups for shared global_scale.
 
@@ -170,20 +174,30 @@ def fuse_weight_observers(model: Module, modules: list[Module] | None = None):
 
     :param model: model whose weight observers should be linked
     :param modules: optional subset of modules to search for fused layer groups
+    :param allow_partial: when ``modules`` is provided, fuse the intersection of
+        each fused group with ``modules`` (when at least two modules remain)
+        instead of skipping groups that contain modules outside ``modules``
     """
     from llmcompressor.observers.fusion import FusionHandler
 
     allowed_modules = set(modules) if modules is not None else None
     for submodule in model.modules():
         for fused_layers in get_fused_layers(submodule):
-            layers_to_fuse = list(fused_layers.values())
             # During layerwise calibration only fuse groups that are wholly
             # owned by the active subgraph. In particular, do not use observers
             # from modules that have not been decompressed and initialized yet.
-            if allowed_modules is not None and not set(layers_to_fuse).issubset(
-                allowed_modules
-            ):
-                continue
+            if allowed_modules is not None:
+                if allow_partial:
+                    fused_layers = {
+                        name: layer
+                        for name, layer in fused_layers.items()
+                        if layer in allowed_modules
+                    }
+                    if len(fused_layers) < 2:
+                        continue
+                elif not set(fused_layers.values()).issubset(allowed_modules):
+                    continue
+            layers_to_fuse = list(fused_layers.values())
             fusion_name_group = tuple(fused_layers.keys())
 
             only_obs = True

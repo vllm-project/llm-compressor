@@ -1361,6 +1361,8 @@ def _run_awq_smoothing(model, awq):
 def test_awq_nvfp4_fused_sibling_not_patched_independent_pipeline():
     torch.manual_seed(0)
     b = _TinyNVFP4FusedSiblingModel()
+    b.self_attn.q_a_proj.weight.mul_(0.05)
+    b.self_attn.kv_a_proj_with_mqa.weight.mul_(20.0)
     apply_quantization_config(
         b,
         config=QuantizationModifier(scheme="NVFP4A16").resolve_quantization_config(),
@@ -1369,6 +1371,11 @@ def test_awq_nvfp4_fused_sibling_not_patched_independent_pipeline():
 
     awq = _make_nvfp4_fused_sibling_awq(b)
     _run_awq_smoothing(b, awq)
+
+    assert torch.equal(
+        b.self_attn.q_a_proj.weight_global_scale,
+        b.self_attn.kv_a_proj_with_mqa.weight_global_scale,
+    )
 
 
 @pytest.mark.unit
@@ -1381,6 +1388,9 @@ def test_awq_nvfp4_fused_sibling_sequential_pipeline_global_scale():
 
     torch.manual_seed(0)
     b = _TinyNVFP4FusedSiblingModel()
+    b.self_attn.q_a_proj.weight.mul_(0.05)
+    b.self_attn.kv_a_proj_with_mqa.weight.mul_(20.0)
+    b.self_attn.g_proj.weight.mul_(100.0)
     qmod = QuantizationModifier(targets="Linear", scheme="NVFP4A16")
     apply_quantization_config(
         b, qmod.resolve_quantization_config(has_calibration_data=True)
@@ -1392,6 +1402,11 @@ def test_awq_nvfp4_fused_sibling_sequential_pipeline_global_scale():
     awq = _make_nvfp4_fused_sibling_awq(b)
     _run_awq_smoothing(b, awq)
 
+    assert torch.equal(
+        b.self_attn.q_a_proj.weight_global_scale,
+        b.self_attn.kv_a_proj_with_mqa.weight_global_scale,
+    )
+
     layers = [
         b.self_attn.q_a_proj,
         b.self_attn.kv_a_proj_with_mqa,
@@ -1400,6 +1415,7 @@ def test_awq_nvfp4_fused_sibling_sequential_pipeline_global_scale():
     observe(layers, "weight")
     update_qparams(layers, "weight")
 
-    q_a_proj, _, g_proj = layers
+    q_a_proj, kv_a_proj, g_proj = layers
+    assert torch.equal(q_a_proj.weight_global_scale, kv_a_proj.weight_global_scale)
     assert torch.equal(q_a_proj.weight_global_scale, g_proj.weight_global_scale)
     assert all(not layer.weight_observer.has_statistics for layer in layers)
