@@ -743,7 +743,11 @@ class AWQModifier(Modifier):
                 for balance_layer in balance_layers_to_patch
             ],
         ):
-            fuse_weight_observers(mapping.parent)
+            fuse_weight_observers(
+                mapping.parent,
+                modules=balance_layers_to_patch,
+                allow_partial=True,
+            )
             pbar = tqdm(
                 self._get_grid_search_params(),
                 desc=f"Grid search for {mapping.smooth_name}",

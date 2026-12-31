@@ -10,6 +10,7 @@ from compressed_tensors.quantization import (
     QuantizationStrategy,
     QuantizationType,
     apply_quantization_config,
+    disable_quantization,
     forward_quantize,
 )
 from datasets import Dataset
@@ -1308,3 +1309,113 @@ def test_awq_compute_layer_means_block_non_divisible(rows, cols, block_h, block_
     expected = ref_norm.mean(dim=0).to(got.dtype)
 
     torch.testing.assert_close(got, expected, atol=1e-6, rtol=1e-6)
+
+
+class _TinyNVFP4FusedSiblingModel(torch.nn.Module):
+    def __init__(self, d=32):
+        super().__init__()
+        self.input_layernorm = torch.nn.RMSNorm(d)
+        self.self_attn = torch.nn.Module()
+        self.self_attn.q_a_proj = torch.nn.Linear(d, d, bias=False)
+        self.self_attn.kv_a_proj_with_mqa = torch.nn.Linear(d, d, bias=False)
+        self.self_attn.g_proj = torch.nn.Linear(d, d, bias=False)
+
+    def forward(self, hidden_states):
+        x = self.input_layernorm(hidden_states)
+        return (
+            self.self_attn.q_a_proj(x)
+            + self.self_attn.kv_a_proj_with_mqa(x)
+            + self.self_attn.g_proj(x)
+        )
+
+
+def _make_nvfp4_fused_sibling_awq(model):
+    awq = AWQModifier(
+        mappings=[
+            AWQMapping(
+                "re:.*input_layernorm$",
+                ["re:.*q_a_proj$", "re:.*kv_a_proj_with_mqa$"],
+            )
+        ],
+        duo_scaling=False,
+        n_grid=2,
+        offload_device=None,
+    )
+    awq._set_resolved_mappings(model)
+    return awq
+
+
+def _run_awq_smoothing(model, awq):
+    hidden_states = torch.randn(2, 4, 32)
+    awq._setup_activation_cache_hooks()
+    try:
+        with torch.no_grad():
+            model(hidden_states)
+    finally:
+        awq.remove_hooks()
+    awq._apply_smoothing(model)
+
+
+@pytest.mark.unit
+@torch.no_grad()
+def test_awq_nvfp4_fused_sibling_not_patched_independent_pipeline():
+    torch.manual_seed(0)
+    b = _TinyNVFP4FusedSiblingModel()
+    b.self_attn.q_a_proj.weight.mul_(0.05)
+    b.self_attn.kv_a_proj_with_mqa.weight.mul_(20.0)
+    apply_quantization_config(
+        b,
+        config=QuantizationModifier(scheme="NVFP4A16").resolve_quantization_config(),
+    )
+    b.apply(disable_quantization)
+
+    awq = _make_nvfp4_fused_sibling_awq(b)
+    _run_awq_smoothing(b, awq)
+
+    assert torch.equal(
+        b.self_attn.q_a_proj.weight_global_scale,
+        b.self_attn.kv_a_proj_with_mqa.weight_global_scale,
+    )
+
+
+@pytest.mark.unit
+@torch.no_grad()
+def test_awq_nvfp4_fused_sibling_sequential_pipeline_global_scale():
+    from llmcompressor.modifiers.quantization.calibration import (
+        observe,
+        update_qparams,
+    )
+
+    torch.manual_seed(0)
+    b = _TinyNVFP4FusedSiblingModel()
+    b.self_attn.q_a_proj.weight.mul_(0.05)
+    b.self_attn.kv_a_proj_with_mqa.weight.mul_(20.0)
+    b.self_attn.g_proj.weight.mul_(100.0)
+    qmod = QuantizationModifier(targets="Linear", scheme="NVFP4A16")
+    apply_quantization_config(
+        b, qmod.resolve_quantization_config(has_calibration_data=True)
+    )
+    b.apply(disable_quantization)
+    qmod.start_calibration(b)
+    b.apply(disable_quantization)
+
+    awq = _make_nvfp4_fused_sibling_awq(b)
+    _run_awq_smoothing(b, awq)
+
+    assert torch.equal(
+        b.self_attn.q_a_proj.weight_global_scale,
+        b.self_attn.kv_a_proj_with_mqa.weight_global_scale,
+    )
+
+    layers = [
+        b.self_attn.q_a_proj,
+        b.self_attn.kv_a_proj_with_mqa,
+        b.self_attn.g_proj,
+    ]
+    observe(layers, "weight")
+    update_qparams(layers, "weight")
+
+    q_a_proj, kv_a_proj, g_proj = layers
+    assert torch.equal(q_a_proj.weight_global_scale, kv_a_proj.weight_global_scale)
+    assert torch.equal(q_a_proj.weight_global_scale, g_proj.weight_global_scale)
+    assert all(not layer.weight_observer.has_statistics for layer in layers)
