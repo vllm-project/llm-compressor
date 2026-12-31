@@ -36,6 +36,7 @@ to configure via environment variables or direct function calls.
 import os
 import sys
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 import torch.distributed as dist
@@ -110,7 +111,7 @@ def configure_logger(logger_config: LoggerConfig = LOGGER_CONFIG):
             sys.stdout,
             level=logger_config.console_log_level.upper(),
             format=format,
-            filter=support_log_once,
+            filter=partial(support_log_once, sink="console"),
         )
 
     if logger_config.log_file or logger_config.log_file_level:
@@ -121,7 +122,7 @@ def configure_logger(logger_config: LoggerConfig = LOGGER_CONFIG):
             log_file,
             level=log_file_level.upper(),
             serialize=True,
-            filter=support_log_once,
+            filter=partial(support_log_once, sink="file"),
         )
 
     # set global value for later calls
@@ -129,7 +130,7 @@ def configure_logger(logger_config: LoggerConfig = LOGGER_CONFIG):
     LOGGER_CONFIG = logger_config
 
 
-def support_log_once(record: dict[str, Any]) -> bool:
+def support_log_once(record: dict[str, Any], sink: str | None = None) -> bool:
     """
     Support logging only once using `.bind(log_once=True)`
 
@@ -139,10 +140,14 @@ def support_log_once(record: dict[str, Any]) -> bool:
     logger.bind(log_once=True).info("This will only log once")
     logger.bind(log_once=True).info("This will only log once")  # skipped
     ```
+
+    :param sink: name of the sink this filter belongs to. Each sink keeps track
+        of its own messages, so that a message logged once is still written to
+        every sink rather than only to the first one
     """
     log_once = record["extra"].get("log_once", False)
     level = getattr(record["level"], "name", "none")
-    message = str(level) + record["message"]
+    message = (sink, str(level) + record["message"])
 
     if log_once and message in _logged_once:
         return False
