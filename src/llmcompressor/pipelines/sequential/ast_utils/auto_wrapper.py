@@ -22,12 +22,18 @@ class AutoWrapper(ast.NodeTransformer):
     See also: https://github.com/vllm-project/llm-compressor/pull/1411
     """
 
-    def __init__(self, namespace: dict[str, Any], ignore: list[str]):
+    def __init__(
+        self,
+        namespace: dict[str, Any],
+        ignore: list[str],
+        lexical_names: set[str] | None = None,
+    ):
         self.namespace = namespace
         self.ignore = ignore
         self._wrapper_fn_defs: list[ast.FunctionDef] = list()
         self._local_names = set()
         self._wrapped_counter = 0
+        self.lexical_names = lexical_names or set()
 
     def auto_wrap(self, tree: ast.Module) -> ast.Module:
         """
@@ -198,6 +204,17 @@ class AutoWrapper(ast.NodeTransformer):
         without its original context. In the future, we can add more checks for module
         calls (see `visit_If`)
         """
+        # Module-level helpers cannot use the forward's lexical cells or supply
+        # its first argument to zero-argument super().
+        if self.lexical_names and any(
+            (isinstance(child, ast.Name) and child.id in self.lexical_names)
+            or (
+                isinstance(child, ast.Nonlocal)
+                and not self.lexical_names.isdisjoint(child.names)
+            )
+            for child in ast.walk(node)
+        ):
+            return False
         return ControlFlowAnalyzer().is_valid(node)
 
     def _wrap_if_possible(self, node: ast.AST) -> ast.AST | ast.Assign | ast.Call:
