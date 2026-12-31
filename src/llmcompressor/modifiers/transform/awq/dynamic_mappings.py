@@ -222,6 +222,52 @@ def build_step3p5_mappings(model: Module) -> list[AWQMapping] | None:
     return mappings
 
 
+def build_mixed_moe_mappings(model: Module) -> list[AWQMapping] | None:
+    """
+    Build AWQ mappings for MoE models whose leading decoder layers are dense.
+
+    Dense layers have no router, so the FFN norm mapping must be layer-index-specific
+    for each norm to be grouped with balance layers from its own decoder layer. The
+    router stays a balance layer on MoE layers since it reads the smoothed norm.
+    """
+    dense, moe = set(), set()
+    for name, _ in model.named_modules():
+        if match := _MIXED_MOE_FFN_PATTERN.search(name):
+            layers = moe if match.group("router") else dense
+            layers.add(int(match.group("idx")))
+    dense -= moe
+
+    if not dense and not moe:
+        return None
+
+    model_name = model.__class__.__name__
+    norm = _MIXED_MOE_FFN_NORMS[model_name]
+    ffn_mappings = []
+    for indices, has_router in ((dense, False), (moe, True)):
+        if not indices:
+            continue
+
+        layer = rf"re:.*layers\.({'|'.join(map(str, sorted(indices)))})\."
+        balance = [rf"{layer}mlp\..*gate_proj$", rf"{layer}mlp\..*up_proj$"]
+        if has_router:
+            balance.insert(0, rf"{layer}mlp\.(router\.)?gate$")
+
+        ffn_mappings.append(AWQMapping(rf"{layer}{norm}$", balance))
+
+    # replace the static FFN norm mapping in place, keeping the order of the others
+    mappings = list(AWQ_MAPPING_REGISTRY[model_name])
+    position = next(
+        (i for i, m in enumerate(mappings) if m.smooth_layer.endswith(f"{norm}$")),
+        None,
+    )
+    if position is None:
+        # the registry entry was overridden without an FFN norm mapping
+        return None
+    mappings[position : position + 1] = ffn_mappings
+
+    return mappings
+
+
 def build_gemma4_mappings(model: PreTrainedModel) -> list[AWQMapping] | None:
     """
     Build AWQ mappings for Gemma4ForConditionalGeneration and
@@ -330,8 +376,11 @@ def build_gemma4_mappings(model: PreTrainedModel) -> list[AWQMapping] | None:
 # Builders may require a `PreTrainedModel` even though the public entrypoint
 # accepts any `Module`, so the value type is relaxed to `Callable[...]`
 AWQ_DYNAMIC_MAPPING_REGISTRY: dict[str, Callable[..., list[AWQMapping] | None]] = {
+    "AfmoeForCausalLM": build_mixed_moe_mappings,
+    "DeepseekV3ForCausalLM": build_mixed_moe_mappings,
     "Gemma4ForConditionalGeneration": build_gemma4_mappings,
     "Gemma4UnifiedForConditionalGeneration": build_gemma4_mappings,
+    "Glm4MoeForCausalLM": build_mixed_moe_mappings,
     "Qwen3NextForCausalLM": build_hybrid_attention_mappings,
     "Qwen3_5ForCausalLM": build_hybrid_attention_mappings,
     "Qwen3_5ForConditionalGeneration": build_hybrid_attention_mappings,
@@ -339,6 +388,18 @@ AWQ_DYNAMIC_MAPPING_REGISTRY: dict[str, Callable[..., list[AWQMapping] | None]] 
     "Qwen3_5MoeForConditionalGeneration": build_hybrid_attention_mappings,
     "Step3p5ForCausalLM": build_step3p5_mappings,
 }
+
+
+# the norm which feeds the FFN in each architecture
+_MIXED_MOE_FFN_NORMS = {
+    "AfmoeForCausalLM": "pre_mlp_layernorm",
+    "DeepseekV3ForCausalLM": "post_attention_layernorm",
+    "Glm4MoeForCausalLM": "post_attention_layernorm",
+}
+# only MoE layers have a router
+_MIXED_MOE_FFN_PATTERN = re.compile(
+    r"(?:^|\.)layers\.(?P<idx>\d+)\.mlp(?P<router>\.(router\.)?gate)?(?:\.|$)"
+)
 
 
 def _detect_linear_attn_projections(model: Module) -> list[str]:
