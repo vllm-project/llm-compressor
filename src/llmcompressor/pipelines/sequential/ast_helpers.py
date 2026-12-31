@@ -124,17 +124,33 @@ def autowrap_forward(module: torch.nn.Module, ignore: list[str]):
     if closure_cells:
         # Compile forward in a lexical scope so the compiler emits free-variable
         # lookups. Keep FX helper definitions at module level for torch.fx.wrap.
+        # Synthetic bindings must not capture names from the original method.
+        referenced_names = {
+            node.id for node in ast.walk(tree) if isinstance(node, ast.Name)
+        }
+        used_names = set(namespace) | closure_cells.keys() | referenced_names
         scope_name = "_autowrap_scope"
-        while scope_name in namespace:
+        factory_name = "make_forward"
+        forward_def = tree.body[-1]
+        method_name = forward_def.name
+        if method_name in referenced_names or method_name in closure_cells:
+            method_name = "_autowrapped_forward"
+        while {scope_name, factory_name} & used_names or (
+            method_name != forward_def.name and method_name in used_names
+        ):
             scope_name += "_"
+            factory_name += "_"
+            if method_name != forward_def.name:
+                method_name += "_"
+        forward_def.name = method_name
         helpers = ast.unparse(ast.Module(body=tree.body[:-1], type_ignores=[]))
-        forward = textwrap.indent(ast.unparse(tree.body[-1]), "        ")
+        forward = textwrap.indent(ast.unparse(forward_def), "        ")
         bindings = "".join(f"    {name} = None\n" for name in closure_cells)
         source = (
             f"{helpers}\ndef {scope_name}():\n{bindings}"
-            f"    def make_forward():\n{forward}\n"
-            "        return forward\n"
-            "    return make_forward"
+            f"    def {factory_name}():\n{forward}\n"
+            f"        return {method_name}\n"
+            f"    return {factory_name}"
         )
     else:
         source = ast.unparse(tree)
@@ -167,7 +183,12 @@ def autowrap_forward(module: torch.nn.Module, ignore: list[str]):
                 namespace,
                 closure=tuple(closure_cells[name] for name in factory_code.co_freevars),
             )
-            namespace["forward"] = factory()
+            compiled_forward = factory()
+            if method_name != forward_fn.__name__:
+                compiled_forward.__name__ = forward_fn.__name__
+                inspect.unwrap(compiled_forward).__name__ = forward_fn.__name__
+        else:
+            compiled_forward = namespace["forward"]
 
     # enable better tracebacks if autowrapped code fails
     linecache.cache[filename] = (
@@ -178,7 +199,7 @@ def autowrap_forward(module: torch.nn.Module, ignore: list[str]):
     )
 
     # patch forward with autowrapped forward
-    new_forward = namespace["forward"].__get__(module)
+    new_forward = compiled_forward.__get__(module)
     with patch_attr(module, "forward", new_forward):
         yield
 

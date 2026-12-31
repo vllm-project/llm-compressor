@@ -288,3 +288,46 @@ def test_autowrap_forward_supports_zero_argument_super():
         assert module(3) == 8
         traced = torch.fx.symbolic_trace(torch.nn.Sequential(module))
         assert traced(3) == 8
+
+
+def make_forward(value):
+    return value * 2
+
+
+@pytest.mark.regression
+def test_autowrap_forward_preserves_global_factory_name():
+    class Base(torch.nn.Module):
+        def forward(self, value):
+            return value + 1
+
+    class Child(Base):
+        def forward(self, value):
+            return make_forward(super().forward(value))
+
+    module = Child()
+    assert module(3) == 8
+    with autowrap_forward(module, ignore=[]):
+        assert module(3) == 8
+
+
+def forward(value):
+    return value * 2
+
+
+@pytest.mark.regression
+def test_autowrap_forward_preserves_global_forward_in_defaults():
+    class Base(torch.nn.Module):
+        def forward(self, value):
+            return value + 1
+
+    class Child(Base):
+        def forward(self, value=forward(3)):
+            if value < 0:
+                return super().forward(value)
+            return value
+
+    module = Child()
+    assert module() == 6
+    with autowrap_forward(module, ignore=[]):
+        assert module.forward.__name__ == "forward"
+        assert module() == 6
