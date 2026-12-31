@@ -116,3 +116,24 @@ def test_environment_variable_enable_logging(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert captured.out.count("Info message") == 1
     assert captured.out.count("Error message") == 1
+
+
+def test_log_once_console_and_file(capsys, tmp_path):
+    # A message logged once should still reach both the console and the file
+    log_file = tmp_path / "test.log"
+    config = LoggerConfig(
+        console_log_level="INFO", log_file=str(log_file), log_file_level="INFO"
+    )
+    configure_logger(config)
+    logger.bind(log_once=True).info("Once message")
+    logger.warning("Once warning", log_once=True)
+    logger.warning("Once warning", log_once=True)
+
+    captured = capsys.readouterr()
+    assert captured.out.count("Once message") == 1
+    assert captured.out.count("Once warning") == 1
+
+    with open(log_file, "r") as f:
+        log_contents = f.read()
+    assert log_contents.count('"message": "Once message"') == 1
+    assert log_contents.count('"message": "Once warning"') == 1
