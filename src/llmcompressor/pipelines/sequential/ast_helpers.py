@@ -112,10 +112,32 @@ def autowrap_forward(module: torch.nn.Module, ignore: list[str]):
     namespace.update({"torch.fx.wrap": torch.fx.wrap})
     namespace.update({"self": module})
 
+    closure_cells = {}
+    freevars = forward_fn.__code__.co_freevars
+    if "__class__" in freevars:
+        closure_cells = dict(zip(freevars, forward_fn.__closure__, strict=True))
+
     # autowrap untraceable code
-    auto_wrapper = AutoWrapper(namespace, ignore)
+    lexical_names = {*closure_cells, "super"} if closure_cells else None
+    auto_wrapper = AutoWrapper(namespace, ignore, lexical_names=lexical_names)
     tree = auto_wrapper.auto_wrap(tree)
-    source = ast.unparse(tree)
+    if closure_cells:
+        # Compile forward in a lexical scope so the compiler emits free-variable
+        # lookups. Keep FX helper definitions at module level for torch.fx.wrap.
+        scope_name = "_autowrap_scope"
+        while scope_name in namespace:
+            scope_name += "_"
+        helpers = ast.unparse(ast.Module(body=tree.body[:-1], type_ignores=[]))
+        forward = textwrap.indent(ast.unparse(tree.body[-1]), "        ")
+        bindings = "".join(f"    {name} = None\n" for name in closure_cells)
+        source = (
+            f"{helpers}\ndef {scope_name}():\n{bindings}"
+            f"    def make_forward():\n{forward}\n"
+            "        return forward\n"
+            "    return make_forward"
+        )
+    else:
+        source = ast.unparse(tree)
 
     # compile new forward function from autowrapped code
     filename = f"<Autowrapped {module.__class__.__name__} {id(module)}>"
@@ -137,6 +159,15 @@ def autowrap_forward(module: torch.nn.Module, ignore: list[str]):
     )
     with append_autowrap_source_on_fail():
         exec(code, namespace)  # ensure ns of functions is the same ns as torch.fx.wrap
+        if closure_cells:
+            factory_code = namespace.pop(scope_name)().__code__
+            # Use the original cells, including the class where forward was defined.
+            factory = FunctionType(
+                factory_code,
+                namespace,
+                closure=tuple(closure_cells[name] for name in factory_code.co_freevars),
+            )
+            namespace["forward"] = factory()
 
     # enable better tracebacks if autowrapped code fails
     linecache.cache[filename] = (

@@ -224,3 +224,67 @@ def test_autowrap_forward_keeps_eager_annotations(tmp_path):
         annotations = instance.forward.__annotations__
 
     assert annotations == {"x": torch.Tensor, "return": torch.Tensor}
+
+
+@pytest.mark.regression
+def test_autowrap_forward_preserves_defining_class():
+    class Base(torch.nn.Module):
+        def forward(self, value):
+            return value + 1
+
+    class Parent(Base):
+        def forward(self, *args):
+            values = tuple((*args,))
+            return super().forward(*values) * 2
+
+    class Child(Parent):
+        pass
+
+    module = Child()
+
+    with autowrap_forward(module, ignore=[]):
+        assert module(3) == 8
+
+
+@pytest.mark.regression
+def test_autowrap_forward_preserves_nested_class_context():
+    make_forward = 5
+
+    class Base(torch.nn.Module):
+        def forward(self, value):
+            return value + 1
+
+    class Child(Base):
+        def forward(self, value):
+            nonlocal make_forward
+
+            def call_parent(instance):
+                return super().forward(value)
+
+            make_forward += 1
+            return call_parent(self) + make_forward
+
+    module = Child()
+
+    with autowrap_forward(module, ignore=[]):
+        assert module(3) == 10
+
+    assert make_forward == 6
+
+
+@pytest.mark.regression
+def test_autowrap_forward_supports_zero_argument_super():
+    class Base(torch.nn.Module):
+        def forward(self, value):
+            return value + 1
+
+    class Child(Base):
+        def forward(self, value):
+            return super().forward(value) * 2
+
+    module = Child()
+
+    with autowrap_forward(module, ignore=[]):
+        assert module(3) == 8
+        traced = torch.fx.symbolic_trace(torch.nn.Sequential(module))
+        assert traced(3) == 8
