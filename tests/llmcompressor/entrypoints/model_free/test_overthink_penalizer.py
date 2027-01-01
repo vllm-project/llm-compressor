@@ -9,9 +9,12 @@ from safetensors.torch import load_file
 from tokenizers import Tokenizer, models
 from transformers import (
     AutoModelForCausalLM,
+    AutoModelForImageTextToText,
     AutoTokenizer,
+    Gemma3Config,
     LlamaConfig,
     PreTrainedTokenizerFast,
+    Qwen3_5Config,
     Qwen3Config,
 )
 
@@ -158,6 +161,97 @@ def test_overthink_penalty_implicit_tied_embeddings(tmp_path):
     input_ids = torch.randint(0, config.vocab_size, (2, 16))
     with torch.no_grad():
         assert not torch.allclose(reloaded(input_ids).logits, model(input_ids).logits)
+
+
+def _tiny_multimodal_configs():
+    return [
+        pytest.param(
+            Gemma3Config(
+                text_config=dict(
+                    vocab_size=64,
+                    hidden_size=64,
+                    intermediate_size=128,
+                    num_hidden_layers=1,
+                    num_attention_heads=4,
+                    num_key_value_heads=2,
+                    head_dim=16,
+                ),
+                vision_config=dict(
+                    hidden_size=64,
+                    intermediate_size=128,
+                    num_hidden_layers=1,
+                    num_attention_heads=4,
+                    image_size=28,
+                    patch_size=14,
+                ),
+                tie_word_embeddings=True,
+            ),
+            "language_model.model.embed_tokens.weight",
+            "language_model.lm_head.weight",
+            id="gemma3",
+        ),
+        pytest.param(
+            Qwen3_5Config(
+                text_config=dict(
+                    vocab_size=64,
+                    hidden_size=64,
+                    intermediate_size=128,
+                    num_hidden_layers=1,
+                    num_attention_heads=4,
+                    num_key_value_heads=2,
+                    head_dim=16,
+                ),
+                vision_config=dict(
+                    depth=1,
+                    hidden_size=64,
+                    out_hidden_size=64,
+                    deepstack_visual_indexes=[],
+                ),
+                tie_word_embeddings=True,
+            ),
+            "model.language_model.embed_tokens.weight",
+            "lm_head.weight",
+            id="qwen3_5",
+        ),
+    ]
+
+
+@pytest.mark.parametrize("config, embed_key, head_key", _tiny_multimodal_configs())
+def test_overthink_penalty_multimodal_tied_embeddings(
+    tmp_path, config, embed_key, head_key
+):
+    source, target = tmp_path / "source", tmp_path / "target"
+    torch.manual_seed(0)
+    model = AutoModelForImageTextToText.from_config(config, dtype=torch.float32)
+    model.eval()
+    model.save_pretrained(source)
+    _save_tiny_tokenizer(source, OVERTHINK_TOKENS)
+
+    original = load_file(source / "model.safetensors")
+    assert head_key not in original and embed_key in original
+
+    tokens_path = _write_tokens_file(tmp_path, OVERTHINK_TOKENS)
+    converter = OverthinkPenalizer.from_pretrained(source, tokens_path, lam=LAM)
+    convert_checkpoint(source, target, converter, device="cpu")
+
+    converted = load_file(target / "model.safetensors")
+    expected_lm_head = original[embed_key].clone()
+    expected_lm_head[converter.token_ids] *= SCALE
+    assert torch.equal(converted[head_key], expected_lm_head)
+    assert torch.equal(converted[embed_key], original[embed_key])
+
+    with open(target / "config.json") as file:
+        saved_cfg = json.load(file)
+    assert saved_cfg["tie_word_embeddings"] is False
+    assert saved_cfg["text_config"]["tie_word_embeddings"] is False
+
+    reloaded = AutoModelForImageTextToText.from_pretrained(target, dtype=torch.float32)
+    reloaded.eval()
+    input_ids = torch.randint(0, 64, (2, 16))
+    with torch.no_grad():
+        expected_logits = model(input_ids=input_ids, use_cache=False).logits
+        actual_logits = reloaded(input_ids=input_ids, use_cache=False).logits
+    assert not torch.allclose(actual_logits, expected_logits)
 
 
 def test_overthink_penalty_process_and_config():

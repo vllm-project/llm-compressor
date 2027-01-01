@@ -24,6 +24,13 @@ _QUANTIZED_DTYPES = {
     torch.int32,
 }
 
+_LM_HEAD_WEIGHTS = ("lm_head.weight", "language_model.lm_head.weight")
+_LM_HEAD_BY_EMBED_WEIGHT = {
+    "model.embed_tokens.weight": "lm_head.weight",
+    "model.language_model.embed_tokens.weight": "lm_head.weight",
+    "language_model.model.embed_tokens.weight": "language_model.lm_head.weight",
+}
+
 
 class OverthinkPenalizer(Converter):
     """
@@ -154,10 +161,13 @@ class OverthinkPenalizer(Converter):
         config = load_model_config(model_files)
         text_config = config.get("text_config", config)
 
-        has_lm_head = "lm_head.weight" in weight_map
-        if not has_lm_head and "model.embed_tokens.weight" not in weight_map:
+        has_lm_head = any(k in weight_map for k in _LM_HEAD_WEIGHTS)
+        has_embed = any(k in weight_map for k in _LM_HEAD_BY_EMBED_WEIGHT)
+        if not has_lm_head and not has_embed:
             raise ValueError(
-                f"Could not find lm_head.weight or model.embed_tokens.weight in "
+                f"Could not find output head weights "
+                f"({', '.join(_LM_HEAD_WEIGHTS)}) or input embedding weights "
+                f"({', '.join(_LM_HEAD_BY_EMBED_WEIGHT)}) in "
                 f"{model_name_or_path}. OverthinkPenalizer expects a language "
                 "model checkpoint with standard tensor names"
             )
@@ -180,14 +190,18 @@ class OverthinkPenalizer(Converter):
 
     def process(self, tensors: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         """Scale down the lm_head weights of the overthinking tokens."""
-        if "lm_head.weight" in tensors:
-            _penalize(tensors["lm_head.weight"], self.token_ids, self.lam)
-        elif self.emit_lm_head and "model.embed_tokens.weight" in tensors:
+        head_key = next((k for k in _LM_HEAD_WEIGHTS if k in tensors), None)
+        if head_key is not None:
+            _penalize(tensors[head_key], self.token_ids, self.lam)
+        elif self.emit_lm_head:
             # tied embeddings: untie so the penalty is applied to the output
             # head without changing the input embeddings of the tokens
-            lm_head = tensors["model.embed_tokens.weight"].clone()
-            _penalize(lm_head, self.token_ids, self.lam)
-            tensors["lm_head.weight"] = lm_head
+            for embed_key, head_key in _LM_HEAD_BY_EMBED_WEIGHT.items():
+                if embed_key in tensors:
+                    lm_head = tensors[embed_key].clone()
+                    _penalize(lm_head, self.token_ids, self.lam)
+                    tensors[head_key] = lm_head
+                    break
         return tensors
 
     def validate(self, tensors: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
