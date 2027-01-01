@@ -165,7 +165,9 @@ class OverthinkPenalizer(Converter):
         has_embed = any(k in weight_map for k in _LM_HEAD_BY_EMBED_WEIGHT)
         if not has_lm_head and not has_embed:
             raise ValueError(
-                f"Could not find lm_head.weight or model.embed_tokens.weight in "
+                f"Could not find output head weights "
+                f"({', '.join(_LM_HEAD_WEIGHTS)}) or input embedding weights "
+                f"({', '.join(_LM_HEAD_BY_EMBED_WEIGHT)}) in "
                 f"{model_name_or_path}. OverthinkPenalizer expects a language "
                 "model checkpoint with standard tensor names"
             )
