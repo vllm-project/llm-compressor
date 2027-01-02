@@ -122,8 +122,6 @@ llm-compressor's own `OverthinkPenalizer` code path.
 
 ## Reproduction
 
-Scripts and per-model results: [sarvadnya2030/overthink-marker-discovery](https://github.com/sarvadnya2030/overthink-marker-discovery).
-
 The penalty, applied to a saved checkpoint's `lm_head` weights (untied from the embeddings
 where needed):
 
