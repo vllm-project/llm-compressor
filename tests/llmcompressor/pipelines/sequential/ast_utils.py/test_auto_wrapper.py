@@ -271,3 +271,49 @@ def test_dynamic_ifexp():
         out = wrapped_0(test)
     """
     check_wrapping(source, output)
+
+
+def test_subscript_assignment_in_dynamic_if():
+    """Subscript writes inside a wrapped block must return the container."""
+
+    source = """
+    def forward(mm_encoder_outputs, pixel_values):
+        if pixel_values is not None:
+            mm_encoder_outputs["image"] = pixel_values
+        return mm_encoder_outputs
+    """
+    output = """
+    @torch.fx.wrap
+    def wrapped_0(mm_encoder_outputs, pixel_values):
+        if pixel_values is not None:
+            mm_encoder_outputs['image'] = pixel_values
+        return (mm_encoder_outputs,)
+
+    def forward(mm_encoder_outputs, pixel_values):
+        (mm_encoder_outputs,) = wrapped_0(mm_encoder_outputs, pixel_values)  # skip: some envs use "(x,)" -> "x,"
+        return mm_encoder_outputs
+    """
+    check_wrapping(source, output)
+
+
+def test_annotated_subscript_assignment_in_dynamic_if():
+    """Annotated subscript writes (AnnAssign) must return the container."""
+
+    source = """
+    def forward(mm_encoder_outputs, pixel_values):
+        if mm_encoder_outputs.get("image") is None:
+            mm_encoder_outputs["image"]: object = pixel_values
+        return mm_encoder_outputs
+    """
+    output = """
+    @torch.fx.wrap
+    def wrapped_0(mm_encoder_outputs, pixel_values):
+        if mm_encoder_outputs.get('image') is None:
+            mm_encoder_outputs['image']: object = pixel_values
+        return (mm_encoder_outputs,)
+
+    def forward(mm_encoder_outputs, pixel_values):
+        (mm_encoder_outputs,) = wrapped_0(mm_encoder_outputs, pixel_values)  # skip: some envs use "(x,)" -> "x,"
+        return mm_encoder_outputs
+    """
+    check_wrapping(source, output)
