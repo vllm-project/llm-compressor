@@ -9,6 +9,7 @@ __all__ = [
     "DEFAULT_SMOOTHQUANT_MAPPINGS",
     "COHERE_SMOOTHQUANT_MAPPINGS",
     "COHERE2_MOE_SMOOTHQUANT_MAPPINGS",
+    "PHI_SMOOTHQUANT_MAPPINGS",
 ]
 
 LayerMapType = tuple[list[str], str]
@@ -38,6 +39,18 @@ BLOOM_SMOOTHQUANT_MAPPINGS: list[LayerMap] = [
     LayerMap(
         balance_layers=["re:.*dense_h_to_4h"],
         smooth_layers="re:.*post_attention_layernorm",
+    ),
+]
+# Phi's parallel attention and MLP share the same input_layernorm.
+PHI_SMOOTHQUANT_MAPPINGS: list[LayerMap] = [
+    LayerMap(
+        balance_layers=[
+            "re:.*self_attn\\.q_proj$",
+            "re:.*self_attn\\.k_proj$",
+            "re:.*self_attn\\.v_proj$",
+            "re:.*mlp\\.fc1$",
+        ],
+        smooth_layers="re:.*input_layernorm$",
     ),
 ]
 PHI3_VISION_SMOOTHQUANT_MAPPINGS: list[LayerMap] = [
@@ -120,19 +133,17 @@ COHERE2_MOE_SMOOTHQUANT_MAPPINGS: list[LayerMap] = [
     ),
 ]
 
+# Follow the attention-only MoE convention. Smoothing pre_mlp_layernorm
+# without balancing mlp.router.gate can change expert selection.
 AFMOE_SMOOTHQUANT_MAPPINGS: list[LayerMap] = [
     LayerMap(
         balance_layers=[
-            "re:.*self_attn\\.q_proj",
-            "re:.*self_attn\\.k_proj",
-            "re:.*self_attn\\.v_proj",
-            "re:.*self_attn\\.gate_proj",
+            "re:.*self_attn\\.q_proj$",
+            "re:.*self_attn\\.k_proj$",
+            "re:.*self_attn\\.v_proj$",
+            "re:.*self_attn\\.gate_proj$",
         ],
-        smooth_layers="re:.*input_layernorm",
-    ),
-    LayerMap(
-        balance_layers=["re:.*mlp.*gate_proj", "re:.*mlp.*up_proj"],
-        smooth_layers="re:.*pre_mlp_layernorm",
+        smooth_layers="re:.*input_layernorm$",
     ),
 ]
 
@@ -149,6 +160,7 @@ MAPPINGS_REGISTRY: dict[str, list[LayerMap]] = {
     "DeepseekV2ForCausalLM": DEEPSEEK_V2_SMOOTHQUANT_MAPPINGS,
     "DeepseekV3ForCausalLM": DEEPSEEK_V2_SMOOTHQUANT_MAPPINGS,
     "Ernie4_5_MoeForCausalLM": MIXTRAL_SMOOTHQUANT_MAPPINGS,
+    "ExaoneMoeForCausalLM": QWEN_MOE_SMOOTHQUANT_MAPPINGS,
     "Gemma2ForCausalLM": DEFAULT_SMOOTHQUANT_MAPPINGS,
     "Gemma3ForCausalLM": DEFAULT_SMOOTHQUANT_MAPPINGS,
     "Gemma3ForConditionalGeneration": DEFAULT_SMOOTHQUANT_MAPPINGS,
@@ -158,12 +170,15 @@ MAPPINGS_REGISTRY: dict[str, list[LayerMap]] = {
     "GraniteForCausalLM": DEFAULT_SMOOTHQUANT_MAPPINGS,
     "Llama4ForConditionalGeneration": DEFAULT_SMOOTHQUANT_MAPPINGS,
     "LlamaForCausalLM": DEFAULT_SMOOTHQUANT_MAPPINGS,
+    "MiniMaxM2ForCausalLM": QWEN_MOE_SMOOTHQUANT_MAPPINGS,
     "Mistral3ForConditionalGeneration": DEFAULT_SMOOTHQUANT_MAPPINGS,
     "MistralForCausalLM": DEFAULT_SMOOTHQUANT_MAPPINGS,
     "MixtralForCausalLM": MIXTRAL_SMOOTHQUANT_MAPPINGS,
     "NanbeigeForCausalLM": DEFAULT_SMOOTHQUANT_MAPPINGS,
+    "OlmoeForCausalLM": QWEN_MOE_SMOOTHQUANT_MAPPINGS,
     "Phi3ForCausalLM": PHI3_VISION_SMOOTHQUANT_MAPPINGS,
     "Phi3VForCausalLM": PHI3_VISION_SMOOTHQUANT_MAPPINGS,
+    "PhiForCausalLM": PHI_SMOOTHQUANT_MAPPINGS,
     "Qwen2ForCausalLM": DEFAULT_SMOOTHQUANT_MAPPINGS,
     "Qwen2_5OmniModel": DEFAULT_SMOOTHQUANT_MAPPINGS,
     "Qwen2_5OmniThinkerForConditionalGeneration": DEFAULT_SMOOTHQUANT_MAPPINGS,
@@ -172,6 +187,7 @@ MAPPINGS_REGISTRY: dict[str, list[LayerMap]] = {
     "Qwen2MoeForCausalLM": QWEN_MOE_SMOOTHQUANT_MAPPINGS,
     "Qwen3MoeForCausalLM": QWEN_MOE_SMOOTHQUANT_MAPPINGS,
     "SeedOssForCausalLM": DEFAULT_SMOOTHQUANT_MAPPINGS,
+    "SolarOpenForCausalLM": QWEN_MOE_SMOOTHQUANT_MAPPINGS,
     "WhisperForConditionalGeneration": WHISPER_V2_SMOOTHQUANT_MAPPINGS,
     "AfmoeForCausalLM": AFMOE_SMOOTHQUANT_MAPPINGS,
 }
