@@ -239,6 +239,40 @@ def test_collapse_keeps_router_width_and_sets_novices():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    "owner_path", ["gate.moe_statics", pytest.param("", id="moe_block")]
+)
+def test_collapse_preserves_corrected_routing_by_original_expert_id(owner_path):
+    config = FakeMoEConfig(num_experts=6, num_hidden_layers=1, hidden_size=6)
+    layer = FakeMoEModel(config).layers[0]
+    layer.gate.moe_statics = nn.Module()
+    owner = layer.get_submodule(owner_path)
+    bias = torch.arange(1, 7, dtype=torch.float32).reshape(1, 6) / 100
+    owner.register_buffer("e_score_correction_bias", bias.clone())
+
+    # Each probe favors a different expert. The correction decides the second
+    # slot, including when that slot is served by a novice.
+    probes = torch.eye(6)
+    with torch.no_grad():
+        layer.gate.weight.copy_(probes)
+
+    def selected():
+        logits, _, _ = layer.gate(probes)
+        scores = logits.softmax(dim=-1) + owner.e_score_correction_bias
+        return scores.topk(layer.gate.top_k, dim=-1).indices
+
+    before = selected()
+    retained, dropped = [1, 3, 5], [0, 2, 4]
+    order = torch.tensor(retained + dropped)
+    novices = torch.zeros(len(dropped), config.hidden_size)
+    mone_collapse_moe_layer("layers.0", layer, retained, dropped, novices)
+
+    assert torch.equal(layer.gate.weight, probes[order])
+    assert torch.equal(owner.e_score_correction_bias, bias[:, order])
+    assert torch.equal(order[selected()], before)
+
+
+@pytest.mark.unit
 def test_collapse_forward_preserves_retained_experts():
     """A collapsed model routed only to retained experts matches the
     original."""
