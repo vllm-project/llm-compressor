@@ -65,6 +65,17 @@ class NameAnalyzer(ast.NodeVisitor):
 
         self.generic_visit(node)
 
+    def visit_Subscript(self, node: ast.Subscript):
+        if isinstance(node.ctx, (ast.Store, ast.Del)):
+            root = node.value
+            while isinstance(root, (ast.Subscript, ast.Attribute)):
+                root = root.value
+            if isinstance(root, ast.Name) and root.id not in self._omit:
+                if root.id not in self._assigned:
+                    self._unbound.add(root.id)
+                self._assigned.add(root.id)
+        self.generic_visit(node)
+
     def visit_Assign(self, node: ast.Assign):
         # Visit the right side of the assignment first
         self.visit(node.value)
@@ -72,6 +83,11 @@ class NameAnalyzer(ast.NodeVisitor):
         # Now visit the left side of the assignment
         for target in node.targets:
             self.visit(target)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign):
+        if node.value is not None:
+            self.visit(node.value)
+        self.visit(node.target)
 
     def visit_NamedExpr(self, node: ast.NamedExpr):
         # Visit the right side of the assignment first
