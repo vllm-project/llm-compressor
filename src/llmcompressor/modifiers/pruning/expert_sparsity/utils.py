@@ -71,6 +71,8 @@ def get_score_correction_bias(
     can broadcast across tokens without changing the expert axis.
     """
     for owner in (router, getattr(router, "moe_statics", None), moe_module):
+        if owner is None:
+            continue
         bias = getattr(owner, "e_score_correction_bias", None)
         if isinstance(bias, torch.Tensor):
             num_experts = router.weight.shape[0]
