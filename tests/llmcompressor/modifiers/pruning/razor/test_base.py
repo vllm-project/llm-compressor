@@ -294,11 +294,17 @@ def test_saliency_matches_reference_implementation(
 
 
 @pytest.mark.unit
-def test_saliency_matches_reference_with_correction_bias(monkeypatch):
+@pytest.mark.parametrize("calibrate_all", [False, True])
+@pytest.mark.parametrize(
+    "owner_path", ["gate", "gate.moe_statics", pytest.param("", id="moe_block")]
+)
+def test_saliency_matches_reference_with_correction_bias(
+    monkeypatch, calibrate_all, owner_path
+):
     """An ``e_score_correction_bias`` steers which unselected expert the
     refill criterion promotes (the router's selection rule) without entering
     the mixture weights."""
-    monkeypatch.setattr(moe_context, "_CALIBRATE_ALL_EXPERTS", False)
+    monkeypatch.setattr(moe_context, "_CALIBRATE_ALL_EXPERTS", calibrate_all)
 
     torch.manual_seed(42)
     config = FakeMoEConfig(
@@ -309,8 +315,12 @@ def test_saliency_matches_reference_with_correction_bias(monkeypatch):
 
     # a large bias dominates the selection ranking of the promoted expert
     score_bias = torch.randn(config.num_experts) * 5.0
+    if owner_path == "gate.moe_statics":
+        score_bias = score_bias.unsqueeze(0)
     for layer in model.layers:
-        layer.gate.e_score_correction_bias = torch.nn.Parameter(score_bias.clone())
+        layer.gate.moe_statics = torch.nn.Module()
+        owner = layer.get_submodule(owner_path)
+        owner.e_score_correction_bias = torch.nn.Parameter(score_bias.clone())
 
     modifier = RazorPruningModifier(sparsity=0.5, criterion="refill")
     layer_inputs = _calibrate(model, modifier, num_batches=4, batch_shape=(2, 8, 16))
@@ -326,6 +336,23 @@ def test_saliency_matches_reference_with_correction_bias(monkeypatch):
             atol=1e-6,
             msg=lambda m, i=layer_idx: f"layer {i}: saliency differs\n{m}",
         )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("calibrate_all", [False, True])
+def test_refill_rejects_column_correction_bias(monkeypatch, calibrate_all):
+    """A column bias silently broadcasts by token when token and expert counts match."""
+    monkeypatch.setattr(moe_context, "_CALIBRATE_ALL_EXPERTS", calibrate_all)
+    config = FakeMoEConfig(num_experts=4, num_hidden_layers=1)
+    model = FakeMoEModel(config)
+    model.layers[0].gate.register_buffer(
+        "e_score_correction_bias", torch.ones(config.num_experts, 1)
+    )
+    modifier = RazorPruningModifier(sparsity=0.5, criterion="refill")
+
+    batch_shape = (1, config.num_experts, config.hidden_size)
+    with pytest.raises(ValueError, match="e_score_correction_bias"):
+        _calibrate(model, modifier, num_batches=1, batch_shape=batch_shape)
 
 
 @pytest.mark.unit

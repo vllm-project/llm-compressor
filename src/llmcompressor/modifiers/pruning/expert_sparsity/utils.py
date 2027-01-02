@@ -16,6 +16,7 @@ from llmcompressor.modeling.restructures.moe.linear_experts import (
 
 __all__ = [
     "get_experts_router",
+    "get_score_correction_bias",
     "prune_moe_layer",
     "reorder_router",
 ]
@@ -60,6 +61,28 @@ def get_experts_router(
     return None, None
 
 
+def get_score_correction_bias(
+    router: nn.Module, moe_module: nn.Module | None = None
+) -> tuple[nn.Module, torch.Tensor] | None:
+    """Find and validate the router's per-expert bias and return its owner and value.
+
+    ERNIE-4.5 stores the bias under the router's ``moe_statics`` module, while
+    Hy3 stores it on the enclosing MoE block. Only a vector or a single row
+    can broadcast across tokens without changing the expert axis.
+    """
+    for owner in (router, getattr(router, "moe_statics", None), moe_module):
+        bias = getattr(owner, "e_score_correction_bias", None)
+        if isinstance(bias, torch.Tensor):
+            num_experts = router.weight.shape[0]
+            if bias.shape not in ((num_experts,), (1, num_experts)):
+                raise ValueError(
+                    f"Expected e_score_correction_bias of shape ({num_experts},) or "
+                    f"(1, {num_experts}), got {tuple(bias.shape)}"
+                )
+            return owner, bias
+    return None
+
+
 def prune_moe_layer(
     moe_name: str,
     moe_module: torch.nn.Module,
@@ -97,18 +120,11 @@ def prune_moe_layer(
         ((str(i), experts[pos]) for i, pos in enumerate(retained))
     )
     new_modules.update(non_expert_modules)
-    experts._modules = new_modules
 
+    # Validate the correction bias before replacing any experts.
     if prune_router:
-        # Rebuild router with retained experts
-        reorder_router(router, retained)
-
-        # Some models (e.g., Hy3) place e_score_correction_bias on the MoE block
-        # rather than on the router; prune it here
-        e_bias = getattr(moe_module, "e_score_correction_bias", None)
-        if e_bias is not None:
-            e_bias = to_tensor(e_bias[retained].contiguous(), e_bias)
-            moe_module.e_score_correction_bias = e_bias
+        reorder_router(router, retained, moe_module=moe_module)
+    experts._modules = new_modules
 
     # Update num_experts for any other modules in the layer that may track it.
     # The router is excluded when it is not pruned: it keeps its full width so
@@ -122,7 +138,9 @@ def prune_moe_layer(
     return retained
 
 
-def reorder_router(router: nn.Module, order: list[int]):
+def reorder_router(
+    router: nn.Module, order: list[int], moe_module: nn.Module | None = None
+) -> None:
     """
     Reorder a router's rows to ``order``: its weight (plus any bias or
     score-correction bias) is indexed by ``order``, and ``out_features`` is set
@@ -135,14 +153,20 @@ def reorder_router(router: nn.Module, order: list[int]):
     """
     router_weight: torch.nn.Parameter | None = getattr(router, "weight", None)
     router_bias: torch.nn.Parameter | None = getattr(router, "bias", None)
-    router_escore: torch.nn.Parameter | None = getattr(
-        router, "e_score_correction_bias", None
-    )
     router_out_features: int | None = getattr(router, "out_features", None)
     if not isinstance(router_weight, nn.Parameter):
         raise ValueError("Unexpected MoE router. Router must have `weight` attribute")
 
     retained_t = torch.tensor(order, dtype=torch.long, device=router_weight.device)
+
+    correction = get_score_correction_bias(router, moe_module)
+    if correction is not None:
+        owner, e_bias = correction
+        idx = retained_t
+        if idx.device != e_bias.device:
+            idx = torch.tensor(order, dtype=torch.long, device=e_bias.device)
+        new_escore = e_bias.detach().index_select(-1, idx).contiguous()
+        owner.e_score_correction_bias = to_tensor(new_escore, e_bias)
 
     new_weight = router_weight.detach()[retained_t].contiguous()
     router.weight = torch.nn.Parameter(
@@ -154,10 +178,5 @@ def reorder_router(router: nn.Module, order: list[int]):
             new_bias, requires_grad=router_bias.requires_grad
         )
 
-    if router_escore is not None:
-        new_escore = router_escore.detach()[retained_t].contiguous()
-        router.e_score_correction_bias = torch.nn.Parameter(
-            new_escore, requires_grad=router_escore.requires_grad
-        )
     if router_out_features is not None:
         router.out_features = len(order)

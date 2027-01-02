@@ -29,7 +29,10 @@ from llmcompressor.modeling.restructures.moe.linear_experts import ExpertMLP
 from llmcompressor.modifiers.pruning.expert_sparsity.base import (
     ExpertPruningModifierBase,
 )
-from llmcompressor.modifiers.pruning.expert_sparsity.utils import get_experts_router
+from llmcompressor.modifiers.pruning.expert_sparsity.utils import (
+    get_experts_router,
+    get_score_correction_bias,
+)
 
 __all__ = ["RazorPruningModifier"]
 
@@ -407,10 +410,9 @@ class RazorPruningModifier(ExpertPruningModifierBase):
         # the expert each token would promote on a deletion: the
         # highest-ranked unselected expert by the router's selection rule
         selection_scores = scores
-        bias = getattr(router, "e_score_correction_bias", None)
-        if not isinstance(bias, torch.Tensor):
-            bias = getattr(moe, "e_score_correction_bias", None)
-        if isinstance(bias, torch.Tensor):
+        correction = get_score_correction_bias(router, moe)
+        if correction is not None:
+            _, bias = correction
             selection_scores = selection_scores + bias.to(selection_scores)
         selected = torch.zeros_like(scores, dtype=torch.bool)
         selected.scatter_(1, topk_indices.to(torch.long), True)
@@ -522,13 +524,11 @@ class RazorPruningModifier(ExpertPruningModifierBase):
         refill_outputs: torch.Tensor | None = None
         if self.criterion == "refill" and num_experts > top_k:
             selection_scores = scores
-            # the correction bias steers selection only; it is not added to
-            # the mixture weights, and some architectures (e.g. Hy3) place
-            # it on the MoE block rather than the router
-            bias = getattr(router, "e_score_correction_bias", None)
-            if not isinstance(bias, torch.Tensor):
-                bias = getattr(moe, "e_score_correction_bias", None)
-            if isinstance(bias, torch.Tensor):
+            # The correction bias steers selection only, leaving mixture weights
+            # unchanged.
+            correction = get_score_correction_bias(router, moe)
+            if correction is not None:
+                _, bias = correction
                 selection_scores = selection_scores + bias.to(selection_scores)
 
             selected = torch.zeros_like(scores, dtype=torch.bool)

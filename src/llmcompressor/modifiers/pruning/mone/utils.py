@@ -11,7 +11,6 @@ time.
 import torch
 import torch.nn as nn
 from compressed_tensors.offload import get_execution_device
-from compressed_tensors.offload.utils import to_tensor
 
 from llmcompressor.modifiers.pruning.expert_sparsity.utils import (
     get_experts_router,
@@ -63,25 +62,11 @@ def mone_collapse_moe_layer(
         f"experts do not cover the router's {router.weight.shape[0]} rows"
     )
 
-    # Left-shift the retained experts without touching the router: it is
-    # reordered below so the novices keep receiving their routing weights
+    # Reorder all router rows first so an invalid correction bias fails
+    # before any experts are removed or novices are installed.
+    reorder_router(router, retained + dropped, moe_module=moe_module)
     prune_moe_layer(moe_name, moe_module, retained, prune_router=False)
-
-    # Install novice vectors on the experts module
     set_novices(experts, novices)
-
-    # Reorder router rows to [retained..., dropped...] while keeping all
-    # R + N rows
-    reorder_router(router, retained + dropped)
-
-    # Reorder a MoE-block-level score-correction bias if present (e.g. Hy3),
-    # in lockstep with the router rows
-    e_bias = getattr(moe_module, "e_score_correction_bias", None)
-    if e_bias is not None:
-        order = torch.tensor(retained + dropped, dtype=torch.long, device=e_bias.device)
-        moe_module.e_score_correction_bias = to_tensor(
-            e_bias[order].contiguous(), e_bias
-        )
 
     return retained
 
