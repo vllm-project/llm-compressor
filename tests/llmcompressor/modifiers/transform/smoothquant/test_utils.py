@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 import pytest
 
+from llmcompressor.modifiers.transform.smoothquant import utils
 from llmcompressor.modifiers.transform.smoothquant.dynamic_mappings import (
     SMOOTHQUANT_DYNAMIC_MAPPING_REGISTRY,
     build_qwen3_5_dense_smoothquant_mappings,
@@ -16,6 +17,9 @@ from llmcompressor.modifiers.transform.smoothquant.utils import (
     DEFAULT_SMOOTHQUANT_MAPPINGS,
     MAPPINGS_REGISTRY,
     PHI3_VISION_SMOOTHQUANT_MAPPINGS,
+    PHI_SMOOTHQUANT_MAPPINGS,
+    QWEN_MOE_SMOOTHQUANT_MAPPINGS,
+    LayerMap,
     get_layer_mappings_from_architecture,
     handle_mapping_resolution_errors,
 )
@@ -66,6 +70,10 @@ def test_get_layer_mappings_from_architecture():
         ("Cohere2ForCausalLM", COHERE_SMOOTHQUANT_MAPPINGS),
         ("Cohere2MoeForCausalLM", COHERE2_MOE_SMOOTHQUANT_MAPPINGS),
         ("Cohere2VisionForConditionalGeneration", COHERE_SMOOTHQUANT_MAPPINGS),
+        ("ExaoneMoeForCausalLM", QWEN_MOE_SMOOTHQUANT_MAPPINGS),
+        ("MiniMaxM2ForCausalLM", QWEN_MOE_SMOOTHQUANT_MAPPINGS),
+        ("OlmoeForCausalLM", QWEN_MOE_SMOOTHQUANT_MAPPINGS),
+        ("SolarOpenForCausalLM", QWEN_MOE_SMOOTHQUANT_MAPPINGS),
     ],
 )
 def test_new_architecture_mappings_resolve(architecture, expected_mappings):
@@ -73,6 +81,38 @@ def test_new_architecture_mappings_resolve(architecture, expected_mappings):
     resolved = get_layer_mappings_from_architecture(architecture)
     assert resolved is expected_mappings
     assert resolved is not DEFAULT_SMOOTHQUANT_MAPPINGS
+
+
+@pytest.mark.unit
+def test_phi_uses_exported_mappings():
+    assert "PHI_SMOOTHQUANT_MAPPINGS" in utils.__all__
+    assert (
+        get_layer_mappings_from_architecture("PhiForCausalLM")
+        is PHI_SMOOTHQUANT_MAPPINGS
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "architecture,extra_projection",
+    [
+        ("AfmoeForCausalLM", r"re:.*self_attn\.gate_proj$"),
+        ("PhiForCausalLM", r"re:.*mlp\.fc1$"),
+    ],
+)
+def test_input_layernorm_balances_all_consumers(architecture, extra_projection):
+    assert architecture in MAPPINGS_REGISTRY
+    assert get_layer_mappings_from_architecture(architecture) == [
+        LayerMap(
+            balance_layers=[
+                r"re:.*self_attn\.q_proj$",
+                r"re:.*self_attn\.k_proj$",
+                r"re:.*self_attn\.v_proj$",
+                extra_projection,
+            ],
+            smooth_layers="re:.*input_layernorm$",
+        )
+    ]
 
 
 @pytest.mark.unit
